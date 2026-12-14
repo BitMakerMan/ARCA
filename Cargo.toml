@@ -1,0 +1,34 @@
+[package]
+name = "arcad"
+version = "0.2.0"
+edition = "2021"
+description = "The offline ark for AI models: a portable, read-only archive of models, datasets and AI software."
+license = "MIT"
+repository = "https://github.com/BitMakerMan/ARCA"
+homepage = "https://github.com/BitMakerMan/ARCA"
+readme = "README.md"
+keywords = ["ai", "models", "archive", "huggingface", "offline"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+fs2 = "0.4"
+globset = "0.4"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "process", "io-util", "sync"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+strip = true
+lto = "thin"

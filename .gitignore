@@ -1,0 +1,15 @@
+# Build
+/target/
+*.exe
+
+# Portable local instance: configuration, state, index and logs
+/config/
+/archivio/
+/state/
+/arca.toml
+/arca-index.json
+*.log
+*.err
+
+# Secrets
+token.txt
