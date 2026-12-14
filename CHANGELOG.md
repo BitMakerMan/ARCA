@@ -3,26 +3,6 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## Unreleased
-
-Live progress for local imports and a visible queue.
-
-### Added
-
-- **Import progress**: import jobs report the current phase (`hashing`,
-  `checking`, `copying`, `linking`, `moving`, `registering`, `finalizing`),
-  bytes, and files while they run. SHA-256 and copy report every 8 MiB; the
-  admin **Import** tab shows the bar and the **Jobs** tab shows a live queue
-  that refreshes every 1.5 seconds while work is active. Jobs without totals
-  show an indeterminate bar instead of a stalled 0%.
-- **Import job logs**: import jobs now create their log file and record phase
-  transitions, sampled files, and the final summary.
-
-### Changed
-
-- **Job progress payload**: `progress` adds `bytes_done` and `bytes_total`.
-  Older `jobs.json` files remain compatible because both fields default to 0.
-
 ## 0.2.0 - 2026-12-14
 
 Admin console, native engine foundations, and the empty archive.
@@ -95,6 +75,14 @@ Admin console, native engine foundations, and the empty archive.
   the source only after size and time checks; on another disk it copies,
   verifies, and then deletes. The **Import** tab exposes the same modes with
   preview and confirmation, and a scan pre-fills the form.
+- **Import progress and live queue**: import jobs report the current phase
+  (`hashing`, `checking`, `copying`, `linking`, `moving`, `registering`,
+  `finalizing`), bytes, and files while they run. SHA-256 and copy report every
+  8 MiB; the admin **Import** tab shows the bar and the **Jobs** tab shows a
+  live queue that refreshes every 1.5 seconds while work is active. Jobs
+  without totals show an indeterminate bar instead of a stalled 0%. Import
+  jobs now create their log file and record phase transitions, sampled files,
+  and the final summary.
 - **Drafts from local scanning**: every candidate folder receives a suggested
   ID, target, and tier, without inventing repository or license and without
   writing anything. Scanning stays read-only and drafts go through human
@@ -130,6 +118,8 @@ Admin console, native engine foundations, and the empty archive.
 - The Python engine has been retired. The native Rust engine is the only
   engine and the admin queue uses it; Arca does not run Python or external
   download scripts.
+- Job `progress` adds `bytes_done` and `bytes_total`. Older `jobs.json` files
+  remain compatible because both fields default to 0.
 
 ### Fixed
 
