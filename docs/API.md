@@ -237,6 +237,7 @@ described above. They are not reachable through the public read-only surface.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/status` | Archive, provider, job, proposal, and documentation status. |
+| `POST` | `/plan` | Read-only plan preview for a volume and selection. |
 | `GET` | `/control` | Current control document with secrets masked. |
 | `PUT` | `/control` | Replace the control document. Secrets sent as `***` are preserved. |
 | `POST` | `/providers/models` | List models from a configured provider. |
@@ -263,6 +264,36 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
 
+### Plan preview
+
+`POST /plan` uses the same selection and sizing code as `arcad plan`. It reads
+the manifest, locks, and free space; it writes nothing and starts no job.
+
+```json
+{
+  "volume": "archivio",
+  "tier": "core",
+  "kind": "",
+  "category": "",
+  "only": [],
+  "include_optional": false
+}
+```
+
+- `tier` is `core`, `extended`, `optional`, or `all`. The default is `core`.
+- `kind` and `category` accept comma-separated lists; empty means no filter.
+- `only` is a list of item IDs and overrides the tier when non-empty.
+- `include_optional` extends an `extended` plan to optional items.
+
+The response contains `volume`, `selection`, `counts`, `summary`, and `rows`.
+`summary` reports selected and complete bytes, missing bytes, free disk space,
+reserve, budget, budget left, and the `over_budget` and `insufficient_space`
+flags. Each row has `id`, `kind`, `tier`, `target`, `expected_bytes`, `status`
+(`complete`, `planned`, or `unsupported`), and `detail`.
+
+The admin UI uses this response to queue downloads for planned rows and
+verifications for complete rows, without duplicating selection logic.
+
 ### Admin job bodies
 
 `POST /jobs` accepts a kind, item IDs, optional parameters, and an optional
@@ -284,8 +315,8 @@ Supported kinds:
 
 | Kind | Inputs |
 |---|---|
-| `download` | `item_ids`; optional `params.volume` and `params.force`. All items must belong to one volume, and it must be writable. |
-| `verify` | `item_ids`; optional `params.volume`. Items must be complete. |
+| `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. All items must belong to one volume, and it must be writable. |
+| `verify` | `item_ids`; optional `params.volume` and `params.hash`. Items must be complete. |
 | `index` | No item IDs. |
 | `docs` | `item_ids`; the docs task must be enabled. |
 | `import_scan` | `params.path`; optional `params.depth` (default 4) and `params.max_entries` (default 200000). |

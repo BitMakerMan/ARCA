@@ -154,10 +154,14 @@ next one; `state\server.lock` prevents two instances on the same configuration.
 **Criterion:** from an empty archive, add a model, see the diff, approve it, and
 find it in the plan without touching files by hand.
 
-Status: first complete version in Rust and UI. The **Plan** tab handles add,
+Status: first complete version in Rust and UI. The **Manifest** tab handles add,
 edit, retire, JSON import, Hugging Face metadata, file preview, field-by-field
 diff, budget, backup, and audit. Applying a change requires the manifest hash
-seen in the preview and rebuilds the index immediately.
+seen in the preview and rebuilds the index immediately. The **Plan &
+operations** tab previews the same selection as `arcad plan` and queues
+downloads for planned items or verifications for complete items, with force,
+git update, and SHA256 options. Bootstrap (`init`, `serve`) and whole-archive
+adoption still belong to the CLI.
 
 Still missing: LLM curator proposals that can be applied to the manifest with
 the same preview. Today those proposals modify only the curation overlay.
@@ -331,8 +335,10 @@ independent of the phase order: Phase 6 remains the final phase.
   external runtimes.
 - **Phase 2 complete:** the launcher creates the portable instance and serves an
   empty catalog.
-- **Phase 3 started:** the **Plan** tab covers add, edit, retire, JSON import,
-  Hugging Face metadata, file preview, diff, budget, backup, and audit.
+- **Phase 3 started:** the **Manifest** tab covers add, edit, retire, JSON
+  import, Hugging Face metadata, file preview, diff, budget, backup, and audit;
+  the **Plan & operations** tab previews `arcad plan` and queues downloads or
+  verifications for the resulting rows.
 - **Phase 4 in progress:** adoption, single-folder import, local folder browser,
   and read-only source scanning are available.
 - **Phase 5 partial:** single executable, static CRT, manifest backups, and
@@ -347,8 +353,9 @@ independent of the phase order: Phase 6 remains the final phase.
   default: next to the executable, with an override.
 - Import: adoption in place as the default; copy, move, and hardlink only on
   explicit request.
-- Manifest: full editing from the **Plan** tab (add, edit, retire, preview,
-  budget, backup, audit) is already available.
+- Manifest: full editing from the **Manifest** tab (add, edit, retire, preview,
+  budget, backup, audit) and bulk download or verification from **Plan &
+  operations** are already available.
 - Sharing: decided as opt-in and per item, in the final phase. Still to choose
   between BitTorrent v2 and a dedicated Arca protocol, keeping files
   content-addressed.

@@ -1,5 +1,6 @@
 use crate::control::Control;
 use crate::docs;
+use crate::engine::{self, PlanStatus};
 use crate::import::ImportMode;
 use crate::index::human_bytes;
 use crate::jobs::log_tail;
@@ -20,6 +21,7 @@ use std::time::Instant;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
+        .route("/plan", post(plan_preview))
         .route("/control", get(get_control).put(put_control))
         .route("/providers/models", post(provider_models))
         .route("/providers/test", post(provider_test))
@@ -80,6 +82,156 @@ fn string_list(value: &Value, key: &str) -> Vec<String> {
 fn dedupe_ids(ids: &mut Vec<String>) {
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(id.clone()));
+}
+
+fn text_field(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn text_list(value: &Value, key: &str) -> Vec<String> {
+    match value.get(key) {
+        Some(Value::Array(_)) => string_list(value, key),
+        Some(Value::String(text)) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Read-only preview of what a selection would contain. The same
+/// `engine::select_items` and plan calculation used by the CLI, exposed to the
+/// admin UI so the user can inspect disk, reserve and budget before queueing.
+async fn plan_preview(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let requested = text_field(&body, "volume");
+    let volume = if requested.is_empty() {
+        match state.config.volumes.first() {
+            Some(volume) => volume,
+            None => return bad("no volume configured"),
+        }
+    } else {
+        match state.config.volume(&requested) {
+            Some(volume) => volume,
+            None => return bad(format!("volume {requested} not configured")),
+        }
+    };
+
+    let tier = {
+        let value = text_field(&body, "tier");
+        if value.is_empty() {
+            "core".to_string()
+        } else {
+            value
+        }
+    };
+    if !matches!(tier.as_str(), "core" | "extended" | "optional" | "all") {
+        return bad(format!("invalid tier {tier}"));
+    }
+    let kind = text_field(&body, "kind");
+    let category = text_field(&body, "category");
+    let only = text_list(&body, "only");
+    let include_optional = body
+        .get("include_optional")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let options = engine::SelectionOptions {
+        tier,
+        only,
+        kind: if kind.is_empty() { None } else { Some(kind) },
+        category: if category.is_empty() {
+            None
+        } else {
+            Some(category)
+        },
+        include_optional,
+    };
+
+    match engine::plan(&state.config, &options, Some(&volume.id)) {
+        Ok(report) => {
+            let rows: Vec<Value> = report
+                .rows
+                .iter()
+                .map(|row| {
+                    let status = match row.status {
+                        PlanStatus::Complete => "complete",
+                        PlanStatus::Planned => "planned",
+                        PlanStatus::Unsupported => "unsupported",
+                    };
+                    json!({
+                        "id": row.id,
+                        "kind": row.kind,
+                        "tier": row.tier,
+                        "target": row.target,
+                        "expected_bytes": row.expected_bytes,
+                        "status": status,
+                        "detail": row.detail,
+                    })
+                })
+                .collect();
+            let complete = report
+                .rows
+                .iter()
+                .filter(|row| matches!(row.status, PlanStatus::Complete))
+                .count();
+            let planned = report
+                .rows
+                .iter()
+                .filter(|row| matches!(row.status, PlanStatus::Planned))
+                .count();
+            let unsupported = report
+                .rows
+                .iter()
+                .filter(|row| matches!(row.status, PlanStatus::Unsupported))
+                .count();
+            let missing_bytes = report.selected_bytes.saturating_sub(report.complete_bytes);
+            let required_bytes = missing_bytes.saturating_add(report.reserve_bytes);
+            let over_budget = report.selected_bytes > report.budget_bytes;
+            let insufficient_space = required_bytes > report.free_bytes;
+            ok(json!({
+                "ok": true,
+                "volume": {
+                    "id": report.volume,
+                    "root": report.root.display().to_string(),
+                    "read_only": volume.read_only,
+                },
+                "selection": {
+                    "tier": options.tier,
+                    "kind": options.kind,
+                    "category": options.category,
+                    "only": options.only,
+                    "include_optional": options.include_optional,
+                },
+                "counts": {
+                    "manifest": report.manifest_items,
+                    "selected": report.rows.len(),
+                    "complete": complete,
+                    "planned": planned,
+                    "unsupported": unsupported,
+                },
+                "summary": {
+                    "selected_bytes": report.selected_bytes,
+                    "complete_bytes": report.complete_bytes,
+                    "missing_bytes": missing_bytes,
+                    "free_bytes": report.free_bytes,
+                    "reserve_bytes": report.reserve_bytes,
+                    "budget_bytes": report.budget_bytes,
+                    "required_bytes": required_bytes,
+                    "budget_left_bytes": report.budget_bytes.saturating_sub(report.selected_bytes),
+                    "over_budget": over_budget,
+                    "insufficient_space": insufficient_space,
+                },
+                "rows": rows,
+            }))
+        }
+        Err(err) => bad(format!("{err:#}")),
+    }
 }
 
 async fn status(State(state): State<AppState>) -> Response {

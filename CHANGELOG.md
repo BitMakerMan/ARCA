@@ -3,7 +3,7 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## 0.2.0 - 2026-12-13
+## 0.2.0 - 2026-12-14
 
 Admin console, native engine foundations, and the empty archive.
 
@@ -48,12 +48,18 @@ Admin console, native engine foundations, and the empty archive.
   single and integrated: no Python, script, or external runtime.
 - **Pattern parity**: globs follow `fnmatch` rules on Windows
   (case-insensitive) and continue to treat `/` as an ordinary character.
-- **Planning from the admin console**: **Plan** tab to add, edit, and retire
+- **Planning from the admin console**: **Manifest** tab to add, edit, and retire
   items, with Hugging Face metadata (commit, license, gated), a preview of the
   selected files, a field-by-field diff, JSON import, per-tier budget, target,
   and space checks, automatic backup in `00_meta/backups`, and audit in
   `00_meta/audit.jsonl`. Applying a change requires the manifest hash seen in
   the preview and immediately rebuilds the index.
+- **Plan and operations from the admin console**: a **Plan & operations** tab
+  previews the same selection as `arcad plan` (tier, kind, category, explicit
+  IDs, optional items), shows selected, complete and missing bytes, free space,
+  reserve, budget, and per-row status, then queues downloads for planned rows
+  or verifications for complete rows. Force re-download, git update, and SHA256
+  verification are selectable before queueing.
 - **Adoption of existing archives**: `adopt` adds an already populated Arca
   volume without copying or rewriting anything; the volume starts read-only and
   can be enabled later. Downloads and manifest changes are rejected while it

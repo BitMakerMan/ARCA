@@ -88,6 +88,22 @@
     planImportReplace: false,
     planDirty: false,
     planBusy: false,
+    ops: {
+      volume: "",
+      tier: "core",
+      kind: "",
+      category: "",
+      only: "",
+      includeOptional: false,
+      force: false,
+      update: false,
+      hash: false,
+      plan: null,
+      busy: false,
+      stale: false,
+      error: "",
+      notice: "",
+    },
   };
 
   const state = {
@@ -1345,6 +1361,21 @@
       switchAdminTab(goto.dataset.adminGoto);
       return;
     }
+    if (target.closest("[data-ops-preview]")) {
+      event.preventDefault();
+      previewOpsPlan(false);
+      return;
+    }
+    if (target.closest("[data-ops-download]")) {
+      event.preventDefault();
+      queueOpsJob("download");
+      return;
+    }
+    if (target.closest("[data-ops-verify]")) {
+      event.preventDefault();
+      queueOpsJob("verify");
+      return;
+    }
     const manifestEdit = target.closest("[data-manifest-edit]");
     if (manifestEdit) {
       event.preventDefault();
@@ -1545,6 +1576,11 @@
       previewManifestImport(event);
       return;
     }
+    if (event.target.id === "opsForm") {
+      event.preventDefault();
+      previewOpsPlan(false);
+      return;
+    }
     if (event.target.id === "scanForm") {
       scanSource(event);
       return;
@@ -1566,6 +1602,9 @@
     }
     if (event.target.closest("#importForm")) {
       rememberImportField(event.target);
+    }
+    if (isOpsField(event.target)) {
+      rememberOpsField(event.target);
     }
     if (event.target.id === "manifestImportText") {
       admin.planImportText = event.target.value || "";
@@ -1590,6 +1629,10 @@
     }
     if (event.target.closest("#importForm")) {
       rememberImportField(event.target);
+    }
+    if (isOpsField(event.target)) {
+      rememberOpsField(event.target);
+      if (event.target.id === "opsForce") renderAdmin();
     }
     const checkbox = event.target.closest("[data-download-id]");
     if (!checkbox) return;
@@ -1716,6 +1759,9 @@
         calls.push(reloadPlan(admin.planVolume));
       }
     }
+    if (admin.tab === "operations" && !admin.ops.plan && !admin.ops.busy) {
+      calls.push(previewOpsPlan(true));
+    }
     if (admin.tab === "proposals") {
       calls.push(adminApi("/api/admin/proposals").then(function (value) {
         admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
@@ -1794,6 +1840,7 @@
     if (!content) return;
     if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
     else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
+    else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
     else if (admin.tab === "import") content.innerHTML = adminImportHTML();
     else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
     else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
@@ -1851,6 +1898,7 @@
       '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
       '<div class="admin-actions">' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">Rebuild index</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">Plan &amp; operations</button>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">New download</button>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">Generate documentation</button>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sources">Scan source</button>' +
@@ -2485,6 +2533,268 @@
       }
       showToast("Configuration not saved");
     }
+  }
+
+  function opsVolumeOptions() {
+    const volumes = state.volumes || [];
+    if (!volumes.length) return '<option value="">no volumes</option>';
+    const current = admin.ops.volume || volumes[0].id;
+    return volumes.map(function (volume) {
+      return '<option value="' + esc(volume.id) + '"' + (volume.id === current ? " selected" : "") + ">" +
+        esc(volume.id) + (volume.read_only ? " (read-only)" : "") + "</option>";
+    }).join("");
+  }
+
+  function readOpsForm() {
+    const fields = {
+      opsVolume: "volume",
+      opsTier: "tier",
+      opsKind: "kind",
+      opsCategory: "category",
+      opsOnly: "only",
+    };
+    Object.keys(fields).forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) admin.ops[fields[id]] = el.value || "";
+    });
+    const include = document.getElementById("opsIncludeOptional");
+    if (include) admin.ops.includeOptional = !!include.checked;
+    const force = document.getElementById("opsForce");
+    if (force) admin.ops.force = !!force.checked;
+    const update = document.getElementById("opsUpdate");
+    if (update) admin.ops.update = !!update.checked;
+    const hash = document.getElementById("opsHash");
+    if (hash) admin.ops.hash = !!hash.checked;
+    return admin.ops;
+  }
+
+  function rememberOpsField(target) {
+    readOpsForm();
+    const selectionFields = ["opsVolume", "opsTier", "opsKind", "opsCategory", "opsOnly", "opsIncludeOptional"];
+    const changedSelection = selectionFields.indexOf(String((target && target.id) || "")) !== -1;
+    if (admin.ops.plan && changedSelection) {
+      admin.ops.stale = true;
+      syncOpsStaleUI();
+    }
+    return changedSelection;
+  }
+
+  function syncOpsStaleUI() {
+    const stale = !!(admin.ops.plan && admin.ops.stale);
+    const flag = document.getElementById("opsStaleFlag");
+    if (flag) flag.hidden = !stale;
+    if (!stale) return;
+    ["[data-ops-download]", "[data-ops-verify]"].forEach(function (selector) {
+      const button = document.querySelector(selector);
+      if (button) button.disabled = true;
+    });
+  }
+
+  function isOpsField(target) {
+    return !!target && (!!target.closest("#opsForm") || !!target.closest("[data-ops-option]"));
+  }
+
+  async function previewOpsPlan(silent) {
+    if (admin.ops.busy) return;
+    readOpsForm();
+    if (!admin.ops.volume) {
+      const first = (state.volumes || [])[0];
+      if (first) admin.ops.volume = first.id;
+    }
+    if (!admin.ops.volume) {
+      admin.ops.error = "No volume configured";
+      renderAdmin();
+      return;
+    }
+    admin.ops.busy = true;
+    admin.ops.error = "";
+    admin.ops.notice = "";
+    if (!silent) renderAdmin();
+    const only = String(admin.ops.only || "")
+      .split(",")
+      .map(function (entry) { return entry.trim(); })
+      .filter(function (entry) { return !!entry; });
+    const payload = {
+      volume: admin.ops.volume,
+      tier: admin.ops.tier || "core",
+      kind: admin.ops.kind || "",
+      category: admin.ops.category || "",
+      only: only,
+      include_optional: !!admin.ops.includeOptional,
+    };
+    try {
+      admin.ops.plan = await adminApi("/api/admin/plan", {
+        method: "POST",
+        body: payload,
+      });
+      readOpsForm();
+      const currentOnly = String(admin.ops.only || "")
+        .split(",")
+        .map(function (entry) { return entry.trim(); })
+        .filter(function (entry) { return !!entry; });
+      admin.ops.stale = !(
+        admin.ops.volume === payload.volume &&
+        (admin.ops.tier || "core") === payload.tier &&
+        (admin.ops.kind || "") === payload.kind &&
+        (admin.ops.category || "") === payload.category &&
+        currentOnly.join(",") === payload.only.join(",") &&
+        !!admin.ops.includeOptional === payload.include_optional
+      );
+    } catch (err) {
+      admin.ops.plan = null;
+      admin.ops.error = (err && err.message) || "Plan preview failed";
+    } finally {
+      admin.ops.busy = false;
+      if (admin.tab === "operations") renderAdmin();
+    }
+  }
+
+  async function queueOpsJob(kind) {
+    const plan = admin.ops.plan;
+    if (!plan || admin.ops.busy) return;
+    if (admin.ops.stale) {
+      showToast("Selection changed: preview the plan again");
+      return;
+    }
+    const rows = Array.isArray(plan.rows) ? plan.rows : [];
+    const params = { volume: (plan.volume && plan.volume.id) || admin.ops.volume };
+    let ids = [];
+    if (kind === "download") {
+      ids = rows.filter(function (row) {
+        return row.status === "planned" || (admin.ops.force && row.status === "complete");
+      }).map(function (row) { return row.id; });
+      params.force = !!admin.ops.force;
+      params.update = !!admin.ops.update;
+    } else {
+      ids = rows.filter(function (row) { return row.status === "complete"; }).map(function (row) { return row.id; });
+      params.hash = !!admin.ops.hash;
+    }
+    if (!ids.length) {
+      showToast(kind === "download" ? "No planned items in this selection" : "No complete items in this selection");
+      return;
+    }
+    const summary = plan.summary || {};
+    const warnings = [];
+    if (summary.over_budget) warnings.push("the selection exceeds the volume budget");
+    if (summary.insufficient_space) warnings.push("free space is below the missing bytes plus the reserve");
+    const label = kind === "download" ? "Download" : "Verify";
+    const question = label + " " + ids.length + " items on volume " + params.volume +
+      (warnings.length ? "?\n\nWarning: " + warnings.join("; ") : "") + "\n\nContinue?";
+    if (!window.confirm(question)) return;
+    admin.ops.busy = true;
+    admin.ops.error = "";
+    admin.ops.notice = "";
+    renderAdmin();
+    try {
+      await adminApi("/api/admin/jobs", {
+        method: "POST",
+        body: { kind: kind, item_ids: ids, params: params },
+      });
+      admin.ops.notice = label + " queued: " + ids.length + " items on volume " + params.volume + ".";
+      showToast(label + " queued");
+    } catch (err) {
+      admin.ops.error = (err && err.message) || "Queueing failed";
+    } finally {
+      admin.ops.busy = false;
+      renderAdmin();
+    }
+  }
+
+  function adminOperationsHTML() {
+    const ops = admin.ops;
+    const volumes = state.volumes || [];
+    const plan = ops.plan;
+    const stale = !!ops.stale;
+    const tierOptions = ["core", "extended", "optional", "all"].map(function (value) {
+      return '<option value="' + value + '"' + ((ops.tier || "core") === value ? " selected" : "") + ">" + value + "</option>";
+    }).join("");
+    const selectedVolume = volumes.find(function (volume) { return volume.id === (ops.volume || (volumes[0] && volumes[0].id)); });
+    const readOnly = !!(selectedVolume && selectedVolume.read_only);
+    let bodyHTML = '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    if (plan) {
+      const rows = Array.isArray(plan.rows) ? plan.rows : [];
+      const summary = plan.summary || {};
+      const counts = plan.counts || {};
+      const statusLabel = { complete: "ok", planned: "warn", unsupported: "error" };
+      const rowHTML = rows.length
+        ? rows.map(function (row) {
+            return "<tr><td><strong>" + esc(row.id) + "</strong></td>" +
+              "<td>" + esc(row.kind || "") + " / " + esc(row.tier || "") + "</td>" +
+              "<td><code>" + esc(row.target || "") + "</code></td>" +
+              "<td>" + fmtBytes(row.expected_bytes) + "</td>" +
+              '<td><span class="admin-badge ' + (statusLabel[row.status] || "") + '">' + esc(row.status) + "</span></td>" +
+              '<td class="admin-muted">' + esc(row.detail || "") + "</td></tr>";
+          }).join("")
+        : '<tr><td colspan="6"><div class="empty-files"><strong>No items</strong><p>The selection is empty. Change tier, kind, category or only IDs.</p></div></td></tr>';
+      const plannedCount = Number(counts.planned) || 0;
+      const completeCount = Number(counts.complete) || 0;
+      const unsupportedCount = Number(counts.unsupported) || 0;
+      const downloadCount = plannedCount + (ops.force ? completeCount : 0);
+      const canDownload = rows.some(function (row) {
+        return row.status === "planned" || (ops.force && row.status === "complete");
+      });
+      const canVerify = rows.some(function (row) { return row.status === "complete"; });
+      const flags = [];
+      if (summary.over_budget) flags.push('<span class="admin-badge error">over budget</span>');
+      if (summary.insufficient_space) flags.push('<span class="admin-badge warn">free space below required</span>');
+      if (!summary.over_budget && !summary.insufficient_space) flags.push('<span class="admin-badge ok">fits</span>');
+      bodyHTML =
+        '<div class="admin-grid">' +
+        '<section class="panel"><div class="panel-head"><h2>Selection result</h2><span class="panel-note">' + fmtNum(counts.selected) + " of " + fmtNum(counts.manifest) + " items</span></div>" +
+        '<dl class="meta-list">' +
+        "<div><dt>Complete</dt><dd>" + fmtNum(completeCount) + "</dd></div>" +
+        "<div><dt>Planned</dt><dd>" + fmtNum(plannedCount) + "</dd></div>" +
+        "<div><dt>Unsupported</dt><dd>" + fmtNum(unsupportedCount) + "</dd></div>" +
+        "<div><dt>Selected size</dt><dd>" + fmtBytes(summary.selected_bytes) + "</dd></div>" +
+        "<div><dt>Already complete</dt><dd>" + fmtBytes(summary.complete_bytes) + "</dd></div>" +
+        "<div><dt>Missing</dt><dd>" + fmtBytes(summary.missing_bytes) + "</dd></div>" +
+        "</dl></section>" +
+        '<section class="panel"><div class="panel-head"><h2>Space</h2><span class="panel-note">' + esc((plan.volume && plan.volume.id) || "") + "</span></div>" +
+        '<dl class="meta-list">' +
+        "<div><dt>Free disk</dt><dd>" + fmtBytes(summary.free_bytes) + "</dd></div>" +
+        "<div><dt>Reserve</dt><dd>" + fmtBytes(summary.reserve_bytes) + "</dd></div>" +
+        "<div><dt>Required</dt><dd>" + fmtBytes(summary.required_bytes) + "</dd></div>" +
+        "<div><dt>Budget</dt><dd>" + fmtBytes(summary.budget_bytes) + "</dd></div>" +
+        "<div><dt>Budget left</dt><dd>" + fmtBytes(summary.budget_left_bytes) + "</dd></div>" +
+        "</dl><p class=\"panel-caption\">" + flags.join(" ") + "</p></section>" +
+        '<section class="panel"><div class="panel-head"><h2>Queue operations</h2><span class="panel-note">same engine as CLI</span></div>' +
+        '<p class="panel-caption" id="opsStaleFlag"' + (stale ? "" : " hidden") + '><span class="admin-badge warn">selection changed: preview again</span></p>' +
+        '<p class="panel-caption">Download queues the planned items of this plan. Verify checks file size for complete items, or SHA256 when requested. Each job stays on this volume.</p>' +
+        '<label class="checkline"><input type="checkbox" id="opsForce" data-ops-option' + (ops.force ? " checked" : "") + "> Force re-download of complete items</label>" +
+        '<label class="checkline"><input type="checkbox" id="opsUpdate" data-ops-option' + (ops.update ? " checked" : "") + "> Update existing git checkouts</label>" +
+        '<label class="checkline"><input type="checkbox" id="opsHash" data-ops-option' + (ops.hash ? " checked" : "") + "> Verify SHA256, not only size</label>" +
+        (readOnly ? '<p class="panel-caption"><span class="admin-badge error">read-only</span> downloads are disabled on this volume.</p>' : "") +
+        '<div class="admin-actions">' +
+        '<button class="btn btn-primary btn-sm" type="button" data-ops-download' + ((canDownload && !ops.busy && !stale && !readOnly) ? "" : " disabled") + ">Queue download (" + fmtNum(downloadCount) + ")</button>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-ops-verify' + ((canVerify && !ops.busy && !stale) ? "" : " disabled") + ">Verify complete (" + fmtNum(completeCount) + ")</button>" +
+        "</div></section>" +
+        "</div>" +
+        '<section class="panel"><div class="panel-head"><h2>Plan rows</h2><span class="panel-note">' + fmtNum(rows.length) + " rows</span></div>" +
+        '<div class="table-scroll ops-plan-scroll"><table class="api-table admin-table"><thead><tr><th>ID</th><th>Kind / tier</th><th>Target</th><th>Size</th><th>Status</th><th>Detail</th></tr></thead><tbody>' + rowHTML + "</tbody></table></div></section>";
+    } else if (ops.error) {
+      bodyHTML = '<div class="empty-files"><strong>Plan unavailable</strong><p>' + esc(ops.error) + "</p></div>";
+    }
+    const notices =
+      (ops.error && plan ? '<p class="form-note error">' + esc(ops.error) + "</p>" : "") +
+      (ops.notice ? '<p class="form-note ok">' + esc(ops.notice) + ' <button class="link-btn" type="button" data-admin-goto="jobs">Open Jobs</button></p>' : "");
+    return '<div class="admin-grid">' +
+      '<section class="panel admin-ops-form-panel"><div class="panel-head"><h2>Plan preview</h2><span class="panel-note">read-only</span></div>' +
+      '<p class="panel-caption">Same selection rules as <code>arcad plan</code>: cumulative tier, optional kind and category filters, or an explicit ID list. The preview reads manifests and locks; it writes nothing.</p>' +
+      '<form id="opsForm" class="admin-form-grid" autocomplete="off">' +
+      '<label class="field"><span>Volume</span><select class="form-input" id="opsVolume">' + opsVolumeOptions() + "</select></label>" +
+      '<label class="field"><span>Tier</span><select class="form-input" id="opsTier">' + tierOptions + "</select></label>" +
+      '<label class="field"><span>Kind</span><input class="form-input" id="opsKind" value="' + esc(ops.kind || "") + '" placeholder="model, dataset, git"></label>' +
+      '<label class="field"><span>Category</span><input class="form-input" id="opsCategory" value="' + esc(ops.category || "") + '" placeholder="llm, vision, audio"></label>' +
+      '<label class="field wide"><span>Only IDs</span><input class="form-input" id="opsOnly" value="' + esc(ops.only || "") + '" placeholder="qwen3-27b, llama-4-scout (comma separated, overrides tier)"></label>' +
+      '<label class="field inline"><span>Include optional</span><input type="checkbox" id="opsIncludeOptional"' + (ops.includeOptional ? " checked" : "") + "></label>" +
+      "</form>" +
+      '<div class="admin-actions"><button class="btn btn-primary btn-sm" type="button" data-ops-preview' + (ops.busy ? " disabled" : "") + ">" + (ops.busy ? "Computing..." : "Preview plan") + "</button></div>" +
+      (readOnly ? '<p class="panel-caption"><span class="admin-badge warn">read-only volume</span> the plan is still available; downloads are not.</p>' : "") +
+      "</section>" +
+      '<section class="panel admin-ops-notes-panel"><div class="panel-head"><h2>What this covers</h2></div>' +
+      '<p class="panel-caption">This panel replaces the repetitive CLI loop: preview a tier, inspect budget and free space, then queue download or verification for exactly those items. Manifest editing, local import, provider configuration and documentation keep their dedicated tabs.</p>' +
+      '<p class="panel-caption">Bootstrap and configuration remain CLI operations: <code>init</code>, <code>serve</code>, editing volumes and adopting a whole archive. Every queued job can be paused, resumed, cancelled and inspected in <strong>Jobs</strong>.</p>' +
+      "</section></div>" + notices + bodyHTML;
   }
 
   function adminJobsHTML() {

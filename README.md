@@ -257,8 +257,12 @@ The public page is for browsing the catalog and downloading files. The admin
 section adds:
 
 - **Overview**: archive, provider, job, proposal, and documentation status.
-- **Plan**: add, edit, or retire manifest items with a field-by-field diff,
+- **Manifest**: add, edit, or retire manifest items with a field-by-field diff,
   HF metadata inspection, budget and space checks, manifest backup, and audit.
+- **Plan & operations**: preview the `arcad plan` selection for a tier, kind,
+  category, or explicit IDs, inspect free space and budget, then queue download
+  or verification for exactly those items. Force, git update, and SHA256
+  verification are available before queueing.
 - **Import**: preview and apply a local import with a folder browser.
 - **Engines**: LLM providers, task models, and admin download settings.
 - **Jobs**: download, verify, index, documentation, and import jobs with pause,

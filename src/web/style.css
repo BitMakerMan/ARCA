@@ -1978,6 +1978,8 @@ select:focus {
 .admin-table td:nth-child(2) { white-space: normal; }
 .admin-table .link-btn { margin-right: 10px; }
 .admin-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin-top: 12px; }
+.admin-ops-form-panel { grid-column: span 2; }
+.ops-plan-scroll { max-height: 520px; overflow-y: auto; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > span { color: var(--dim); font-size: 10.5px; }
 .field.wide { grid-column: span 2; }
@@ -2038,9 +2040,12 @@ select:focus {
 
 @media (max-width: 1120px) {
   .admin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-ops-form-panel,
+  .admin-ops-notes-panel { grid-column: 1 / -1; }
 }
 @media (max-width: 760px) {
   .admin-grid { grid-template-columns: 1fr; }
+  .admin-ops-form-panel { grid-column: auto; }
   .admin-form-grid { grid-template-columns: 1fr; }
   .field.wide { grid-column: auto; }
   .admin-toolbar { align-items: flex-start; }

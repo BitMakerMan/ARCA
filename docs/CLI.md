@@ -466,7 +466,7 @@ status, and index totals. It does not write to the archive.
 ```powershell
 .\arcad.exe init --config .\config\arca.toml --name "Arca"
 
-# Add items to the manifest through the admin Plan tab, or import JSON there.
+# Add items through the admin Manifest tab, or preview and run a tier in Plan & operations.
 
 .\arcad.exe --config .\config\arca.toml plan --tier core
 .\arcad.exe --config .\config\arca.toml download --tier core --jobs 8
