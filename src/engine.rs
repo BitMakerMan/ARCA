@@ -1331,8 +1331,11 @@ mod tests {
     #[test]
     fn safe_join_rejects_traversal() {
         assert!(safe_join(Path::new("D:/archive"), "a/b").is_ok());
+        assert!(safe_join(Path::new("D:/archive"), r"a\b").is_ok());
         assert!(safe_join(Path::new("D:/archive"), "../x").is_err());
         assert!(safe_join(Path::new("D:/archive"), "C:/x").is_err());
+        assert!(safe_join(Path::new("D:/archive"), r"C:\x").is_err());
+        assert!(safe_join(Path::new("D:/archive"), r"\\server\share").is_err());
     }
 
     // ---- Native engine against a fake Hugging Face ----------------------

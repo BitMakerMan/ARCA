@@ -111,6 +111,13 @@ Admin console, native engine foundations, and the empty archive.
   engine and the admin queue uses it; Arca does not run Python or external
   download scripts.
 
+### Fixed
+
+- **Cross-platform target validation**: Windows drive-letter and UNC paths are
+  rejected on every platform, including the backslash forms, so a manifest
+  target accepted on Linux cannot become absolute when the archive is opened on
+  Windows.
+
 ### Not finished yet
 
 - Docker/Linux packaging, Windows service installation, bulk archive import,

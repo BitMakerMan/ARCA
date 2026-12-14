@@ -543,11 +543,27 @@ pub fn safe_relative(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return false;
     }
-    path.components().all(|component| match component {
-        Component::Normal(value) => !value.is_empty(),
-        Component::CurDir => true,
-        _ => false,
-    })
+    let raw = path.to_string_lossy();
+    // Validate both separators on every platform: a manifest written on Linux
+    // must not contain a Windows drive or UNC path that would become absolute
+    // when the archive is opened on Windows.
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return false;
+    }
+    let mut chars = normalized.chars();
+    if let (Some(first), Some(':')) = (chars.next(), chars.next()) {
+        if first.is_ascii_alphabetic() {
+            return false;
+        }
+    }
+    Path::new(&normalized)
+        .components()
+        .all(|component| match component {
+            Component::Normal(value) => !value.is_empty(),
+            Component::CurDir => true,
+            _ => false,
+        })
 }
 
 #[cfg(test)]
@@ -612,6 +628,9 @@ mod tests {
         assert!(safe_relative(Path::new("01_modelli/x")));
         assert!(!safe_relative(Path::new("../x")));
         assert!(!safe_relative(Path::new("C:/x")));
+        assert!(!safe_relative(Path::new(r"C:\x")));
+        assert!(!safe_relative(Path::new(r"\\server\share")));
+        assert!(!safe_relative(Path::new(r"..\x")));
         assert!(!safe_relative(Path::new("")));
     }
 
