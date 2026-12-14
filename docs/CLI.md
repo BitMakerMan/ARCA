@@ -152,6 +152,16 @@ inside the target volume.
 | `move` | Source can be anywhere. | Same-volume moves are rename-based; cross-volume moves copy, verify, and then delete the source. Empty source directories are pruned. |
 | `hardlink` | Source and volume must be on the same filesystem. | Files are hard-linked into the volume, so bytes are not duplicated. |
 
+### Import from the admin console
+
+The **Import** tab uses the same engine and validation. After a source folder is
+chosen, the form shows a metadata-only recursive size, capped at 150,000 entries
+or about six seconds; it never opens or hashes files. The folder browser
+proposes an ID, and the source layout proposes a destination
+(`01_modelli/...`, `02_dataset/...`, or the last model folder and format). The
+destination remains editable before the preview. The CLI always requires an
+explicit `--target` for `copy`, `move`, and `hardlink`.
+
 ### Import behavior and safety
 
 1. The source must be a directory and cannot be an Arca archive root
