@@ -1,0 +1,640 @@
+use anyhow::{Context, Result};
+use chrono::{Local, SecondsFormat};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+pub const MANIFEST_SCHEMA: u32 = 1;
+pub const DEFAULT_BUDGET_GB: f64 = 1600.0;
+
+/// Manifest and lock are the contract between Arca and the archive. The format
+/// stays compatible with archives created by legacy Arca engines: Arca can read
+/// old locks and write new locks that the old engine understands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    #[serde(default = "default_manifest_schema")]
+    pub schema: u32,
+    #[serde(default)]
+    pub archive: ArchiveMeta,
+    #[serde(default)]
+    pub defaults: Defaults,
+    #[serde(default)]
+    pub items: Vec<ManifestItem>,
+}
+
+fn default_manifest_schema() -> u32 {
+    MANIFEST_SCHEMA
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveMeta {
+    #[serde(default = "default_archive_name")]
+    pub name: String,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub updated: String,
+    #[serde(default = "default_tier")]
+    pub default_tier: String,
+    #[serde(default = "default_budget_gb")]
+    pub budget_gb: f64,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_archive_name() -> String {
+    "Arca".to_string()
+}
+
+fn default_tier() -> String {
+    "core".to_string()
+}
+
+fn default_budget_gb() -> f64 {
+    DEFAULT_BUDGET_GB
+}
+
+impl Default for ArchiveMeta {
+    fn default() -> Self {
+        Self {
+            name: default_archive_name(),
+            root: String::new(),
+            created: String::new(),
+            updated: String::new(),
+            default_tier: default_tier(),
+            budget_gb: default_budget_gb(),
+            description: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Defaults {
+    #[serde(default)]
+    pub model: PatternSet,
+    #[serde(default)]
+    pub dataset: PatternSet,
+    #[serde(default)]
+    pub git: PatternSet,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PatternSet {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManifestItem {
+    pub id: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default = "default_tier")]
+    pub tier: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub size_gb: f64,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default = "default_false")]
+    pub gated: Value,
+    #[serde(default = "default_true")]
+    pub redistributable: Value,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub allow: Option<Vec<String>>,
+    #[serde(default)]
+    pub ignore: Option<Vec<String>>,
+    #[serde(default)]
+    pub select: Option<Select>,
+    #[serde(default)]
+    pub docs: Vec<String>,
+    #[serde(default)]
+    pub download_last: bool,
+}
+
+impl ManifestItem {
+    pub fn repo_type(&self) -> &'static str {
+        if self.kind.eq_ignore_ascii_case("dataset") {
+            "dataset"
+        } else {
+            "model"
+        }
+    }
+
+    pub fn revision(&self) -> &str {
+        self.revision
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("main")
+    }
+
+    pub fn expected_bytes(&self) -> u64 {
+        (self.size_gb.max(0.0) * 1_000_000_000.0).round() as u64
+    }
+
+    pub fn patterns(&self, defaults: &Defaults) -> (Vec<String>, Vec<String>) {
+        let default = match self.kind.as_str() {
+            "dataset" => &defaults.dataset,
+            "git" => &defaults.git,
+            _ => &defaults.model,
+        };
+        let allow = self
+            .allow
+            .clone()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                if default.allow.is_empty() {
+                    None
+                } else {
+                    Some(default.allow.clone())
+                }
+            })
+            .unwrap_or_else(|| vec!["*".to_string()]);
+        let ignore = match &self.ignore {
+            Some(value) => value.clone(),
+            None if self.allow.as_ref().is_some_and(|value| !value.is_empty()) => Vec::new(),
+            None => default.ignore.clone(),
+        };
+        (allow, ignore)
+    }
+}
+
+fn default_false() -> Value {
+    Value::Bool(false)
+}
+
+fn default_true() -> Value {
+    Value::Bool(true)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Select {
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default = "default_true_bool")]
+    pub spread: bool,
+    #[serde(default)]
+    pub extra: Vec<String>,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lock {
+    pub id: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub repo_type: String,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub revision_requested: String,
+    #[serde(default)]
+    pub downloaded_at: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub files: Vec<FileEntry>,
+    #[serde(default)]
+    pub selection: Option<Value>,
+    /// Reserved for future torrent support: pieces and piece hashes. Current
+    /// locks do not have them and remain valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_sha256",
+        serialize_with = "serialize_sha256"
+    )]
+    pub sha256: String,
+}
+
+fn deserialize_sha256<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn serialize_sha256<S>(value: &str, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if value.trim().is_empty() {
+        serializer.serialize_none()
+    } else {
+        serializer.serialize_str(value)
+    }
+}
+
+impl Manifest {
+    pub fn path(root: &Path) -> PathBuf {
+        root.join("manifest.json")
+    }
+
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = Self::path(root);
+        if !path.exists() {
+            return Ok(Self::empty(root, "Arca"));
+        }
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        serde_json::from_str(raw).with_context(|| format!("invalid manifest: {}", path.display()))
+    }
+
+    pub fn empty(root: &Path, name: &str) -> Self {
+        let now = Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let defaults = Defaults {
+            model: PatternSet {
+                allow: vec!["*".to_string()],
+                ignore: vec![
+                    "*.bin".to_string(),
+                    "*.pth".to_string(),
+                    "*.onnx".to_string(),
+                    "*.h5".to_string(),
+                    "*.msgpack".to_string(),
+                    "*.gguf".to_string(),
+                    "*.tflite".to_string(),
+                    "*.mlmodel".to_string(),
+                ],
+            },
+            dataset: PatternSet {
+                allow: vec![
+                    "*.parquet".to_string(),
+                    "*.json".to_string(),
+                    "*.jsonl".to_string(),
+                    "*.md".to_string(),
+                    "*.txt".to_string(),
+                    "*.yaml".to_string(),
+                    "*.yml".to_string(),
+                    "*.csv".to_string(),
+                    "*.arrow".to_string(),
+                    "*.tar".to_string(),
+                    "*.gz".to_string(),
+                    "*.zip".to_string(),
+                ],
+                ignore: Vec::new(),
+            },
+            git: PatternSet::default(),
+        };
+        Self {
+            schema: MANIFEST_SCHEMA,
+            archive: ArchiveMeta {
+                name: name.to_string(),
+                root: path_string(root),
+                created: today.clone(),
+                updated: today,
+                default_tier: default_tier(),
+                budget_gb: default_budget_gb(),
+                description: "Archive managed by Arca.".to_string(),
+            },
+            defaults,
+            items: Vec::new(),
+        }
+    }
+
+    pub fn save(&mut self, root: &Path) -> Result<()> {
+        self.schema = MANIFEST_SCHEMA;
+        self.archive.updated = Local::now().format("%Y-%m-%d").to_string();
+        if self.archive.root.trim().is_empty() {
+            self.archive.root = path_string(root);
+        }
+        let data = serde_json::to_vec_pretty(self).context("serializing manifest.json")?;
+        crate::control::write_atomic(&Self::path(root), &data)
+    }
+
+    pub fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if self.schema != MANIFEST_SCHEMA {
+            errors.push(format!(
+                "manifest schema {} not supported (expected {})",
+                self.schema, MANIFEST_SCHEMA
+            ));
+        }
+        if self.archive.budget_gb <= 0.0 {
+            errors.push("budget_gb must be greater than zero".to_string());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for item in &self.items {
+            if item.id.trim().is_empty() {
+                errors.push("item without id".to_string());
+                continue;
+            }
+            if !safe_id(&item.id) {
+                errors.push(format!(
+                    "item {}: id may only contain letters, numbers, dot, hyphen and underscore",
+                    item.id
+                ));
+            }
+            if !ids.insert(item.id.clone()) {
+                errors.push(format!("duplicate item: {}", item.id));
+            }
+            if !matches!(item.kind.as_str(), "model" | "dataset" | "git" | "manual") {
+                errors.push(format!(
+                    "item {}: kind {} not supported",
+                    item.id, item.kind
+                ));
+            }
+            if item.kind != "manual" && item.repo.trim().is_empty() {
+                errors.push(format!("item {}: missing repo", item.id));
+            }
+            if item.target.trim().is_empty() {
+                errors.push(format!("item {}: missing target", item.id));
+            } else if !safe_relative(Path::new(&item.target)) {
+                errors.push(format!("item {}: unsafe target", item.id));
+            }
+            if item.size_gb < 0.0 {
+                errors.push(format!("item {}: negative size_gb", item.id));
+            }
+        }
+        errors
+    }
+}
+
+impl Lock {
+    pub fn load(root: &Path, id: &str) -> Result<Option<Self>> {
+        let path = root
+            .join("00_meta")
+            .join("locks")
+            .join(format!("{id}.json"));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        let lock = serde_json::from_str(raw)
+            .with_context(|| format!("invalid lock: {}", path.display()))?;
+        Ok(Some(lock))
+    }
+
+    pub fn load_all(root: &Path) -> Result<BTreeMap<String, Self>> {
+        let dir = root.join("00_meta").join("locks");
+        let mut out = BTreeMap::new();
+        if !dir.exists() {
+            return Ok(out);
+        }
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .with_context(|| format!("cannot read {}", dir.display()))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let raw = match std::fs::read_to_string(&path) {
+                Ok(value) => value,
+                Err(err) => {
+                    eprintln!("warning: unreadable lock {}: {err}", path.display());
+                    continue;
+                }
+            };
+            let raw = raw.trim_start_matches('\u{feff}');
+            match serde_json::from_str::<Self>(raw) {
+                Ok(lock) => {
+                    out.insert(lock.id.clone(), lock);
+                }
+                Err(err) => eprintln!("warning: invalid lock {}: {err}", path.display()),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn source_bytes(&self) -> u64 {
+        if self.total_bytes > 0 {
+            self.total_bytes
+        } else {
+            self.files.iter().map(|file| file.size).sum()
+        }
+    }
+
+    /// Writes checksums and selections, then the lock as the last step: a lock
+    /// present means the files have already been downloaded and verified.
+    pub fn write(&mut self, root: &Path) -> Result<()> {
+        if self.id.trim().is_empty() {
+            anyhow::bail!("lock without id");
+        }
+        if self.downloaded_at.trim().is_empty() {
+            self.downloaded_at = now_iso();
+        }
+        if self.total_bytes == 0 {
+            self.total_bytes = self.files.iter().map(|file| file.size).sum();
+        }
+        let meta = root.join("00_meta");
+        for dir in ["locks", "checksums", "selections", "logs"] {
+            std::fs::create_dir_all(meta.join(dir))
+                .with_context(|| format!("cannot create {}", meta.join(dir).display()))?;
+        }
+
+        let checksums: Vec<String> = self
+            .files
+            .iter()
+            .filter(|file| !file.sha256.trim().is_empty())
+            .map(|file| format!("{}  {}", file.sha256.trim().to_lowercase(), file.path))
+            .collect();
+        if !checksums.is_empty() {
+            let mut body = checksums.join("\n");
+            body.push('\n');
+            crate::control::write_atomic(
+                &meta.join("checksums").join(format!("{}.sha256", self.id)),
+                body.as_bytes(),
+            )?;
+        }
+        if self.selection.is_some() {
+            let mut body = self
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            body.push('\n');
+            crate::control::write_atomic(
+                &meta.join("selections").join(format!("{}.txt", self.id)),
+                body.as_bytes(),
+            )?;
+        }
+
+        let provenance = serde_json::json!({
+            "ts": self.downloaded_at,
+            "id": self.id,
+            "repo": self.repo,
+            "repo_type": self.repo_type,
+            "commit": self.commit,
+            "target": self.target,
+            "total_bytes": self.total_bytes,
+            "files": self.files.len(),
+        });
+        let mut line = serde_json::to_string(&provenance).context("serializing provenance")?;
+        line.push('\n');
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(meta.join("provenance.jsonl"))
+            .context("opening provenance.jsonl")?;
+        file.write_all(line.as_bytes())
+            .context("writing provenance.jsonl")?;
+
+        // The lock is the last step: if present, the files are already verified.
+        let data = serde_json::to_vec_pretty(self).context("serializing lock")?;
+        crate::control::write_atomic(&meta.join("locks").join(format!("{}.json", self.id)), &data)?;
+        Ok(())
+    }
+}
+
+pub fn now_iso() -> String {
+    Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+pub fn path_string(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+pub fn safe_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        && value != "."
+        && value != ".."
+}
+
+pub fn safe_relative(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    path.components().all(|component| match component {
+        Component::Normal(value) => !value.is_empty(),
+        Component::CurDir => true,
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("arca-archive-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn parses_null_sha_without_failing() {
+        let raw = r#"{
+            "id": "x",
+            "repo": "a/b",
+            "repo_type": "model",
+            "commit": "abc",
+            "target": "01_modelli/x",
+            "total_bytes": 3,
+            "files": [{"path": "README.md", "size": 3, "sha256": null}]
+        }"#;
+        let lock: Lock = serde_json::from_str(raw).unwrap();
+        assert_eq!(lock.files[0].sha256, "");
+        assert_eq!(lock.source_bytes(), 3);
+    }
+
+    #[test]
+    fn writes_lock_and_checksums() {
+        let root = temp_root("lock");
+        let mut lock = Lock {
+            id: "demo".to_string(),
+            repo: "demo/repo".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc123".to_string(),
+            revision_requested: "main".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            target: "01_modelli/demo".to_string(),
+            total_bytes: 3,
+            files: vec![FileEntry {
+                path: "README.md".to_string(),
+                size: 3,
+                sha256: "ABC".to_string(),
+            }],
+            selection: None,
+            piece_size: None,
+            pieces: None,
+        };
+        lock.write(&root).unwrap();
+        let loaded = Lock::load(&root, "demo").unwrap().unwrap();
+        assert_eq!(loaded.files[0].sha256, "ABC");
+        let checksums =
+            std::fs::read_to_string(root.join("00_meta/checksums/demo.sha256")).unwrap();
+        assert!(checksums.contains("abc  README.md"));
+    }
+
+    #[test]
+    fn rejects_unsafe_targets() {
+        assert!(safe_relative(Path::new("01_modelli/x")));
+        assert!(!safe_relative(Path::new("../x")));
+        assert!(!safe_relative(Path::new("C:/x")));
+        assert!(!safe_relative(Path::new("")));
+    }
+
+    #[test]
+    fn missing_tier_defaults_to_core() {
+        let item: ManifestItem = serde_json::from_value(serde_json::json!({
+            "id": "demo",
+            "kind": "model",
+            "repo": "demo/model",
+            "target": "demo"
+        }))
+        .unwrap();
+        assert_eq!(item.tier, "core");
+    }
+
+    #[test]
+    fn empty_manifest_roundtrip() {
+        let root = temp_root("manifest");
+        let mut manifest = Manifest::empty(&root, "Test");
+        assert!(manifest.validate().is_empty());
+        manifest.save(&root).unwrap();
+        let loaded = Manifest::load(&root).unwrap();
+        assert_eq!(loaded.items.len(), 0);
+        assert_eq!(loaded.archive.budget_gb, DEFAULT_BUDGET_GB);
+    }
+}

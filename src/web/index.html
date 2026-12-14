@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Arca: a local read-only store for AI models, datasets and software. The offline ark for AI models.">
+  <title>Arca — the offline ark for AI models</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23080d12'/%3E%3Cpath d='M17 47V31a15 15 0 0 1 30 0v16h-7V31a8 8 0 0 0-16 0v16z' fill='%232dd4bf'/%3E%3Ccircle cx='32' cy='40' r='3.4' fill='%23080d12'/%3E%3C/svg%3E">
+  <style>/*{{CSS}}*/</style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#catalog" aria-label="Arca, go to the catalog">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" role="img" aria-hidden="true">
+            <path d="M6.5 26V15.5a9.5 9.5 0 0 1 19 0V26h-4.6V15.5a4.9 4.9 0 0 0-9.8 0V26z" fill="currentColor"/>
+            <circle cx="16" cy="21.4" r="2.1" fill="#080d12"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>Arca</strong>
+          <small>the offline ark for AI models</small>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="Main navigation">
+        <a class="nav-btn" href="#catalog" data-view="catalog">Catalog</a>
+        <a class="nav-btn" href="#volumes" data-view="volumes">Volumes</a>
+        <a class="nav-btn" href="#api" data-view="api">API</a>
+        <a class="nav-btn nav-admin" href="#admin" data-view="admin">Admin</a>
+      </nav>
+
+      <div class="header-tools">
+        <span class="header-status" id="headerStatus" title="Store status">
+          <span class="pulse" aria-hidden="true"></span>
+          <span id="headerStatusText">connecting…</span>
+        </span>
+        <button class="token-btn" id="tokenBtn" type="button" hidden title="Enter or replace the token">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Token</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+
+    <!-- ============================= CATALOG ============================= -->
+    <section id="view-catalog" class="view" aria-labelledby="catalog-title">
+      <div class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Local store · read-only</p>
+          <h1 id="catalog-title">Every model,<br><span>no connection.</span></h1>
+          <p class="lede">
+            Arca keeps model weights, datasets and AI software and serves them over plain HTTP.
+            Runners download complete, verified files and infer from local disk: the store
+            is never mounted or modified.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#catalog-grid">
+              Explore the catalog
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11m-4.5-4.5L15 10l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-ghost" href="#api">How it works</a>
+          </div>
+        </div>
+
+        <aside class="quickstart" aria-label="Quick start">
+          <div class="quickstart-bar">
+            <span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="quickstart-title">quick start</span>
+            <button class="copy-btn compact" type="button" data-copy-target="#quickstartCode" aria-label="Copy the quick start commands">Copy</button>
+          </div>
+          <pre id="quickstartCode" class="quickstart-code"><code><span class="c-dim">$env:HF_ENDPOINT</span> = <span class="c-str" id="quickstartEndpoint">"http://127.0.0.1:8080"</span>
+<span class="c-dim">hf download</span> <span id="quickstartRepo">Qwen/Qwen3-Coder-Next-FP8</span> <span class="c-op">`</span>
+  --revision <span id="quickstartRevision">96ea0a8</span> <span class="c-op">`</span>
+  --local-dir <span id="quickstartDest">D:\models\qwen3</span></code></pre>
+          <div class="quickstart-foot">
+            <span class="mini-pill"><i aria-hidden="true"></i> Hugging Face compatible</span>
+            <a href="#api">API and tokens <span aria-hidden="true">→</span></a>
+          </div>
+        </aside>
+      </div>
+
+      <div class="stat-strip" aria-label="Store numbers">
+        <div class="stat">
+          <strong data-stat="items">—</strong>
+          <span>items in catalog</span>
+        </div>
+        <div class="stat">
+          <strong data-stat="complete">—</strong>
+          <span id="statCompleteLabel">ready to serve</span>
+        </div>
+        <div class="stat">
+          <strong data-stat="served">—</strong>
+          <span>verified bytes</span>
+        </div>
+        <div class="stat">
+          <strong data-stat="planned">—</strong>
+          <span>full plan</span>
+        </div>
+      </div>
+
+      <div class="section-head catalog-head" id="catalog-grid">
+        <div>
+          <p class="eyebrow">Catalog</p>
+          <h2>What's on board</h2>
+          <p class="section-sub">Arca serves only items with a lock and checksums. Everything else stays planned: visible, but not downloadable.</p>
+        </div>
+        <div class="view-switch" role="group" aria-label="Filter by status">
+          <button class="seg" type="button" data-status-filter="" aria-pressed="true">All</button>
+          <button class="seg" type="button" data-status-filter="complete" aria-pressed="false">Ready</button>
+          <button class="seg" type="button" data-status-filter="planned" aria-pressed="false">Planned</button>
+        </div>
+      </div>
+
+      <div class="catalog-layout">
+        <aside class="filters" aria-label="Catalog filters">
+          <div class="filter-head">
+            <h3>Filters</h3>
+            <button id="resetFilters" class="link-btn" type="button">Clear</button>
+          </div>
+
+          <div class="filter-group">
+            <label class="filter-label" for="searchInput">Search</label>
+            <div class="search-box">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13.2 13.2 3.3 3.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              <input id="searchInput" type="search" placeholder="ID, repo, role, tag…" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-label">Type</span>
+            <div class="chip-row" id="kindFilters">
+              <button class="chip" type="button" data-kind="" aria-pressed="true">All</button>
+              <button class="chip" type="button" data-kind="model" aria-pressed="false">Models <span class="chip-count" data-count-kind="model"></span></button>
+              <button class="chip" type="button" data-kind="dataset" aria-pressed="false">Datasets <span class="chip-count" data-count-kind="dataset"></span></button>
+              <button class="chip" type="button" data-kind="git" aria-pressed="false">Software <span class="chip-count" data-count-kind="git"></span></button>
+              <button class="chip" type="button" data-kind="manual" aria-pressed="false">Manual <span class="chip-count" data-count-kind="manual"></span></button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-label">Tier</span>
+            <div class="chip-row" id="tierFilters">
+              <button class="chip" type="button" data-tier="" aria-pressed="true">All</button>
+              <button class="chip" type="button" data-tier="core" aria-pressed="false">Core <span class="chip-count" data-count-tier="core"></span></button>
+              <button class="chip" type="button" data-tier="extended" aria-pressed="false">Extended <span class="chip-count" data-count-tier="extended"></span></button>
+              <button class="chip" type="button" data-tier="optional" aria-pressed="false">Optional <span class="chip-count" data-count-tier="optional"></span></button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <label class="filter-label" for="categorySelect">Category</label>
+            <select id="categorySelect">
+              <option value="">All categories</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <label class="filter-label" for="sortSelect">Sort</label>
+            <select id="sortSelect">
+              <option value="default">Recommended</option>
+              <option value="size-desc">Size ↓</option>
+              <option value="size-asc">Size ↑</option>
+              <option value="name">Name A–Z</option>
+              <option value="recent">Newest</option>
+            </select>
+          </div>
+
+          <div class="filter-note">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8 3.4 6v4.1c0 3.7 2.8 6.2 6.6 7.1 3.8-.9 6.6-3.4 6.6-7.1V6z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m7.3 9.9 1.9 1.9 3.6-3.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <p>The catalog reads <code>manifest.json</code> and locks. No file is touched.</p>
+          </div>
+        </aside>
+
+        <div class="catalog-main">
+          <div class="toolbar">
+            <p id="resultCount" class="result-count" aria-live="polite">Loading…</p>
+            <span class="toolbar-hint" id="catalogHint"></span>
+          </div>
+
+          <div id="itemsGrid" class="items-grid" aria-busy="true"></div>
+
+          <div id="emptyState" class="empty-state" hidden>
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 32 32"><path d="M8 25V15a8 8 0 0 1 16 0v10h-4V15a4 4 0 0 0-8 0v10z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 25h24" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </div>
+            <h3>No results</h3>
+            <p>Try removing a filter or searching for a different term.</p>
+            <button class="btn btn-primary" type="button" id="emptyReset">Clear filters</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================= VOLUMES ============================= -->
+    <section id="view-volumes" class="view" aria-labelledby="volumes-title" hidden>
+      <div class="page-head">
+        <p class="eyebrow">Storage</p>
+        <h1 id="volumes-title">One ark, many volumes.</h1>
+        <p class="lede">Every volume is independent and read-only. Arca merges them into one catalog, with no JBOD and no byte moved.</p>
+      </div>
+
+      <div id="volumesGrid" class="volumes-grid"></div>
+
+      <div class="policy-grid">
+        <article class="policy">
+          <span class="policy-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </span>
+          <h3>Read-only</h3>
+          <p>The server opens files for reading and never writes to volumes. No uploads, no edits, no remote mounts.</p>
+        </article>
+        <article class="policy">
+          <span class="policy-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="16" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="17" r="1.6" fill="currentColor"/></svg>
+          </span>
+          <h3>No JBOD</h3>
+          <p>Volumes are not concatenated: every item lives entirely on one volume. If a disk disappears, the others stay readable.</p>
+        </article>
+        <article class="policy">
+          <span class="policy-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5.2c0 4.6 3.2 7.8 7.5 9.3 4.3-1.5 7.5-4.7 7.5-9.3V6.5z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 11.8 2.4 2.4 4.6-4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <h3>The complete copy wins</h3>
+          <p>If the same ID appears on multiple volumes, Arca prefers the complete copy; on a tie, the first configured volume wins.</p>
+        </article>
+        <article class="policy">
+          <span class="policy-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </span>
+          <h3>Add a volume</h3>
+          <p>Add a new <code>id</code> and <code>root</code> in <code>arca.toml</code>, then run <code>arcad.exe index</code>. No existing data needs to move.</p>
+        </article>
+      </div>
+
+      <div class="callout">
+        <strong>Move slowly.</strong>
+        <p>Move a volume only while downloads are stopped, update <code>arca.toml</code> and reload the index. Locks and manifests remain the source of truth.</p>
+      </div>
+    </section>
+
+    <!-- =============================== API =============================== -->
+    <section id="view-api" class="view" aria-labelledby="api-title" hidden>
+      <div class="page-head">
+        <p class="eyebrow">Manual</p>
+        <h1 id="api-title">API and compatibility.</h1>
+        <p class="lede">Arca speaks HTTP and the Hugging Face subset your runners need. No cloud, no telemetry: just your disk.</p>
+      </div>
+
+      <div class="api-layout">
+        <div class="api-main">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Endpoints</h2>
+              <span class="panel-note">Base: <code data-origin>http://127.0.0.1:8080</code></span>
+            </div>
+            <div class="table-scroll">
+              <table class="api-table">
+                <thead><tr><th>Method</th><th>Path</th><th>Description</th></tr></thead>
+                <tbody>
+                  <tr><td><span class="method get">GET</span></td><td><code>/health</code></td><td>Status, version, ready items. Always open.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/api/catalog</code></td><td>Full catalog; <code>?full=1</code> includes files.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/api/items/{id}</code></td><td>Item detail with sizes and SHA256.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/files/{id}/{path}</code></td><td>Download with Range, ETag and resume.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/api/models/{repo}</code></td><td>Model info in Hugging Face style.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/api/models/{repo}/tree/{rev}</code></td><td>File tree, recursive.</td></tr>
+                  <tr><td><span class="method post">POST</span></td><td><code>/api/models/{repo}/paths-info/{rev}</code></td><td>Metadata for requested paths.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/{repo}/resolve/{rev}/{file}</code></td><td><code>hf_hub_download</code>-compatible download.</td></tr>
+                  <tr><td><span class="method get">GET</span></td><td><code>/api/datasets/{repo}…</code></td><td>The same routes for datasets.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Hugging Face CLI</h2>
+              <span class="panel-note">PowerShell</span>
+            </div>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button class="copy-btn compact" type="button" data-copy-target="#codeHf">Copy</button></div>
+              <pre id="codeHf"><code><span class="c-dim">$env:HF_ENDPOINT</span> = <span class="c-str" data-origin-quoted>"http://127.0.0.1:8080"</span>
+<span class="c-dim">$env:HF_TOKEN</span> = <span class="c-str">"your-token"</span>  <span class="c-comment"># only if Arca has a token</span>
+
+<span class="c-dim">hf download</span> Qwen/Qwen3-Coder-Next-FP8 <span class="c-op">`</span>
+  --revision main <span class="c-op">`</span>
+  --local-dir D:\models\qwen3</code></pre>
+            </div>
+            <p class="panel-caption">The repository, files and commit come from the lock: <code>main</code> points to the pinned revision, with no access to huggingface.co.</p>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Python</h2>
+              <span class="panel-note">huggingface_hub</span>
+            </div>
+            <div class="code-block">
+              <div class="code-head"><span>python</span><button class="copy-btn compact" type="button" data-copy-target="#codePy">Copy</button></div>
+              <pre id="codePy"><code><span class="c-dim">from</span> huggingface_hub <span class="c-dim">import</span> snapshot_download
+
+snapshot_download(
+    <span class="c-str">"Qwen/Qwen3-Coder-Next-FP8"</span>,
+    endpoint=<span class="c-str" data-origin-quoted>"http://127.0.0.1:8080"</span>,
+    local_dir=<span class="c-str">r"D:\models\qwen3"</span>,
+)</code></pre>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>curl</h2>
+              <span class="panel-note">Direct API</span>
+            </div>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button class="copy-btn compact" type="button" data-copy-target="#codeCurl">Copy</button></div>
+              <pre id="codeCurl"><code><span class="c-dim">curl.exe</span> -H <span class="c-str">"Authorization: Bearer $env:ARCA_TOKEN"</span> <span class="c-op">`</span>
+  <span class="c-str" data-origin-quoted>"http://127.0.0.1:8080/api/catalog"</span></code></pre>
+            </div>
+          </section>
+        </div>
+
+        <aside class="api-side">
+          <section class="panel">
+            <h2>Access</h2>
+            <p id="apiAuthState" class="auth-state"><span class="dot"></span> Checking…</p>
+            <p class="panel-caption">With a token enabled, every route except <code>/</code> and <code>/health</code> requires <code>Authorization: Bearer …</code> or <code>?token=…</code>.</p>
+            <button class="btn btn-ghost btn-sm" type="button" id="apiTokenBtn" hidden>Manage token</button>
+          </section>
+
+          <section class="panel">
+            <h2>Compatibility</h2>
+            <ul class="check-list">
+              <li>Model info, refs, tree, paths-info</li>
+              <li><code>hf_hub_download</code> and <code>snapshot_download</code></li>
+              <li>Range requests and download resume</li>
+              <li>Revisions: <code>main</code>, commit or prefix ≥ 7</li>
+              <li>Datasets under <code>/api/datasets/</code></li>
+            </ul>
+          </section>
+
+          <section class="panel">
+            <h2>Build</h2>
+            <dl class="meta-list">
+              <div><dt>Version</dt><dd data-version>—</dd></div>
+              <div><dt>Index</dt><dd data-generated>—</dd></div>
+              <div><dt>Mode</dt><dd>read-only</dd></div>
+              <div><dt>Telemetry</dt><dd>none</dd></div>
+            </dl>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- =============================== ADMIN ============================== -->
+    <section id="view-admin" class="view" aria-labelledby="admin-title" hidden>
+      <div class="page-head admin-head">
+        <p class="eyebrow">Admin console</p>
+        <h1 id="admin-title">Administration.</h1>
+        <p class="lede">Engines, jobs, documentation and sources. Runners keep seeing a read-only store; here you prepare what Arca should become.</p>
+      </div>
+
+      <div id="adminNotice" class="callout admin-notice" hidden></div>
+
+      <div id="adminLock" class="panel admin-lock" hidden>
+        <div class="panel-head">
+          <h2>Administrator access</h2>
+          <span class="panel-note" id="adminLockMode">dedicated token</span>
+        </div>
+        <p class="panel-caption">The admin console is separate from the runner token. Enter the admin token configured in <code>[admin] token</code> or in the <code>ARCA_ADMIN_TOKEN</code> environment variable.</p>
+        <form id="adminTokenForm" class="inline-form" autocomplete="off">
+          <input id="adminTokenInput" class="form-input" type="password" placeholder="admin token" spellcheck="false" autocomplete="current-password">
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </form>
+        <p id="adminTokenError" class="form-error" hidden></p>
+      </div>
+
+      <div id="adminBody" hidden>
+        <div class="admin-toolbar">
+          <div class="admin-tabs" id="adminTabs" role="tablist" aria-label="Administration sections">
+            <button class="admin-tab is-active" type="button" data-admin-tab="overview" role="tab" aria-selected="true">Overview</button>
+            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Plan</button>
+            <button class="admin-tab" type="button" data-admin-tab="import" role="tab" aria-selected="false">Import</button>
+            <button class="admin-tab" type="button" data-admin-tab="engines" role="tab" aria-selected="false">Engines</button>
+            <button class="admin-tab" type="button" data-admin-tab="jobs" role="tab" aria-selected="false">Jobs</button>
+            <button class="admin-tab" type="button" data-admin-tab="proposals" role="tab" aria-selected="false">Proposals</button>
+            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Documentation</button>
+            <button class="admin-tab" type="button" data-admin-tab="sources" role="tab" aria-selected="false">Sources</button>
+          </div>
+          <div class="admin-toolbar-actions">
+            <span id="adminRefreshState" class="panel-note">—</span>
+            <button class="btn btn-ghost btn-sm" type="button" id="adminRefresh">Refresh</button>
+          </div>
+        </div>
+
+        <div id="adminContent" class="admin-content">
+          <div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark small" aria-hidden="true">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M6.5 26V15.5a9.5 9.5 0 0 1 19 0V26h-4.6V15.5a4.9 4.9 0 0 0-9.8 0V26z" fill="currentColor"/>
+            <circle cx="16" cy="21.4" r="2.1" fill="#080d12"/>
+          </svg>
+        </span>
+        <div>
+          <strong>Arca</strong>
+          <p>The offline ark for AI models. Read-only, single binary, zero cloud.</p>
+        </div>
+      </div>
+      <div class="footer-meta">
+        <span id="footerMeta">—</span>
+        <span>This page calls no external services.</span>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="detailDialog" class="detail" aria-labelledby="detailTitle">
+    <div class="detail-shell">
+      <button id="detailClose" class="detail-close" type="button" aria-label="Close the detail">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <div id="detailBody" class="detail-body"></div>
+    </div>
+  </dialog>
+
+  <dialog id="browseDialog" class="browse" aria-labelledby="browseTitle">
+    <div class="browse-shell">
+      <header class="browse-head">
+        <div>
+          <h2 id="browseTitle">Browse the disk</h2>
+          <p class="browse-sub">Choose the folder that contains the model, dataset or repository you already downloaded.</p>
+        </div>
+        <button id="browseClose" class="detail-close" type="button" aria-label="Close the file browser">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="browse-bar">
+        <select id="browseRoot" class="form-input" aria-label="Drive or root"></select>
+        <input id="browsePath" class="form-input" spellcheck="false" autocomplete="off" placeholder="D:\archives\01_modelli" aria-label="Path to open">
+        <button id="browseGo" class="btn btn-ghost btn-sm" type="button">Go</button>
+      </div>
+      <p id="browseNote" class="browse-note" hidden></p>
+      <div id="browseList" class="browse-list"></div>
+      <footer class="browse-foot">
+        <span id="browseMeta" class="admin-muted"></span>
+        <div class="browse-actions">
+          <button id="browseCancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+          <button id="browsePick" class="btn btn-primary btn-sm" type="button">Use this folder</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <div id="tokenGate" class="gate" hidden>
+    <form class="gate-card" id="tokenForm" autocomplete="off">
+      <span class="gate-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor"/></svg>
+      </span>
+      <h2>Token required</h2>
+      <p>Arca is protected. Enter the token configured in <code>arca.toml</code> or in the <code>ARCA_TOKEN</code> environment variable.</p>
+      <label class="filter-label" for="tokenInput">Access token</label>
+      <input id="tokenInput" type="password" autocomplete="current-password" spellcheck="false" placeholder="paste the token here">
+      <p id="tokenError" class="gate-error" role="alert" hidden>Wrong token. Check the value and try again.</p>
+      <button class="btn btn-primary" type="submit">Enter the ark</button>
+      <button class="link-btn" id="tokenClear" type="button" hidden>Remove the saved token</button>
+      <button class="link-btn" id="gateClose" type="button" hidden>Close</button>
+      <p class="gate-note">The token stays in this browser tab (sessionStorage) and travels only to Arca.</p>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="wrap"><p class="noscript">This page uses JavaScript to read the live catalog. The API remains available at <code>/api/catalog</code>.</p></div>
+  </noscript>
+
+  <script>/*{{JS}}*/</script>
+</body>
+</html>

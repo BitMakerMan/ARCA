@@ -1,0 +1,3385 @@
+/* ==========================================================================
+   Arca — page logic. No dependencies, no external calls.
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.prototype.slice.call((root || document).querySelectorAll(sel));
+
+  const TOKEN_KEY = "arca.token";
+  const ADMIN_KEY = "arca.admin";
+  const KIND_LABEL = { model: "model", dataset: "dataset", git: "software", manual: "manual" };
+  const TIER_ORDER = { core: 0, extended: 1, optional: 2 };
+  const KIND_ORDER = { model: 0, dataset: 1, git: 2, manual: 3 };
+  const CATEGORY_LABEL = {
+    "01_llm": "LLM",
+    "01_pretraining": "Pretraining",
+    "02_coding": "Coding",
+    "02_matematica": "Mathematics",
+    "03_codice": "Code",
+    "03_ocr": "OCR",
+    "04_audio": "Audio",
+    "04_istruzione": "Education",
+    "05_embedding": "Embedding",
+    "05_valutazione": "Evaluation",
+    "06_italiano": "Italian",
+    software: "Software",
+  };
+
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const dialog = $("#detailDialog");
+  const detailBody = $("#detailBody");
+  const browseDialog = $("#browseDialog");
+  const browseList = $("#browseList");
+  const browsePath = $("#browsePath");
+  const browseRoot = $("#browseRoot");
+  const browseNote = $("#browseNote");
+  const browseMeta = $("#browseMeta");
+  const gate = $("#tokenGate");
+  const gateForm = $("#tokenForm");
+  const tokenInput = $("#tokenInput");
+  const tokenError = $("#tokenError");
+  const tokenClear = $("#tokenClear");
+  const gateClose = $("#gateClose");
+  const headerStatus = $("#headerStatus");
+  const headerStatusText = $("#headerStatusText");
+
+  let token = readToken();
+  let adminToken = readAdminToken();
+  let health = null;
+  let catalogLoaded = false;
+  let toastTimer = null;
+  let detailSeq = 0;
+  let currentDetailId = null;
+  let checkingToken = false;
+  let adminRefreshTimer = null;
+
+  const admin = {
+    ready: false,
+    loading: false,
+    tab: "overview",
+    status: null,
+    control: null,
+    jobs: [],
+    summary: null,
+    proposals: [],
+    docs: [],
+    scanJobId: null,
+    scanResult: null,
+    importJobId: null,
+    importJob: null,
+    importResult: null,
+    importForm: {},
+    browse: { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "" },
+    downloadFilter: "",
+    selectedDownloads: new Set(),
+    currentProposal: null,
+    lastRefresh: "",
+    plan: null,
+    planVolume: "",
+    planPreview: null,
+    planPending: null,
+    planDraft: null,
+    planEditing: "",
+    planInspect: null,
+    planImportText: "",
+    planImportReplace: false,
+    planDirty: false,
+    planBusy: false,
+  };
+
+  const state = {
+    items: [],
+    volumes: [],
+    totals: {},
+    generatedAt: "",
+    q: "",
+    kinds: new Set(),
+    tiers: new Set(),
+    category: "",
+    status: "",
+    sort: "default",
+    view: "",
+  };
+
+  /* ------------------------------------------------------------------------
+     Startup
+     ------------------------------------------------------------------------ */
+
+  init();
+
+  async function init() {
+    bindEvents();
+    paintOrigin();
+    paintSkeleton();
+
+    try {
+      health = await api("/health");
+      paintHealth();
+    } catch (err) {
+      headerStatus.classList.add("is-down");
+      headerStatusText.textContent = "server unreachable";
+    }
+
+    if (health && health.auth_required && !token) {
+      showGate();
+      return;
+    }
+
+    try {
+      await loadCatalog();
+      route();
+    } catch (err) {
+      if (err && err.status === 401) {
+        handleUnauthorized();
+      } else {
+        renderCatalogError(err);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Network and token
+     ------------------------------------------------------------------------ */
+
+  function readToken() {
+    try {
+      return sessionStorage.getItem(TOKEN_KEY) || "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function readAdminToken() {
+    try {
+      return sessionStorage.getItem(ADMIN_KEY) || "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function saveAdminToken(value) {
+    try {
+      if (value) sessionStorage.setItem(ADMIN_KEY, value);
+      else sessionStorage.removeItem(ADMIN_KEY);
+    } catch (err) {
+      /* sessionStorage may be disabled */
+    }
+  }
+
+  function saveToken(value) {
+    try {
+      if (value) sessionStorage.setItem(TOKEN_KEY, value);
+      else sessionStorage.removeItem(TOKEN_KEY);
+    } catch (err) {
+      /* sessionStorage may be disabled */
+    }
+  }
+
+  function takeUrlToken() {
+    try {
+      const url = new URL(window.location.href);
+      const value = url.searchParams.get("token");
+      if (!value) return;
+      token = value;
+      saveToken(value);
+      url.searchParams.delete("token");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch (err) {
+      /* ignore invalid URLs */
+    }
+  }
+
+  async function api(path) {
+    const headers = { Accept: "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    const res = await fetch(path, { headers, cache: "no-store" });
+    if (res.status === 401) {
+      const error = new Error("token required");
+      error.status = 401;
+      throw error;
+    }
+    if (!res.ok) {
+      const error = new Error("HTTP " + res.status);
+      error.status = res.status;
+      throw error;
+    }
+    return res.json();
+  }
+
+  async function adminApi(path, options) {
+    const opts = options || {};
+    const headers = { Accept: "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    if (adminToken) headers["X-Arca-Admin"] = adminToken;
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, {
+      method: opts.method || "GET",
+      headers: headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      cache: "no-store",
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (err) {
+      data = null;
+    }
+    if (!res.ok) {
+      const error = new Error((data && data.error) || "HTTP " + res.status);
+      error.status = res.status;
+      error.data = data;
+      throw error;
+    }
+    return data || {};
+  }
+
+  function handleUnauthorized() {
+    const hadToken = !!token;
+    token = "";
+    saveToken("");
+    paintAuth();
+    showGate(hadToken ? "Wrong token. Check the value and try again." : "");
+  }
+
+  function showGate(message) {
+    gate.hidden = false;
+    document.body.classList.add("is-gated");
+    tokenError.hidden = !message;
+    tokenError.textContent = message || "Wrong token. Check the value and try again.";
+    tokenClear.hidden = !token;
+    gateClose.hidden = !token;
+    tokenInput.value = "";
+    window.setTimeout(function () {
+      tokenInput.focus();
+    }, 40);
+  }
+
+  function hideGate() {
+    gate.hidden = true;
+    document.body.classList.remove("is-gated");
+    tokenError.hidden = true;
+  }
+
+  async function onTokenSubmit(event) {
+    event.preventDefault();
+    if (checkingToken) return;
+
+    const value = tokenInput.value.trim();
+    if (!value) {
+      tokenError.hidden = false;
+      tokenError.textContent = "Enter the access token.";
+      tokenInput.focus();
+      return;
+    }
+
+    checkingToken = true;
+    token = value;
+    saveToken(value);
+    paintAuth();
+    paintSkeleton();
+
+    try {
+      await loadCatalog();
+      hideGate();
+      route();
+    } catch (err) {
+      if (err && err.status === 401) {
+        handleUnauthorized();
+      } else {
+        hideGate();
+        renderCatalogError(err);
+      }
+    } finally {
+      checkingToken = false;
+    }
+  }
+
+  function paintAuth() {
+    const required = !!(health && health.auth_required);
+    const btn = $("#tokenBtn");
+    const apiBtn = $("#apiTokenBtn");
+    const authState = $("#apiAuthState");
+
+    if (btn) btn.hidden = !required;
+    if (apiBtn) apiBtn.hidden = !required;
+
+    if (authState) {
+      authState.classList.toggle("is-open", required && !token);
+      if (!required) {
+        authState.innerHTML = '<span class="dot"></span> Open access, no token';
+      } else if (token) {
+        authState.innerHTML = '<span class="dot"></span> Token active in this tab';
+      } else {
+        authState.innerHTML = '<span class="dot"></span> Token required';
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Catalog loading
+     ------------------------------------------------------------------------ */
+
+  async function loadCatalog() {
+    const data = await api("/api/catalog");
+    state.items = Array.isArray(data.items) ? data.items : [];
+    state.volumes = Array.isArray(data.volumes) ? data.volumes : [];
+    state.totals = data.totals || {};
+    state.generatedAt = data.generated_at || "";
+    catalogLoaded = true;
+
+    paintOrigin();
+    updateQuickstart();
+    populateFilters();
+    paintStats();
+    paintAuth();
+    updateMeta();
+    renderCatalog();
+    renderVolumes();
+    updateHeaderStatus();
+  }
+
+  function paintHealth() {
+    if (!health) return;
+    paintAuth();
+    updateMeta();
+
+    const total = Number(health.items) || 0;
+    const complete = Number(health.complete) || 0;
+    setStat("items", fmtNum(total));
+    setStat("complete", fmtNum(complete));
+    setStat("served", fmtBytes(health.bytes));
+    const completeLabel = $("#statCompleteLabel");
+    if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
+    updateHeaderStatus();
+  }
+
+  function paintStats() {
+    const items = state.items;
+    const total = Number(state.totals.items) || items.length;
+    const complete = Number(state.totals.complete);
+    const bytes = Number(state.totals.bytes_complete);
+    const planned = items.reduce(function (acc, item) {
+      return acc + (Number(item.size_bytes) || 0);
+    }, 0);
+
+    setStat("items", fmtNum(total));
+    setStat("complete", fmtNum(isFinite(complete) ? complete : items.filter(function (i) { return i.complete; }).length));
+    setStat("served", fmtBytes(isFinite(bytes) ? bytes : 0));
+    setStat("planned", fmtBytes(planned));
+
+    const completeLabel = $("#statCompleteLabel");
+    if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
+
+    updateHeaderStatus();
+  }
+
+  function updateHeaderStatus() {
+    const total = Number(state.totals.items) || Number(health && health.items) || 0;
+    const complete = Number(state.totals.complete);
+    const ready = isFinite(complete) ? complete : Number(health && health.complete) || 0;
+    const bytes = Number(state.totals.bytes_complete);
+    const served = isFinite(bytes) ? bytes : Number(health && health.bytes) || 0;
+
+    headerStatus.classList.remove("is-down");
+    if (catalogLoaded) {
+      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready · " + fmtBytes(served);
+    } else if (health) {
+      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready";
+    }
+  }
+
+  function setStat(name, value) {
+    $$('[data-stat="' + name + '"]').forEach(function (el) {
+      el.textContent = value;
+    });
+  }
+
+  function paintOrigin() {
+    const origin = window.location.origin;
+    $$("[data-origin]").forEach(function (el) {
+      el.textContent = origin;
+    });
+    $$("[data-origin-quoted]").forEach(function (el) {
+      el.textContent = '"' + origin + '"';
+    });
+    const endpoint = $("#quickstartEndpoint");
+    if (endpoint) endpoint.textContent = '"' + origin + '"';
+  }
+
+  function updateQuickstart() {
+    const model = state.items.find(function (item) {
+      return item.complete && item.kind === "model" && item.repo;
+    });
+    const repo = $("#quickstartRepo");
+    const revision = $("#quickstartRevision");
+    const dest = $("#quickstartDest");
+    if (repo) repo.textContent = model ? model.repo : "Qwen/Qwen3-Coder-Next-FP8";
+    if (revision) {
+      revision.textContent = model && model.revision ? model.revision.slice(0, 7) : "main";
+    }
+    if (dest) dest.textContent = model ? "D:\\models\\" + model.id : "D:\\models\\qwen3";
+  }
+
+  function updateMeta() {
+    const version = health && health.version ? health.version : "—";
+    $$("[data-version]").forEach(function (el) {
+      el.textContent = version;
+    });
+
+    const generated = state.generatedAt || (health && health.generated_at) || "";
+    $$("[data-generated]").forEach(function (el) {
+      el.textContent = fmtDate(generated);
+    });
+
+    const footer = $("#footerMeta");
+    if (footer) {
+      const total = Number(state.totals.items) || (health && health.items) || 0;
+      const volumes = state.volumes.length || 0;
+      footer.textContent =
+        "Arca " + version + " · index " + (generated ? fmtDate(generated) : "—") +
+        " · " + fmtNum(total) + " items · " + fmtNum(volumes) + " volumes";
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Filters
+     ------------------------------------------------------------------------ */
+
+  function populateFilters() {
+    const kindCounts = {};
+    const tierCounts = {};
+    state.items.forEach(function (item) {
+      kindCounts[item.kind] = (kindCounts[item.kind] || 0) + 1;
+      tierCounts[item.tier] = (tierCounts[item.tier] || 0) + 1;
+    });
+
+    $$("[data-count-kind]").forEach(function (el) {
+      el.textContent = fmtNum(kindCounts[el.dataset.countKind] || 0);
+    });
+    $$("[data-count-tier]").forEach(function (el) {
+      el.textContent = fmtNum(tierCounts[el.dataset.countTier] || 0);
+    });
+
+    const select = $("#categorySelect");
+    if (!select) return;
+    const current = state.category;
+    const counts = new Map();
+    state.items.forEach(function (item) {
+      if (!item.category) return;
+      counts.set(item.category, (counts.get(item.category) || 0) + 1);
+    });
+    const entries = Array.from(counts.entries())
+      .map(function (entry) {
+        return { code: entry[0], count: entry[1], label: categoryLabel(entry[0]) };
+      })
+      .sort(function (a, b) {
+        return a.label.localeCompare(b.label, "en");
+      });
+
+    select.innerHTML =
+      '<option value="">All categories</option>' +
+      entries
+        .map(function (entry) {
+          return '<option value="' + esc(entry.code) + '">' + esc(entry.label) + " (" + entry.count + ")</option>";
+        })
+        .join("");
+
+    if (current && counts.has(current)) {
+      select.value = current;
+    } else {
+      select.value = "";
+      state.category = "";
+    }
+  }
+
+  function bindChipGroup(selector, stateKey) {
+    const container = $(selector);
+    if (!container) return;
+    container.addEventListener("click", function (event) {
+      const button = event.target.closest("button.chip");
+      if (!button) return;
+      const value = button.dataset[stateKey === "kinds" ? "kind" : "tier"] || "";
+      if (!value) {
+        state[stateKey].clear();
+      } else if (state[stateKey].has(value)) {
+        state[stateKey].delete(value);
+      } else {
+        state[stateKey].add(value);
+      }
+      syncChips();
+      renderCatalog();
+    });
+  }
+
+  function syncChips() {
+    $$("#kindFilters .chip").forEach(function (button) {
+      const value = button.dataset.kind || "";
+      const active = value ? state.kinds.has(value) : state.kinds.size === 0;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    $$("#tierFilters .chip").forEach(function (button) {
+      const value = button.dataset.tier || "";
+      const active = value ? state.tiers.has(value) : state.tiers.size === 0;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function syncStatusSegments() {
+    $$(".seg[data-status-filter]").forEach(function (button) {
+      const active = (button.dataset.statusFilter || "") === state.status;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function filteredItems() {
+    const q = state.q.trim().toLocaleLowerCase("en");
+    return state.items.filter(function (item) {
+      if (state.kinds.size && !state.kinds.has(item.kind)) return false;
+      if (state.tiers.size && !state.tiers.has(item.tier)) return false;
+      if (state.category && item.category !== state.category) return false;
+      if (state.status === "complete" && !item.complete) return false;
+      if (state.status === "planned" && item.complete) return false;
+
+      if (q) {
+        const haystack = [
+          item.id,
+          item.family,
+          item.repo,
+          item.role,
+          item.notes,
+          item.license,
+          item.format,
+          item.category,
+          categoryLabel(item.category),
+          item.volume,
+          item.target,
+          (item.tags || []).join(" "),
+        ]
+          .join(" ")
+          .toLocaleLowerCase("en");
+        if (haystack.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  function activeFilterCount() {
+    return (
+      (state.q ? 1 : 0) +
+      (state.kinds.size ? 1 : 0) +
+      (state.tiers.size ? 1 : 0) +
+      (state.category ? 1 : 0) +
+      (state.status ? 1 : 0)
+    );
+  }
+
+  function resetFilters() {
+    state.q = "";
+    state.kinds.clear();
+    state.tiers.clear();
+    state.category = "";
+    state.status = "";
+    state.sort = "default";
+
+    const search = $("#searchInput");
+    if (search) search.value = "";
+    const category = $("#categorySelect");
+    if (category) category.value = "";
+    const sort = $("#sortSelect");
+    if (sort) sort.value = "default";
+
+    syncChips();
+    syncStatusSegments();
+    renderCatalog();
+  }
+
+  /* ------------------------------------------------------------------------
+     Catalog rendering
+     ------------------------------------------------------------------------ */
+
+  function rank(map, value) {
+    return Object.prototype.hasOwnProperty.call(map, value) ? map[value] : 9;
+  }
+
+  function sortedItems(items) {
+    const list = items.slice();
+    const size = function (item) {
+      return Number(item.size_bytes) || 0;
+    };
+
+    if (state.sort === "size-desc") {
+      list.sort(function (a, b) { return size(b) - size(a); });
+    } else if (state.sort === "size-asc") {
+      list.sort(function (a, b) { return size(a) - size(b); });
+    } else if (state.sort === "name") {
+      list.sort(function (a, b) { return String(a.id).localeCompare(String(b.id), "en"); });
+    } else if (state.sort === "recent") {
+      list.sort(function (a, b) {
+        const da = Date.parse(a.downloaded_at || "") || 0;
+        const db = Date.parse(b.downloaded_at || "") || 0;
+        return db - da || String(a.id).localeCompare(String(b.id), "en");
+      });
+    } else {
+      list.sort(function (a, b) {
+        return (
+          Number(b.complete) - Number(a.complete) ||
+          rank(TIER_ORDER, a.tier) - rank(TIER_ORDER, b.tier) ||
+          rank(KIND_ORDER, a.kind) - rank(KIND_ORDER, b.kind) ||
+          size(b) - size(a)
+        );
+      });
+    }
+    return list;
+  }
+
+  function cardHTML(item) {
+    const ready = !!item.complete;
+    const tags = (item.tags || []).slice(0, 3);
+    const category = categoryLabel(item.category);
+    const tier = item.tier || "";
+    const kind = item.kind || "";
+    const format = item.format || "";
+
+    return (
+      '<a class="card ' + (ready ? "is-ready" : "is-planned") + '" href="#item/' +
+      encodeURIComponent(item.id) + '" data-id="' + esc(item.id) + '" aria-label="Open ' + esc(item.id) + '">' +
+      '<div class="card-top">' +
+      '<span class="state ' + (ready ? "ready" : "planned") + '"><i aria-hidden="true"></i>' +
+      (ready ? "complete" : "planned") + "</span>" +
+      (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
+      '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      "</div>" +
+      '<div class="card-head"><h3>' + esc(item.id) + "</h3>" +
+      '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
+      '<p class="role">' + esc(item.role || "No description.") + "</p>" +
+      '<div class="card-tags">' +
+      (tags.length
+        ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
+        : '<span class="tag">' + esc(category) + "</span>") +
+      "</div>" +
+      '<div class="card-foot">' +
+      '<span class="size">' + fmtBytes(item.size_bytes) + "</span>" +
+      '<span class="sep">·</span>' +
+      "<span>" + (ready ? fmtNum(item.file_count || 0) + " files" : "planned") + "</span>" +
+      '<span class="vol">' + esc(item.volume || "—") + "</span>" +
+      "</div></a>"
+    );
+  }
+
+  function renderCatalog() {
+    if (!catalogLoaded) return;
+
+    const list = sortedItems(filteredItems());
+    const grid = $("#itemsGrid");
+    const empty = $("#emptyState");
+    const count = $("#resultCount");
+    const hint = $("#catalogHint");
+    const filters = activeFilterCount();
+
+    if (count) {
+      count.innerHTML =
+        "<strong>" + fmtNum(list.length) + "</strong> of " + fmtNum(state.items.length) + " items" +
+        (filters ? " · " + filters + (filters === 1 ? " active filter" : " active filters") : "");
+    }
+
+    if (hint) {
+      const ready = state.items.filter(function (item) { return item.complete; }).length;
+      hint.textContent = state.items.length === 0
+        ? "empty archive · ready for the first import"
+        : fmtNum(ready) + " ready · " + fmtNum(state.items.length - ready) + " planned";
+    }
+
+    if (grid) {
+      grid.innerHTML = list.map(cardHTML).join("");
+      grid.hidden = list.length === 0;
+      grid.setAttribute("aria-busy", "false");
+    }
+    if (empty) {
+      empty.hidden = list.length !== 0;
+      if (empty.hidden) {
+        empty.dataset.mode = "";
+      } else if (state.items.length === 0) {
+        empty.dataset.mode = "welcome";
+        empty.innerHTML =
+          '<div class="empty-icon" aria-hidden="true">' +
+          '<svg viewBox="0 0 32 32"><path d="M8 25V15a8 8 0 0 1 16 0v10h-4V15a4 4 0 0 0-8 0v10z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 25h24" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>' +
+          "</div>" +
+          "<h3>Arca is empty, and that's fine</h3>" +
+          "<p>No model, dataset or repository is in the catalog yet. Import what you already have on disk or plan what to download from Hugging Face or a git repository.</p>" +
+          '<div class="empty-actions">' +
+          '<button class="btn btn-primary" type="button" data-admin-entry="import">Import from your disks</button>' +
+          '<button class="btn btn-ghost" type="button" data-admin-entry="plan">Plan models and datasets</button>' +
+          "</div>";
+      } else {
+        empty.dataset.mode = "filtered";
+        empty.innerHTML =
+          '<div class="empty-icon" aria-hidden="true">' +
+          '<svg viewBox="0 0 32 32"><path d="M8 25V15a8 8 0 0 1 16 0v10h-4V15a4 4 0 0 0-8 0v10z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 25h24" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>' +
+          "</div>" +
+          "<h3>No results</h3>" +
+          "<p>Try removing a filter or searching for a different term.</p>" +
+          '<button class="btn btn-primary" type="button" id="emptyReset">Clear filters</button>';
+      }
+    }
+  }
+
+  function paintSkeleton() {
+    const grid = $("#itemsGrid");
+    if (!grid) return;
+    grid.hidden = false;
+    grid.setAttribute("aria-busy", "true");
+    grid.innerHTML = new Array(6)
+      .fill(0)
+      .map(function () {
+        return (
+          '<div class="skeleton-card" aria-hidden="true">' +
+          '<div class="sk w40"></div>' +
+          '<div class="sk h18 mt20 w80"></div>' +
+          '<div class="sk w60"></div>' +
+          '<div class="sk mt20 w80"></div>' +
+          '<div class="sk w60"></div>' +
+          '<div class="sk mt20 w40"></div>' +
+          "</div>"
+        );
+      })
+      .join("");
+    const empty = $("#emptyState");
+    if (empty) empty.hidden = true;
+  }
+
+  function renderCatalogError(error) {
+    const grid = $("#itemsGrid");
+    if (!grid) return;
+    grid.hidden = false;
+    grid.setAttribute("aria-busy", "false");
+    grid.innerHTML =
+      '<div class="empty-state span-all">' +
+      '<div class="empty-icon" aria-hidden="true">!</div>' +
+      "<h3>Catalog unavailable</h3>" +
+      "<p>Arca did not respond correctly" + (error && error.status ? " (HTTP " + esc(error.status) + ")" : "") +
+      ". The server may still be starting.</p>" +
+      '<button class="btn btn-primary" type="button" data-retry>Retry</button>' +
+      "</div>";
+    const empty = $("#emptyState");
+    if (empty) empty.hidden = true;
+    const count = $("#resultCount");
+    if (count) count.textContent = "Catalog unavailable";
+  }
+
+  async function retryCatalog() {
+    paintSkeleton();
+    try {
+      await loadCatalog();
+      renderCatalog();
+    } catch (err) {
+      if (err && err.status === 401) handleUnauthorized();
+      else renderCatalogError(err);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Volumes
+     ------------------------------------------------------------------------ */
+
+  function renderVolumes() {
+    const grid = $("#volumesGrid");
+    if (!grid) return;
+
+    if (!state.volumes.length) {
+      grid.innerHTML =
+        '<div class="empty-state span-all"><h3>No volumes configured</h3>' +
+        "<p>Add a volume in <code>arca.toml</code> and re-read the index.</p></div>";
+      return;
+    }
+
+    grid.innerHTML = state.volumes
+      .map(function (volume) {
+        const items = state.items.filter(function (item) { return item.volume === volume.id; });
+        const total = Number(volume.items) || items.length;
+        const complete = Number(volume.complete) || items.filter(function (item) { return item.complete; }).length;
+        const bytes = items.reduce(function (acc, item) {
+          return acc + (item.complete ? Number(item.size_bytes) || 0 : 0);
+        }, 0);
+        const pct = total > 0 ? Math.min(100, Math.round((complete / total) * 100)) : 0;
+
+        return (
+          '<article class="volume-card">' +
+          '<div class="volume-head">' +
+          '<span class="volume-icon" aria-hidden="true">' +
+          '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 13h17" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="17.2" cy="16" r="1" fill="currentColor"/></svg>' +
+          "</span>" +
+          "<div><h3>" + esc(volume.id) + "</h3><code>" + esc(volume.root) + "</code></div>" +
+          "</div>" +
+          '<div class="volume-stats"><strong>' + fmtNum(complete) + "</strong> complete" +
+          '<span class="sep">·</span><span>' + fmtNum(total) + " items</span>" +
+          '<span class="sep">·</span><span>' + fmtBytes(bytes) + " served</span></div>" +
+          '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
+          '" aria-label="Volume completion ' + esc(volume.id) + '"><i style="width:' + pct + '%"></i></div>' +
+          '<div class="volume-foot"><span>' + pct + "% complete</span><span class=\"ro\">read-only</span></div>" +
+          "</article>"
+        );
+      })
+      .join("");
+  }
+
+  /* ------------------------------------------------------------------------
+     Detail
+     ------------------------------------------------------------------------ */
+
+  async function openDetail(id) {
+    if (currentDetailId === id && dialog.open) return;
+    currentDetailId = id;
+    const seq = ++detailSeq;
+
+    if (!dialog.open) dialog.showModal();
+    detailBody.innerHTML =
+      '<div class="detail-loading" aria-hidden="true">' +
+      '<div class="sk w40"></div><div class="sk h18 w80"></div><div class="sk w60"></div>' +
+      '<div class="sk mt20 w80"></div><div class="sk w60"></div><div class="sk w40"></div>' +
+      "</div>";
+    detailBody.scrollTop = 0;
+
+    try {
+      const item = await api("/api/items/" + encodeURIComponent(id));
+      if (seq !== detailSeq) return;
+      renderDetail(item);
+    } catch (err) {
+      if (seq !== detailSeq) return;
+      if (err && err.status === 401) {
+        dialog.close();
+        handleUnauthorized();
+        return;
+      }
+      detailBody.innerHTML =
+        '<div class="detail-error">' +
+        '<div class="empty-icon" aria-hidden="true">!</div>' +
+        "<h2>Item unavailable</h2>" +
+        "<p>Arca cannot read <code>" + esc(id) + "</code>. Try again shortly.</p>" +
+        "</div>";
+    }
+  }
+
+  function renderDetail(item) {
+    const ready = !!item.complete;
+    const files = Array.isArray(item.files) ? item.files : [];
+    const fileCount = files.length || Number(item.file_count) || 0;
+    const revision = String(item.revision || "");
+    const revShort = revision ? revision.slice(0, 12) : "";
+    const repoUrl = repositoryUrl(item);
+    const tier = item.tier || "";
+    const kind = item.kind || "";
+    const format = item.format || "";
+    const category = categoryLabel(item.category);
+    const redist = redistInfo(item.redistributable);
+    const warnings = [];
+
+    if (!ready) {
+      warnings.push("This item is planned: the lock has not been written yet, so Arca does not serve it.");
+    }
+    if (isTrue(item.gated)) {
+      warnings.push("Gated: requires a Hugging Face token and acceptance of the terms. Without credentials the download is skipped.");
+    }
+    if (redist.key === "conditional") {
+      warnings.push("Conditional license: check the terms before commercial use or a public mirror.");
+    }
+    if (redist.key === "check") {
+      warnings.push("License to verify: do not redistribute without an explicit check.");
+    }
+    if (redist.key === "bad") {
+      warnings.push("Non-redistributable license: the files stay in the private store.");
+    }
+
+    const badges =
+      '<span class="state ' + (ready ? "ready" : "planned") + '"><i aria-hidden="true"></i>' +
+      (ready ? "complete" : "planned") + "</span>" +
+      (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
+      '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "");
+
+    const sub = [];
+    if (repoUrl) {
+      sub.push('<a href="' + esc(repoUrl) + '" target="_blank" rel="noreferrer noopener">' + esc(item.repo) + "</a>");
+    } else if (item.repo) {
+      sub.push("<span>" + esc(item.repo) + "</span>");
+    }
+    sub.push("<span>" + esc(KIND_LABEL[kind] || kind || "item") + "</span>");
+    if (item.volume) sub.push("<span>" + esc(item.volume) + "</span>");
+    if (revShort) sub.push("<span>rev " + esc(revShort) + "</span>");
+
+    const meta =
+      metaRow("Type", esc(KIND_LABEL[kind] || kind || "—")) +
+      metaRow("Tier", esc(tier || "—")) +
+      metaRow("Category", esc(category)) +
+      metaRow("Format", item.format ? "<code>" + esc(item.format) + "</code>" : "—") +
+      metaRow("Volume", item.volume ? "<code>" + esc(item.volume) + "</code>" : "—") +
+      metaRow("Path", item.target ? "<code>" + esc(item.target) + "</code>" : "—") +
+      metaRow("Revision", item.revision_requested ? "<code>" + esc(item.revision_requested) + "</code>" : "—") +
+      metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revShort) + "…</code>" : "—") +
+      metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
+      metaRow("Size", fmtBytes(item.size_bytes)) +
+      metaRow("Files", fmtNum(fileCount));
+
+    const license =
+      '<div class="license-line"><span class="license-badge ' + redist.cls + '">' + esc(redist.label) + "</span>" +
+      '<span class="license-name">' + esc(item.license || "license n/a") + "</span></div>" +
+      warnings.map(function (text) { return '<p class="warning">' + esc(text) + "</p>"; }).join("") +
+      (item.notes ? '<p class="panel-caption">' + esc(item.notes) + "</p>" : "");
+
+    const detailTitle = item.id;
+    const detailHTML =
+      '<div class="detail-top">' +
+      '<div class="detail-badges">' + badges + "</div>" +
+      '<h2 id="detailTitle">' + esc(detailTitle) + "</h2>" +
+      '<div class="detail-sub">' + sub.join('<span class="dot">·</span>') + "</div>" +
+      (item.role ? '<p class="detail-role">' + esc(item.role) + "</p>" : "") +
+      "</div>" +
+      '<div class="detail-grid">' +
+      '<div class="detail-main">' +
+      '<section class="panel detail-panel">' +
+      '<div class="panel-head"><h3>Files <span class="count">' + (ready ? fmtNum(files.length) : "—") + "</span></h3>" +
+      (ready && files.length
+        ? '<span class="panel-note">SHA256 from lock</span>'
+        : "") +
+      "</div>" +
+      (ready && files.length ? filesHTML(item, files) :
+        '<div class="empty-files"><strong>' + (ready ? "Lock without a file list" : "Not complete yet") + "</strong>" +
+        "<p>" + (ready ? "The lock contains no downloadable files." : "Arca will serve it once the downloader has written the lock.") + "</p></div>") +
+      "</section>" +
+      '<section class="panel detail-panel">' +
+      '<div class="panel-head"><h3>Command</h3>' +
+      (ready && (kind === "model" || kind === "dataset")
+        ? '<button class="copy-btn" type="button" data-copy-target="#detailCmd">Copy</button>'
+        : "") +
+      "</div>" +
+      commandHTML(item) +
+      "</section>" +
+      '<div id="detailDocsSlot"></div>' +
+      "</div>" +
+      '<aside class="detail-side">' +
+      '<section class="panel detail-panel"><h3>Identity</h3><dl class="meta-list">' + meta + "</dl></section>" +
+      '<section class="panel detail-panel"><h3>License</h3>' + license + "</section>" +
+      "</aside>" +
+      "</div>";
+
+    detailBody.innerHTML = detailHTML;
+    detailBody.scrollTop = 0;
+
+    if (ready && files.length) {
+      bindFileFilter(files.length);
+    }
+    if (ready) {
+      loadDetailDoc(item.id);
+    }
+  }
+
+  async function loadDetailDoc(id) {
+    try {
+      const doc = await api("/api/docs/" + encodeURIComponent(id));
+      if (currentDetailId !== id) return;
+      const slot = $("#detailDocsSlot");
+      if (!slot) return;
+      const tags = Array.isArray(doc.tags) ? doc.tags : [];
+      slot.innerHTML = '<section class="panel detail-panel detail-docs">' +
+        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note">' +
+        esc((doc.provider || "") + " / " + (doc.model || "")) + "</span></div>" +
+        (doc.summary ? '<p class="detail-doc-summary">' + esc(doc.summary) + "</p>" : "") +
+        (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("") + "</div>" : "") +
+        '<details class="doc-details"><summary>Read the full card</summary><pre class="markdown-view">' +
+        esc(doc.markdown || "") + "</pre></details>" +
+        "</section>";
+    } catch (err) {
+      /* no documentation published: stay silent */
+    }
+  }
+
+  function filesHTML(item, files) {
+    const rows = files
+      .map(function (file) {
+        const path = String(file.path || "");
+        const sha = String(file.sha256 || "");
+        const shortSha = sha ? sha.slice(0, 12) + "…" : "sha n/a";
+        return (
+          '<div class="file-row" role="listitem" data-path="' + esc(path.toLocaleLowerCase("en")) + '">' +
+          '<a class="file-path" href="' + esc(fileHref(item, path)) + '" title="Download ' + esc(path) + '">' +
+          esc(path) + "</a>" +
+          '<span class="file-size">' + fmtBytes(file.size) + "</span>" +
+          (sha
+            ? '<button class="sha-btn" type="button" data-copy-text="' + esc(sha) +
+              '" title="Copy full SHA256">' + esc(shortSha) + "</button>"
+            : '<span class="sha-btn" title="SHA256 unavailable">' + esc(shortSha) + "</span>") +
+          "</div>"
+        );
+      })
+      .join("");
+
+    return (
+      '<div class="file-tools">' +
+      '<input id="fileFilter" class="file-filter" type="search" placeholder="Filter files…" autocomplete="off" spellcheck="false">' +
+      '<span class="file-count" id="fileCount">' + fmtNum(files.length) + " / " + fmtNum(files.length) + "</span>" +
+      "</div>" +
+      '<div class="file-list" id="fileList" role="list">' + rows + "</div>"
+    );
+  }
+
+  function bindFileFilter(total) {
+    const input = $("#fileFilter");
+    const count = $("#fileCount");
+    const rows = $$("#fileList .file-row");
+    if (!input) return;
+
+    input.addEventListener("input", function () {
+      const q = input.value.trim().toLocaleLowerCase("en");
+      let shown = 0;
+      rows.forEach(function (row) {
+        const match = !q || row.dataset.path.indexOf(q) !== -1;
+        row.classList.toggle("is-hidden", !match);
+        if (match) shown++;
+      });
+      if (count) count.textContent = fmtNum(shown) + " / " + fmtNum(total);
+    });
+  }
+
+  function commandHTML(item) {
+    if (!item.complete) {
+      return '<div class="empty-files"><strong>Command unavailable</strong><p>Appears when the item is complete and verified.</p></div>';
+    }
+    if (item.kind !== "model" && item.kind !== "dataset") {
+      return (
+        '<div class="empty-files"><strong>Software repository</strong>' +
+        "<p>Arca serves the files via <code>/files/" + esc(item.id) + "/…</code>; it does not expose a Git endpoint.</p></div>"
+      );
+    }
+
+    const lines = ['$env:HF_ENDPOINT = "' + window.location.origin + '"'];
+    if (health && health.auth_required) {
+      lines.push('$env:HF_TOKEN = "' + (token || "your-token") + '"');
+    }
+    const rev = String(item.revision || "").slice(0, 7);
+    let command = "hf download " + item.repo;
+    if (item.kind === "dataset") command += " --repo-type dataset";
+    if (rev) command += " --revision " + rev;
+    command += ' --local-dir "D:\\models\\' + item.id + '"';
+    lines.push(command);
+
+    return (
+      '<pre id="detailCmd" class="cmd"><code>' + esc(lines.join("\n")) + "</code></pre>" +
+      '<p class="panel-caption">' +
+      (health && health.auth_required ? "HF_TOKEN is the same token as Arca. " : "") +
+      "The revision is the commit from the lock: the runner always gets the same bytes." +
+      "</p>"
+    );
+  }
+
+  function metaRow(label, valueHTML) {
+    return "<div><dt>" + esc(label) + "</dt><dd>" + valueHTML + "</dd></div>";
+  }
+
+  function repositoryUrl(item) {
+    const repo = String(item.repo || "");
+    if (!repo) return "";
+    if (item.kind === "git") {
+      return /^https?:\/\//i.test(repo) ? repo : "";
+    }
+    if (item.kind === "dataset") return "https://huggingface.co/datasets/" + repo;
+    if (item.kind === "model") return "https://huggingface.co/" + repo;
+    return "";
+  }
+
+  function fileHref(item, path) {
+    const encoded = String(path)
+      .split("/")
+      .map(function (part) { return encodeURIComponent(part); })
+      .join("/");
+    let href = "/files/" + encodeURIComponent(item.id) + "/" + encoded;
+    if (token) href += "?token=" + encodeURIComponent(token);
+    return href;
+  }
+
+  function redistInfo(value) {
+    if (value === true || value === "true") return { key: "ok", cls: "lic-ok", label: "redistributable" };
+    if (value === false || value === "false") return { key: "bad", cls: "lic-bad", label: "not redistributable" };
+    if (value === "conditional") return { key: "conditional", cls: "lic-warn", label: "conditional" };
+    return { key: "check", cls: "lic-check", label: "to verify" };
+  }
+
+  function isTrue(value) {
+    return value === true || value === "true";
+  }
+
+  /* ------------------------------------------------------------------------
+     Routing and views
+     ------------------------------------------------------------------------ */
+
+  function route() {
+    const raw = window.location.hash.replace(/^#/, "");
+
+    if (raw.indexOf("item/") === 0) {
+      setView("catalog", { scroll: false });
+      if (!catalogLoaded) return;
+      let id = "";
+      try {
+        id = decodeURIComponent(raw.slice(5));
+      } catch (err) {
+        id = "";
+      }
+      if (id) openDetail(id);
+      return;
+    }
+
+    if (dialog.open) dialog.close();
+
+    if (raw === "catalog-grid") {
+      setView("catalog", { scroll: false });
+      const target = $("#catalog-grid");
+      if (target) {
+        target.scrollIntoView({
+          behavior: reduceMotion.matches ? "auto" : "smooth",
+          block: "start",
+        });
+      }
+      return;
+    }
+
+    setView(raw || "catalog");
+  }
+
+  function setView(name, options) {
+    const opts = options || {};
+    const allowed = ["catalog", "volumes", "api", "admin"];
+    const view = allowed.indexOf(name) !== -1 ? name : "catalog";
+    const changed = state.view !== view;
+
+    $$(".view").forEach(function (section) {
+      section.hidden = section.id !== "view-" + view;
+    });
+    $$(".nav-btn").forEach(function (link) {
+      const active = link.dataset.view === view;
+      link.classList.toggle("is-active", active);
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+
+    state.view = view;
+    if (view === "admin") loadAdmin();
+    if (changed && opts.scroll !== false) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Events
+     ------------------------------------------------------------------------ */
+
+  function bindEvents() {
+    takeUrlToken();
+
+    const search = $("#searchInput");
+    if (search) {
+      const onSearch = function () {
+        state.q = search.value;
+        renderCatalog();
+      };
+      search.addEventListener("input", onSearch);
+      search.addEventListener("search", onSearch);
+    }
+
+    const category = $("#categorySelect");
+    if (category) {
+      category.addEventListener("change", function () {
+        state.category = category.value;
+        renderCatalog();
+      });
+    }
+
+    const sort = $("#sortSelect");
+    if (sort) {
+      sort.addEventListener("change", function () {
+        state.sort = sort.value;
+        renderCatalog();
+      });
+    }
+
+    bindChipGroup("#kindFilters", "kinds");
+    bindChipGroup("#tierFilters", "tiers");
+
+    $$(".seg[data-status-filter]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        state.status = button.dataset.statusFilter || "";
+        syncStatusSegments();
+        renderCatalog();
+      });
+    });
+
+    const reset = $("#resetFilters");
+    if (reset) reset.addEventListener("click", resetFilters);
+    document.addEventListener("click", onCatalogAction);
+
+    gateForm.addEventListener("submit", onTokenSubmit);
+    tokenClear.addEventListener("click", function () {
+      token = "";
+      saveToken("");
+      tokenInput.value = "";
+      tokenClear.hidden = true;
+      gateClose.hidden = true;
+      tokenError.hidden = true;
+      paintAuth();
+      showToast("Token removed from this tab");
+      tokenInput.focus();
+    });
+    gateClose.addEventListener("click", hideGate);
+
+    const tokenBtn = $("#tokenBtn");
+    if (tokenBtn) tokenBtn.addEventListener("click", function () { showGate(""); });
+    const apiTokenBtn = $("#apiTokenBtn");
+    if (apiTokenBtn) apiTokenBtn.addEventListener("click", function () { showGate(""); });
+
+    $("#detailClose").addEventListener("click", function () { dialog.close(); });
+
+    dialog.addEventListener("click", function (event) {
+      if (event.target === dialog) dialog.close();
+    });
+
+    dialog.addEventListener("close", function () {
+      detailSeq++;
+      currentDetailId = null;
+      if (window.location.hash.indexOf("#item/") === 0) {
+        history.replaceState(null, "", window.location.pathname + window.location.search + "#catalog");
+        setView("catalog", { scroll: false });
+      }
+    });
+
+    $("#browseClose").addEventListener("click", function () { browseDialog.close(); });
+    $("#browseCancel").addEventListener("click", function () { browseDialog.close(); });
+    $("#browsePick").addEventListener("click", pickBrowseFolder);
+    $("#browseGo").addEventListener("click", function () {
+      loadBrowsePath(browsePath.value.trim());
+    });
+    browsePath.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        loadBrowsePath(browsePath.value.trim());
+      }
+    });
+    browseRoot.addEventListener("change", function () {
+      if (browseRoot.value) loadBrowsePath(browseRoot.value);
+    });
+    browseList.addEventListener("click", function (event) {
+      const row = event.target.closest("[data-browse-path]");
+      if (!row || row.dataset.browseDir !== "1") return;
+      loadBrowsePath(row.dataset.browsePath);
+    });
+    browseDialog.addEventListener("click", function (event) {
+      if (event.target === browseDialog) browseDialog.close();
+    });
+
+    window.addEventListener("hashchange", route);
+
+    document.addEventListener("click", function (event) {
+      const copy = event.target.closest("[data-copy-target], [data-copy-text]");
+      if (copy) {
+        event.preventDefault();
+        let text = copy.getAttribute("data-copy-text") || "";
+        const selector = copy.getAttribute("data-copy-target");
+        if (selector) {
+          const source = document.querySelector(selector);
+          text = source ? source.textContent : "";
+        }
+        copyText(text).then(function (ok) {
+          showToast(ok ? "Copied to clipboard" : "Copy unavailable");
+        });
+        return;
+      }
+
+      const retry = event.target.closest("[data-retry]");
+      if (retry) {
+        event.preventDefault();
+        retryCatalog();
+      }
+    });
+
+    window.addEventListener("storage", function () {
+      token = readToken();
+      adminToken = readAdminToken();
+      paintAuth();
+    });
+
+    document.addEventListener("click", onAdminClick);
+    document.addEventListener("submit", onAdminSubmit);
+    document.addEventListener("input", onAdminInput);
+    document.addEventListener("change", onAdminChange);
+  }
+
+  function onCatalogAction(event) {
+    const reset = event.target.closest("#emptyReset");
+    if (reset) {
+      event.preventDefault();
+      resetFilters();
+      return;
+    }
+    const entry = event.target.closest("[data-admin-entry]");
+    if (!entry) return;
+    event.preventDefault();
+    admin.tab = entry.dataset.adminEntry;
+    if (window.location.hash === "#admin") {
+      setView("admin");
+    } else {
+      window.location.hash = "admin";
+    }
+  }
+
+  function onAdminClick(event) {
+    const target = event.target;
+    const tab = target.closest("[data-admin-tab]");
+    if (tab) {
+      event.preventDefault();
+      switchAdminTab(tab.dataset.adminTab);
+      return;
+    }
+    const goto = target.closest("[data-admin-goto]");
+    if (goto) {
+      event.preventDefault();
+      switchAdminTab(goto.dataset.adminGoto);
+      return;
+    }
+    const manifestEdit = target.closest("[data-manifest-edit]");
+    if (manifestEdit) {
+      event.preventDefault();
+      editManifestItem(manifestEdit.dataset.manifestEdit);
+      return;
+    }
+    const manifestRemove = target.closest("[data-manifest-remove]");
+    if (manifestRemove) {
+      event.preventDefault();
+      removeManifestItem(manifestRemove.dataset.manifestRemove);
+      return;
+    }
+    if (target.closest("[data-manifest-apply]")) {
+      event.preventDefault();
+      applyManifest();
+      return;
+    }
+    if (target.closest("[data-manifest-inspect]")) {
+      event.preventDefault();
+      inspectManifest();
+      return;
+    }
+    if (target.closest("[data-manifest-cancel]")) {
+      event.preventDefault();
+      cancelManifest();
+      return;
+    }
+    if (target.closest("[data-manifest-new]")) {
+      event.preventDefault();
+      startNewManifestItem();
+      return;
+    }
+    if (target.closest("[data-manifest-reload]")) {
+      event.preventDefault();
+      reloadPlan(admin.planVolume).then(renderAdmin).catch(function (err) {
+        showToast((err && err.message) || "Reload failed");
+      });
+      return;
+    }
+    const action = target.closest("[data-admin-action]");
+    if (action && action.dataset.adminAction === "index") {
+      event.preventDefault();
+      rebuildIndex();
+      return;
+    }
+    const start = target.closest("[data-job-start]");
+    if (start) {
+      event.preventDefault();
+      startDownloadJob();
+      return;
+    }
+    if (target.closest("[data-job-verify-all]")) {
+      event.preventDefault();
+      verifyAllComplete();
+      return;
+    }
+    const jobActionEl = target.closest("[data-job-action]");
+    if (jobActionEl) {
+      event.preventDefault();
+      jobAction(jobActionEl.dataset.jobId, jobActionEl.dataset.jobAction);
+      return;
+    }
+    const log = target.closest("[data-job-log]");
+    if (log) {
+      event.preventDefault();
+      openJobLog(log.dataset.jobLog);
+      return;
+    }
+    const proposalOpen = target.closest("[data-proposal-open]");
+    if (proposalOpen) {
+      event.preventDefault();
+      openProposal(proposalOpen.dataset.proposalOpen);
+      return;
+    }
+    const approve = target.closest("[data-proposal-approve]");
+    if (approve) {
+      event.preventDefault();
+      approveProposal(approve.dataset.proposalApprove);
+      return;
+    }
+    const reject = target.closest("[data-proposal-reject]");
+    if (reject) {
+      event.preventDefault();
+      rejectProposal(reject.dataset.proposalReject);
+      return;
+    }
+    const docGenerate = target.closest("[data-doc-generate]");
+    if (docGenerate) {
+      event.preventDefault();
+      generateDoc(docGenerate.dataset.docGenerate);
+      return;
+    }
+    if (target.closest("[data-doc-generate-all]")) {
+      event.preventDefault();
+      if (window.confirm("Generate documentation for all complete items without a card?")) generateDoc(null);
+      return;
+    }
+    const docOpen = target.closest("[data-doc-open]");
+    if (docOpen) {
+      event.preventDefault();
+      openDoc(docOpen.dataset.docOpen);
+      return;
+    }
+    const sourceRemove = target.closest("[data-source-remove]");
+    if (sourceRemove) {
+      event.preventDefault();
+      removeSource(Number(sourceRemove.dataset.sourceRemove));
+      return;
+    }
+    if (target.closest("[data-import-browse]")) {
+      event.preventDefault();
+      openBrowseDialog();
+      return;
+    }
+    if (target.closest("[data-import-preview]")) {
+      event.preventDefault();
+      startImport(true);
+      return;
+    }
+    if (target.closest("[data-import-apply]")) {
+      event.preventDefault();
+      startImport(false);
+      return;
+    }
+    if (target.closest("[data-import-refresh]")) {
+      event.preventDefault();
+      refreshAdminData(true);
+      return;
+    }
+    const scanImport = target.closest("[data-scan-import]");
+    if (scanImport) {
+      event.preventDefault();
+      importFromScan(Number(scanImport.dataset.scanImport));
+      return;
+    }
+    if (target.closest("[data-provider-add]")) {
+      event.preventDefault();
+      addProviderCard();
+      return;
+    }
+    const removeProvider = target.closest("[data-provider-remove]");
+    if (removeProvider) {
+      event.preventDefault();
+      removeProviderCard(removeProvider);
+      return;
+    }
+    const testProviderBtn = target.closest("[data-provider-test]");
+    if (testProviderBtn) {
+      event.preventDefault();
+      testProvider(testProviderBtn);
+      return;
+    }
+    const modelsBtn = target.closest("[data-provider-models]");
+    if (modelsBtn) {
+      event.preventDefault();
+      listProviderModels(modelsBtn);
+      return;
+    }
+    const refresh = target.closest("#adminRefresh");
+    if (refresh) {
+      event.preventDefault();
+      refreshAdminData(false);
+    }
+  }
+
+  function onAdminSubmit(event) {
+    if (event.target.id === "adminTokenForm") {
+      event.preventDefault();
+      const input = $("#adminTokenInput");
+      const value = input ? input.value.trim() : "";
+      const error = $("#adminTokenError");
+      if (!value) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = "Enter the admin token.";
+        }
+        return;
+      }
+      adminToken = value;
+      saveAdminToken(value);
+      admin.ready = false;
+      loadAdmin(true);
+      return;
+    }
+    if (event.target.id === "enginesForm") {
+      saveEngines(event);
+      return;
+    }
+    if (event.target.id === "sourceForm") {
+      addSource(event);
+      return;
+    }
+    if (event.target.id === "manifestForm") {
+      previewManifestItem(event);
+      return;
+    }
+    if (event.target.id === "manifestImportForm") {
+      previewManifestImport(event);
+      return;
+    }
+    if (event.target.id === "scanForm") {
+      scanSource(event);
+      return;
+    }
+    if (event.target.id === "importForm") {
+      event.preventDefault();
+      startImport(true);
+    }
+  }
+
+  function onAdminInput(event) {
+    if (event.target.id === "adminDownloadFilter") {
+      admin.downloadFilter = event.target.value || "";
+      filterDownloadRows();
+      return;
+    }
+    if (event.target.closest("#manifestForm, #manifestImportForm")) {
+      markManifestDirty();
+    }
+    if (event.target.closest("#importForm")) {
+      rememberImportField(event.target);
+    }
+    if (event.target.id === "manifestImportText") {
+      admin.planImportText = event.target.value || "";
+    }
+  }
+
+  function onAdminChange(event) {
+    if (event.target.id === "manifestVolume") {
+      loadManifestVolume(event.target.value);
+      return;
+    }
+    if (event.target.id === "manifestImportReplace") {
+      admin.planImportReplace = !!event.target.checked;
+    }
+    if (event.target.closest("#manifestForm, #manifestImportForm")) {
+      markManifestDirty();
+    }
+    if (event.target.id === "importMode" || event.target.id === "importVolume") {
+      rememberImportField(event.target);
+      renderAdmin();
+      return;
+    }
+    if (event.target.closest("#importForm")) {
+      rememberImportField(event.target);
+    }
+    const checkbox = event.target.closest("[data-download-id]");
+    if (!checkbox) return;
+    if (!admin.selectedDownloads) admin.selectedDownloads = new Set();
+    if (checkbox.checked) admin.selectedDownloads.add(checkbox.dataset.downloadId);
+    else admin.selectedDownloads.delete(checkbox.dataset.downloadId);
+    updateDownloadSelection();
+  }
+
+  function filterDownloadRows() {
+    const query = String(admin.downloadFilter || "").toLowerCase();
+    $$("[data-download-row]").forEach(function (row) {
+      row.hidden = !!query && String(row.dataset.search || "").indexOf(query) === -1;
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Admin console
+     ------------------------------------------------------------------------ */
+
+  async function loadAdmin(force) {
+    if (admin.loading) return;
+    if (admin.ready && !force) {
+      renderAdmin();
+      return;
+    }
+    admin.loading = true;
+    const notice = $("#adminNotice");
+    if (notice) notice.hidden = true;
+    try {
+      if (!catalogLoaded) {
+        try {
+          await loadCatalog();
+        } catch (err) {
+          /* the catalog does not block the admin */
+        }
+      }
+      admin.status = await adminApi("/api/admin/status");
+      admin.ready = true;
+      const controlRes = await adminApi("/api/admin/control");
+      admin.control = controlRes.control || null;
+      $("#adminLock").hidden = true;
+      $("#adminBody").hidden = false;
+      await refreshAdminData(true);
+      renderAdmin();
+      startAdminRefresh();
+    } catch (err) {
+      admin.ready = false;
+      $("#adminBody").hidden = true;
+      if (err && err.status === 401 && err.data && err.data.admin_token_required) {
+        showAdminLock(adminToken ? "Wrong admin token. Try again." : "");
+      } else if (err && err.status === 401) {
+        handleUnauthorized();
+      } else if (err && err.status === 403) {
+        showAdminNotice(err.message || "Admin console disabled.");
+      } else {
+        showAdminNotice((err && err.message) || "Admin unreachable.");
+      }
+    } finally {
+      admin.loading = false;
+    }
+  }
+
+  function showAdminLock(message) {
+    $("#adminNotice").hidden = true;
+    $("#adminBody").hidden = true;
+    $("#adminLock").hidden = false;
+    const mode = $("#adminLockMode");
+    if (mode) mode.textContent = admin.status && admin.status.loopback_only ? "localhost only" : "dedicated token";
+    const error = $("#adminTokenError");
+    if (error) {
+      error.hidden = !message;
+      error.textContent = message || "";
+    }
+    window.setTimeout(function () {
+      const input = $("#adminTokenInput");
+      if (input) input.focus();
+    }, 40);
+  }
+
+  function showAdminNotice(message, disabled) {
+    const notice = $("#adminNotice");
+    if (!notice) return;
+    notice.hidden = false;
+    notice.innerHTML = "<strong>Admin</strong><p>" + esc(message) + "</p>";
+    if (disabled) {
+      $("#adminBody").hidden = true;
+      $("#adminLock").hidden = true;
+    }
+  }
+
+  function startAdminRefresh() {
+    if (adminRefreshTimer) window.clearInterval(adminRefreshTimer);
+    adminRefreshTimer = window.setInterval(function () {
+      if (state.view !== "admin" || !admin.ready) return;
+      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import") return;
+      if (admin.tab === "import" && !admin.importJobId) return;
+      const active = document.activeElement;
+      if (active && $("#adminContent") && $("#adminContent").contains(active) &&
+          /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(active.tagName)) {
+        return;
+      }
+      refreshAdminData(true);
+    }, 5000);
+  }
+
+  async function refreshAdminData(silent) {
+    if (!admin.ready) return;
+    const calls = [];
+    const jobsLike = admin.tab === "overview" || admin.tab === "jobs";
+    if (jobsLike) {
+      calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
+      calls.push(adminApi("/api/admin/jobs").then(function (value) {
+        admin.jobs = Array.isArray(value.jobs) ? value.jobs : [];
+        admin.summary = value.summary || null;
+      }));
+    }
+    if (admin.tab === "engines" || admin.tab === "sources") {
+      calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
+      calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
+    }
+    if (admin.tab === "plan") {
+      if (!admin.planDirty && !admin.planPreview) {
+        calls.push(reloadPlan(admin.planVolume));
+      }
+    }
+    if (admin.tab === "proposals") {
+      calls.push(adminApi("/api/admin/proposals").then(function (value) {
+        admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
+      }));
+    }
+    if (admin.tab === "docs") {
+      calls.push(adminApi("/api/admin/docs").then(function (value) {
+        admin.docs = Array.isArray(value.items) ? value.items : [];
+      }));
+      calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
+    }
+    if (admin.scanJobId) {
+      calls.push(adminApi("/api/admin/jobs/" + encodeURIComponent(admin.scanJobId)).then(function (value) {
+        const job = value.job;
+        if (job && (job.status === "done" || job.status === "failed")) {
+          admin.scanResult = job.result || null;
+        }
+      }).catch(function () {}));
+    }
+    if (admin.importJobId) {
+      calls.push(adminApi("/api/admin/jobs/" + encodeURIComponent(admin.importJobId)).then(function (value) {
+        const job = value.job;
+        if (!job) return;
+        admin.importJob = job;
+        admin.importResult = job.result || null;
+        if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
+          admin.importJobId = null;
+        }
+      }).catch(function () {}));
+    }
+    const results = await Promise.allSettled(calls);
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i];
+      if (result.status === "rejected") {
+        const err = result.reason;
+        if (err && err.status === 401 && err.data && err.data.admin_token_required) {
+          admin.ready = false;
+          showAdminLock("Wrong or missing admin token.");
+          return;
+        }
+        if (err && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!silent) showToast((err && err.message) || "Admin refresh failed");
+      }
+    }
+    admin.lastRefresh = new Date().toISOString();
+    renderAdmin();
+  }
+
+  function switchAdminTab(tab) {
+    if (admin.tab === tab) return;
+    admin.tab = tab;
+    const content = $("#adminContent");
+    if (content) {
+      content.innerHTML = '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    }
+    refreshAdminData(true).then(function () {
+      renderAdmin();
+    });
+  }
+
+  function renderAdmin() {
+    if (!admin.ready) return;
+    $$("#adminTabs .admin-tab").forEach(function (button) {
+      const active = button.dataset.adminTab === admin.tab;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const stamp = $("#adminRefreshState");
+    if (stamp) {
+      stamp.textContent = admin.lastRefresh ? "updated " + new Date(admin.lastRefresh).toLocaleTimeString("en-US") : "—";
+    }
+    const content = $("#adminContent");
+    if (!content) return;
+    if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
+    else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
+    else if (admin.tab === "import") content.innerHTML = adminImportHTML();
+    else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
+    else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
+    else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
+    else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
+    else if (admin.tab === "sources") content.innerHTML = adminSourcesHTML();
+    updateDownloadSelection();
+    filterDownloadRows();
+  }
+
+  function adminOverviewHTML() {
+    const s = admin.status || {};
+    const index = s.index || {};
+    const engine = s.engine || {};
+    const summary = (s.jobs || admin.summary || {});
+    const running = Array.isArray(summary.running) ? summary.running : [];
+    const providers = (admin.control && admin.control.providers) || [];
+    const providersHTML = providers.length
+      ? providers.map(function (p) {
+          return '<div class="admin-line"><span class="admin-dot ' + (p.enabled ? "on" : "off") + '"></span><code>' + esc(p.id) + "</code><span>" + esc(p.name || p.id) + "</span><span class=\"admin-muted\">" + esc(p.base_url) + "</span></div>";
+        }).join("")
+      : '<p class="panel-caption">No providers configured. Open <strong>Engines</strong> to add one.</p>';
+    const activeHTML = running.length
+      ? running.map(function (job) {
+          const progress = job.progress || {};
+          const pct = progress.total ? Math.round((Number(progress.done) || 0) / progress.total * 100) : 0;
+          return '<div class="admin-active">' +
+            '<div class="admin-line"><strong>' + esc(job.title || job.kind) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
+            '<div class="progress"><span style="width:' + pct + '%"></span></div>' +
+            '<p class="panel-caption">' + esc(job.kind) + " · " + pct + "%</p>" +
+            "</div>";
+        }).join("")
+      : '<div class="empty-files"><strong>No active jobs</strong><p>The queue is empty.</p></div>';
+    return '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Store</h2><span class="panel-note">' + esc(s.version || "") + "</span></div>" +
+      '<dl class="meta-list">' +
+      '<div><dt>Items</dt><dd>' + fmtNum(index.items) + "</dd></div>" +
+      '<div><dt>Complete</dt><dd>' + fmtNum(index.complete) + "</dd></div>" +
+      '<div><dt>Bytes served</dt><dd>' + fmtBytes(index.bytes) + "</dd></div>" +
+      '<div><dt>Index</dt><dd>' + esc(index.generated_at ? fmtDate(index.generated_at) : "—") + "</dd></div>" +
+      '<div><dt>Admin status</dt><dd>' + (s.admin_enabled ? "enabled" : "disabled") + (s.admin_token_required ? " · token" : " · localhost") + "</dd></div>" +
+      "</dl></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Engine</h2><span class="panel-note">native Rust</span></div>' +
+      '<dl class="meta-list">' +
+      '<div><dt>Mode</dt><dd><span class="admin-badge ok">built-in (Rust)</span></dd></div>' +
+      '<div><dt>Reserve</dt><dd>' + esc(engine.reserve_gb == null ? "—" : engine.reserve_gb + " GB") + "</dd></div>" +
+      '<div><dt>Downloads</dt><dd>' + esc(engine.download_jobs || "—") + " parallel</dd></div>" +
+      "</dl></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Active work</h2><span class="panel-note">' + fmtNum(summary.queued || 0) + " queued</span></div>" + activeHTML + "</section>" +
+      "</div>" +
+      '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>LLM engines</h2><button class="link-btn" type="button" data-admin-goto="engines">Configure</button></div>' + providersHTML +
+      '<p class="panel-caption">Docs task: ' + (s.tasks_enabled && s.tasks_enabled.docs ? '<span class="admin-badge ok">enabled</span>' : '<span class="admin-badge warn">disabled</span>') +
+      " · Pending proposals: " + fmtNum(s.proposals_pending) + " · Documents: " + fmtNum(s.docs) + "</p></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">Rebuild index</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">New download</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">Generate documentation</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sources">Scan source</button>' +
+      "</div>" +
+      '<p class="panel-caption">Plan changes always require a preview and approval.</p></section>' +
+      "</div>";
+  }
+
+  function adminPlanHTML() {
+    const plan = admin.plan;
+    if (!plan) {
+      return '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    }
+    const manifest = plan.manifest || {};
+    const items = Array.isArray(manifest.items) ? manifest.items : [];
+    const annotations = plan.annotations || {};
+    const summary = plan.summary || {};
+    const rows = items.map(function (item) {
+      const note = annotations[item.id] || {};
+      const complete = !!note.complete;
+      return "<tr>" +
+        "<td><strong>" + esc(item.id) + '</strong><div class="admin-muted">' + esc(item.repo || "—") + "</div></td>" +
+        "<td>" + esc(item.kind || "model") + " · " + esc(item.tier || "core") + "</td>" +
+        "<td><code>" + esc(item.target || "—") + "</code></td>" +
+        "<td>" + esc(Number(item.size_gb || 0).toLocaleString("en-US", { maximumFractionDigits: 3 })) + " GB</td>" +
+        "<td>" + (complete ? '<span class="admin-badge ok">complete</span>' : '<span class="admin-badge warn">planned</span>') + "</td>" +
+        '<td><button class="link-btn" type="button" data-manifest-edit="' + esc(item.id) + '">Edit</button>' +
+        '<button class="link-btn" type="button" data-manifest-remove="' + esc(item.id) + '">Remove</button></td>' +
+        "</tr>";
+    }).join("");
+    return '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Budget and space</h2><span class="panel-note">' + esc(plan.volume ? plan.volume.id : "") + (plan.volume && plan.volume.read_only ? " · read-only" : "") + "</span></div>" +
+      '<dl class="meta-list">' +
+      "<div><dt>Items</dt><dd>" + fmtNum(summary.items) + "</dd></div>" +
+      "<div><dt>Core</dt><dd>" + esc(summary.core_gb == null ? "—" : summary.core_gb + " GB") + "</dd></div>" +
+      "<div><dt>Extended</dt><dd>" + esc(summary.extended_gb == null ? "—" : summary.extended_gb + " GB") + "</dd></div>" +
+      "<div><dt>Optional</dt><dd>" + esc(summary.optional_gb == null ? "—" : summary.optional_gb + " GB") + "</dd></div>" +
+      "<div><dt>Plan total</dt><dd>" + esc(summary.declared_gb == null ? "—" : summary.declared_gb + " GB") + "</dd></div>" +
+      "<div><dt>Budget " + esc(summary.budget_tier || "core") + "</dt><dd>" + esc(summary.budget_gb == null ? "—" : summary.budget_gb + " GB") + "</dd></div>" +
+      "<div><dt>Margin</dt><dd>" + esc(summary.budget_left_gb == null ? "—" : summary.budget_left_gb + " GB") + "</dd></div>" +
+      "<div><dt>Free</dt><dd>" + esc(summary.free_human || "—") + "</dd></div>" +
+      "<div><dt>Reserve</dt><dd>" + esc(summary.reserve_gb == null ? "—" : summary.reserve_gb + " GB") + "</dd></div>" +
+      "</dl>" +
+      '<p class="panel-caption">The budget applies to the manifest\'s default tier; extended and optional do not consume it until you select them. Every save creates a backup in <code>00_meta/backups</code> and a line in <code>00_meta/audit.jsonl</code>.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Planned items</h2><span class="panel-note">' + fmtNum(items.length) + " total</span></div>" +
+      (items.length
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Type</th><th>Target</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody>' + rows + "</tbody></table></div>"
+        : '<div class="empty-files"><strong>Empty plan</strong><p>Add a model, a dataset or a git repository.</p></div>') +
+      "</section></div>" +
+      '<div class="admin-grid">' +
+      manifestFormHTML() +
+      '<section class="panel"><div class="panel-head"><h2>Import list</h2><span class="panel-note">JSON</span></div>' +
+      '<form id="manifestImportForm" autocomplete="off">' +
+      '<label class="field wide"><span>Array of items or <code>{"items":[...]}</code></span>' +
+      '<textarea class="form-input" id="manifestImportText" rows="9" spellcheck="false">' + esc(admin.planImportText) + "</textarea></label>" +
+      '<label class="checkline"><input type="checkbox" id="manifestImportReplace"' + (admin.planImportReplace ? " checked" : "") + "> Replace the entire manifest (always with preview)</label>" +
+      '<div class="admin-actions"><button class="btn btn-ghost btn-sm" type="submit">Preview import</button></div>' +
+      "</form></section></div>" +
+      manifestPreviewHTML();
+  }
+
+  function manifestDraftSource() {
+    if (admin.planDraft) return admin.planDraft;
+    const plan = admin.plan || {};
+    const items = (plan.manifest && plan.manifest.items) || [];
+    if (admin.planEditing) {
+      const found = items.find(function (item) { return item.id === admin.planEditing; });
+      if (found) return found;
+    }
+    return {
+      kind: "model",
+      tier: "core",
+      revision: "main",
+      category: "01_llm",
+      size_gb: 0,
+      gated: false,
+      redistributable: true,
+    };
+  }
+
+  function manifestFormHTML() {
+    const plan = admin.plan || {};
+    const source = manifestDraftSource();
+    const editing = !!admin.planEditing;
+    const select = source.select || {};
+    const volumeId = plan.volume ? plan.volume.id : "";
+    const volumes = (plan.volumes || []).map(function (volume) {
+      return '<option value="' + esc(volume.id) + '"' + (volume.id === volumeId ? " selected" : "") + ">" + esc(volume.id) + "</option>";
+    }).join("");
+    const kindOption = function (value, label) {
+      return '<option value="' + value + '"' + (String(source.kind || "model") === value ? " selected" : "") + ">" + label + "</option>";
+    };
+    const tierOption = function (value, label) {
+      return '<option value="' + value + '"' + (String(source.tier || "core") === value ? " selected" : "") + ">" + label + "</option>";
+    };
+    const allow = Array.isArray(source.allow) ? source.allow.join("\n") : "";
+    const ignore = Array.isArray(source.ignore) ? source.ignore.join("\n") : "";
+    const extra = Array.isArray(select.extra) ? select.extra.join("\n") : "";
+    const size = source.size_gb == null ? "" : source.size_gb;
+    return '<section class="panel"><div class="panel-head"><h2>' + (editing ? "Edit item" : "New item") + "</h2>" +
+      '<button class="link-btn" type="button" data-manifest-new>New</button></div>' +
+      '<form id="manifestForm" autocomplete="off">' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Volume</span><select class="form-input" id="manifestVolume">' + volumes + "</select></label>" +
+      '<label class="field"><span>Type</span><select class="form-input" id="manifestKind">' +
+      kindOption("model", "model") + kindOption("dataset", "dataset") + kindOption("git", "git repository") + kindOption("manual", "manual") +
+      "</select></label>" +
+      '<label class="field"><span>ID</span><input class="form-input" id="manifestId" value="' + esc(source.id || "") + '"' + (editing ? " readonly" : "") + ' placeholder="e.g. qwen3.8-27b-bf16"></label>' +
+      '<label class="field"><span>Revision</span><input class="form-input" id="manifestRevision" value="' + esc(source.revision || "main") + '" placeholder="main"></label>' +
+      '<label class="field wide"><span>Repository</span><input class="form-input" id="manifestRepo" value="' + esc(source.repo || "") + '" placeholder="Qwen/Qwen3.8-27B"></label>' +
+      '<label class="field wide"><span>Target</span><input class="form-input" id="manifestTarget" value="' + esc(source.target || "") + '" placeholder="01_modelli/01_llm/qwen3.8-27b/bf16"></label>' +
+      '<label class="field"><span>Family</span><input class="form-input" id="manifestFamily" value="' + esc(source.family || "") + '"></label>' +
+      '<label class="field"><span>Category</span><input class="form-input" id="manifestCategory" value="' + esc(source.category || "") + '" placeholder="01_llm"></label>' +
+      '<label class="field"><span>Tier</span><select class="form-input" id="manifestTier">' +
+      tierOption("core", "core") + tierOption("extended", "extended") + tierOption("optional", "optional") +
+      "</select></label>" +
+      '<label class="field"><span>Role</span><input class="form-input" id="manifestRole" value="' + esc(source.role || "") + '"></label>' +
+      '<label class="field"><span>Format</span><input class="form-input" id="manifestFormat" value="' + esc(source.format || "") + '" placeholder="safetensors"></label>' +
+      '<label class="field"><span>Size (GB)</span><input class="form-input" type="number" min="0" step="0.000001" id="manifestSize" value="' + esc(size) + '"></label>' +
+      '<label class="field"><span>License</span><input class="form-input" id="manifestLicense" value="' + esc(source.license || "") + '"></label>' +
+      '<div class="field"><span>Flags</span>' +
+      '<label class="checkline"><input type="checkbox" id="manifestGated"' + (source.gated ? " checked" : "") + "> Gated</label>" +
+      '<label class="checkline"><input type="checkbox" id="manifestRedistributable"' + (source.redistributable === false ? "" : " checked") + "> Redistributable</label></div>" +
+      '<label class="field wide"><span>Allow (one per line or comma-separated; empty = manifest default)</span>' +
+      '<textarea class="form-input" id="manifestAllow" rows="3" spellcheck="false">' + esc(allow) + "</textarea></label>" +
+      '<label class="field wide"><span>Ignore (one per line or comma-separated)</span>' +
+      '<textarea class="form-input" id="manifestIgnore" rows="2" spellcheck="false">' + esc(ignore) + "</textarea></label>" +
+      '<label class="field wide"><span>Selection pattern (optional, for sharded datasets)</span>' +
+      '<input class="form-input" id="manifestSelectPattern" value="' + esc(select.pattern || "") + '" placeholder="train-*.parquet"></label>' +
+      '<label class="field"><span>Selection count (0 = all)</span>' +
+      '<input class="form-input" type="number" min="0" step="1" id="manifestSelectCount" value="' + esc(select.count == null ? 0 : select.count) + '"></label>' +
+      '<label class="field"><span>Extra selection patterns</span>' +
+      '<input class="form-input" id="manifestSelectExtra" value="' + esc(extra.split("\n").join(", ")) + '" placeholder="*.json, tokenizer*"></label>' +
+      '<label class="checkline"><input type="checkbox" id="manifestSelectSpread"' + (select.spread === false ? "" : " checked") + "> Spread the matches</label>" +
+      '<label class="field wide"><span>Tags (comma-separated)</span>' +
+      '<input class="form-input" id="manifestTags" value="' + esc((source.tags || []).join(", ")) + '"></label>' +
+      '<label class="field wide"><span>Notes</span>' +
+      '<textarea class="form-input" id="manifestNotes" rows="2">' + esc(source.notes || "") + "</textarea></label>" +
+      "</div>" +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-primary" type="submit">Preview changes</button>' +
+      '<button class="btn btn-ghost" type="button" data-manifest-inspect>Inspect repo</button>' +
+      '<button class="btn btn-ghost" type="button" data-manifest-cancel>Cancel</button>' +
+      "</div>" +
+      '<p class="form-note">Diff first, then apply. The declared size is an estimate: the lock will use the actual bytes.</p>' +
+      "</form>" +
+      '<div id="manifestInspect">' + (admin.planInspect ? manifestInspectHTML(admin.planInspect) : "") + "</div>" +
+      "</section>";
+  }
+
+  function manifestPreviewHTML() {
+    const preview = admin.planPreview;
+    if (!preview) return "";
+    const readOnly = !!(admin.plan && admin.plan.volume && admin.plan.volume.read_only);
+    const diff = preview.diff || {};
+    const added = diff.added || [];
+    const removed = diff.removed || [];
+    const changed = diff.changed || [];
+    const errors = preview.errors || [];
+    const warnings = preview.warnings || [];
+    const selections = preview.selections || [];
+    const changes = changed.map(function (entry) {
+      const fields = (entry.fields || []).map(function (field) {
+        return field.field + ": " + manifestValue(field.from) + " → " + manifestValue(field.to);
+      }).join(" · ");
+      return '<div class="admin-line"><strong>' + esc(entry.id) + "</strong><span>" + esc(fields || "changed fields") + "</span></div>";
+    }).join("");
+    const selected = selections.map(function (info) {
+      if (!info.network) {
+        return '<div class="admin-line"><strong>' + esc(info.id) + '</strong><span>' + esc(info.message || "no file preview") + "</span></div>";
+      }
+      const sample = (info.sample || []).map(function (file) { return file.path; }).join(" · ");
+      return '<div class="admin-line"><strong>' + esc(info.id) + "</strong><span>" +
+        esc(info.commit ? info.commit.slice(0, 12) : "") + " · " +
+        fmtNum(info.selected_files) + " files · " + esc(info.selected_human || "0 B") +
+        (info.license ? " · " + esc(info.license) : "") + "</span></div>" +
+        (sample ? '<p class="panel-caption">' + esc(sample) + (info.truncated ? " …" : "") + "</p>" : "");
+    }).join("");
+    return '<section class="panel" id="manifestPreviewPanel"><div class="panel-head"><h2>Preview changes</h2><span class="panel-note">' +
+      (preview.ok ? "ready" : "needs fixes") + "</span></div>" +
+      '<dl class="meta-list">' +
+      "<div><dt>Added</dt><dd>" + fmtNum(added.length) + "</dd></div>" +
+      "<div><dt>Removed</dt><dd>" + fmtNum(removed.length) + "</dd></div>" +
+      "<div><dt>Changed</dt><dd>" + fmtNum(changed.length) + "</dd></div>" +
+      "<div><dt>After saving</dt><dd>" + esc(preview.summary && preview.summary.declared_gb != null ? (preview.summary.core_gb == null ? "—" : preview.summary.core_gb + " GB core · ") + preview.summary.declared_gb + " GB total" : "—") + "</dd></div>" +
+      "</dl>" +
+      (added.length ? '<p class="panel-caption"><strong>Added:</strong> ' + esc(added.join(", ")) + "</p>" : "") +
+      (removed.length ? '<p class="panel-caption"><strong>Removed:</strong> ' + esc(removed.join(", ")) + "</p>" : "") +
+      changes + selected +
+      (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
+      (warnings.length ? '<div class="callout admin-notice"><strong>Warnings</strong><p>' + esc(warnings.join(" · ")) + "</p></div>" : "") +
+      '<div class="admin-actions">' +
+      (preview.ok && !readOnly ? '<button class="btn btn-primary" type="button" data-manifest-apply' + (admin.planDirty ? " disabled" : "") + ">Apply to manifest</button>" : "") +
+      '<button class="btn btn-ghost" type="button" data-manifest-cancel>Cancel</button>' +
+      "</div>" +
+      (readOnly ? '<p class="panel-caption">Read-only volume: preview is available, applying is disabled.</p>' : "") +
+      '<p class="panel-caption" id="manifestPreviewState">' +
+      (admin.planDirty ? "The form changed after the preview: recompute it before applying." : "Base: " + esc((preview.base_sha256 || "").slice(0, 12))) +
+      "</p></section>";
+  }
+
+  function manifestInspectHTML(info) {
+    if (!info) return "";
+    if (!info.network) {
+      return '<div class="admin-line"><strong>Preview</strong><span>' + esc(info.message || "source without Hugging Face files") + "</span></div>";
+    }
+    const sample = (info.sample || []).map(function (file) { return file.path; }).join(" · ");
+    return '<div class="admin-line"><strong>Commit</strong><span><code>' + esc(info.commit || "—") + "</code></span></div>" +
+      '<div class="admin-line"><strong>License</strong><span>' + esc(info.license || "not declared") + "</span></div>" +
+      '<div class="admin-line"><strong>Gated</strong><span>' + (info.gated ? esc(info.gated) : "no") + "</span></div>" +
+      '<div class="admin-line"><strong>Files</strong><span>' + fmtNum(info.selected_files) + " selected of " + fmtNum(info.total_files) + " · " + esc(info.selected_human || "0 B") + "</span></div>" +
+      '<div class="admin-line"><strong>Suggested size</strong><span>' + esc(info.suggested_size_gb == null ? "—" : info.suggested_size_gb + " GB") + "</span></div>" +
+      (sample ? '<p class="panel-caption">' + esc(sample) + (info.truncated ? " …" : "") + "</p>" : "");
+  }
+
+  function manifestValue(value) {
+    if (value === null || value === undefined) return "—";
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    if (!text) return "—";
+    return text.length > 80 ? text.slice(0, 77) + "…" : text;
+  }
+
+  function splitManifestList(value) {
+    return String(value || "").split(/[\n,]/).map(function (entry) { return entry.trim(); }).filter(Boolean);
+  }
+
+  function manifestItemFromForm() {
+    const plan = admin.plan || {};
+    const items = (plan.manifest && plan.manifest.items) || [];
+    let item = {};
+    if (admin.planEditing) {
+      const found = items.find(function (entry) { return entry.id === admin.planEditing; });
+      if (found) item = JSON.parse(JSON.stringify(found));
+    }
+    const value = function (id) {
+      const field = $("#" + id);
+      return field ? field.value : "";
+    };
+    item.id = value("manifestId").trim();
+    item.kind = value("manifestKind") || "model";
+    item.repo = value("manifestRepo").trim();
+    item.revision = value("manifestRevision").trim() || "main";
+    item.target = value("manifestTarget").trim();
+    item.family = value("manifestFamily").trim();
+    item.category = value("manifestCategory").trim();
+    item.tier = value("manifestTier") || "core";
+    item.format = value("manifestFormat").trim();
+    item.size_gb = Math.max(0, Number(value("manifestSize")) || 0);
+    item.license = value("manifestLicense").trim();
+    item.role = value("manifestRole").trim();
+    item.notes = value("manifestNotes").trim();
+    item.gated = !!$("#manifestGated").checked;
+    item.redistributable = !!$("#manifestRedistributable").checked;
+    item.tags = splitManifestList(value("manifestTags"));
+    const allow = splitManifestList(value("manifestAllow"));
+    if (allow.length) item.allow = allow;
+    else delete item.allow;
+    const ignore = splitManifestList(value("manifestIgnore"));
+    if (ignore.length) item.ignore = ignore;
+    else delete item.ignore;
+    const pattern = value("manifestSelectPattern").trim();
+    if (pattern) {
+      item.select = {
+        pattern: pattern,
+        count: Math.max(0, Math.round(Number(value("manifestSelectCount")) || 0)),
+        spread: !!$("#manifestSelectSpread").checked,
+        extra: splitManifestList(value("manifestSelectExtra")),
+      };
+    } else {
+      delete item.select;
+    }
+    return item;
+  }
+
+  async function reloadPlan(volume) {
+    const selected = volume != null ? volume : (admin.planVolume || "");
+    const suffix = selected ? "?volume=" + encodeURIComponent(selected) : "";
+    const data = await adminApi("/api/admin/manifest" + suffix);
+    admin.plan = data;
+    admin.planVolume = data.volume ? data.volume.id : selected;
+    admin.planPreview = null;
+    admin.planPending = null;
+    admin.planDraft = null;
+    admin.planEditing = "";
+    admin.planInspect = null;
+    admin.planDirty = false;
+    return data;
+  }
+
+  async function loadManifestVolume(volume) {
+    admin.planVolume = volume;
+    try {
+      await reloadPlan(volume);
+      renderAdmin();
+    } catch (err) {
+      showToast((err && err.message) || "Volume change failed");
+    }
+  }
+
+  function editManifestItem(id) {
+    admin.planEditing = id;
+    admin.planDraft = null;
+    admin.planPreview = null;
+    admin.planPending = null;
+    admin.planInspect = null;
+    admin.planDirty = false;
+    renderAdmin();
+    window.setTimeout(function () {
+      const field = $("#manifestRepo");
+      if (field) field.focus();
+    }, 30);
+  }
+
+  function startNewManifestItem() {
+    admin.planEditing = "";
+    admin.planDraft = null;
+    admin.planPreview = null;
+    admin.planPending = null;
+    admin.planInspect = null;
+    admin.planDirty = false;
+    renderAdmin();
+    window.setTimeout(function () {
+      const field = $("#manifestId");
+      if (field) field.focus();
+    }, 30);
+  }
+
+  function cancelManifest() {
+    admin.planEditing = "";
+    admin.planDraft = null;
+    admin.planPreview = null;
+    admin.planPending = null;
+    admin.planInspect = null;
+    admin.planDirty = false;
+    renderAdmin();
+  }
+
+  function markManifestDirty() {
+    admin.planDirty = true;
+    const button = document.querySelector("[data-manifest-apply]");
+    if (button) button.disabled = true;
+    const note = $("#manifestPreviewState");
+    if (note) note.textContent = "The form changed after the preview: recompute it before applying.";
+  }
+
+  async function inspectManifest() {
+    const item = manifestItemFromForm();
+    if (!item.repo) {
+      showToast("Enter the repository to inspect");
+      return;
+    }
+    const box = $("#manifestInspect");
+    if (box) box.innerHTML = '<p class="panel-caption">Inspecting the repository…</p>';
+    try {
+      const info = await adminApi("/api/admin/manifest/inspect", {
+        method: "POST",
+        body: { volume: admin.planVolume, item: item },
+      });
+      admin.planInspect = info;
+      if (box) box.innerHTML = manifestInspectHTML(info);
+      const size = $("#manifestSize");
+      if (size && !Number(size.value) && info.suggested_size_gb) size.value = info.suggested_size_gb;
+      const license = $("#manifestLicense");
+      if (license && !license.value && info.license) license.value = info.license;
+      markManifestDirty();
+    } catch (err) {
+      if (box) box.innerHTML = '<p class="panel-caption">' + esc((err && err.message) || "Inspection failed") + "</p>";
+      showToast((err && err.message) || "Inspection failed");
+    }
+  }
+
+  async function requestManifestPreview(body, draft) {
+    if (admin.planBusy) return;
+    admin.planBusy = true;
+    try {
+      const preview = await adminApi("/api/admin/manifest/preview", { method: "POST", body: body });
+      admin.planPreview = preview;
+      admin.planPending = body;
+      admin.planDraft = draft || null;
+      admin.planDirty = false;
+      renderAdmin();
+      const panel = $("#manifestPreviewPanel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!preview.ok) showToast("Preview has errors: fix them and try again");
+    } catch (err) {
+      showToast((err && err.message) || "Preview failed");
+    } finally {
+      admin.planBusy = false;
+    }
+  }
+
+  function previewManifestItem(event) {
+    event.preventDefault();
+    const item = manifestItemFromForm();
+    if (!item.id) {
+      showToast("ID is required");
+      return;
+    }
+    if (!item.target) {
+      showToast("Target is required");
+      return;
+    }
+    const body = { volume: admin.planVolume, action: "upsert", item: item };
+    requestManifestPreview(body, item);
+  }
+
+  function previewManifestImport(event) {
+    event.preventDefault();
+    const field = $("#manifestImportText");
+    const text = field ? field.value : "";
+    admin.planImportText = text;
+    const replace = $("#manifestImportReplace");
+    admin.planImportReplace = !!(replace && replace.checked);
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      showToast("Invalid JSON: " + err.message);
+      return;
+    }
+    const items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : null);
+    if (!items) {
+      showToast("Expected an array of items or an object with items");
+      return;
+    }
+    requestManifestPreview({
+      volume: admin.planVolume,
+      action: "import",
+      items: items,
+      replace: admin.planImportReplace,
+    }, null);
+  }
+
+  function removeManifestItem(id) {
+    if (!window.confirm("Remove " + id + " from the manifest? The files stay on disk and the lock may still show them.")) return;
+    admin.planEditing = "";
+    admin.planDraft = null;
+    admin.planInspect = null;
+    requestManifestPreview({ volume: admin.planVolume, action: "remove", id: id }, null);
+  }
+
+  async function applyManifest() {
+    if (!admin.planPending || !admin.planPreview || !admin.planPreview.ok) return;
+    if (admin.plan && admin.plan.volume && admin.plan.volume.read_only) {
+      showToast("The volume is read-only");
+      return;
+    }
+    if (admin.planDirty) {
+      showToast("Recompute the preview before applying");
+      return;
+    }
+    if (admin.planBusy) return;
+    admin.planBusy = true;
+    try {
+      const body = Object.assign({}, admin.planPending, { base_sha256: admin.planPreview.base_sha256 });
+      const result = await adminApi("/api/admin/manifest/apply", { method: "POST", body: body });
+      showToast("Manifest updated" + (result.backup ? " · backup saved" : ""));
+      admin.planPreview = null;
+      admin.planPending = null;
+      admin.planDraft = null;
+      admin.planEditing = "";
+      admin.planInspect = null;
+      admin.planDirty = false;
+      await reloadPlan(admin.planVolume);
+      try {
+        await loadCatalog();
+      } catch (err) {
+        /* the catalog also refreshes with the server refresh */
+      }
+      renderAdmin();
+    } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
+      showToast(details.length ? details[0] : ((err && err.message) || "Apply failed"));
+    } finally {
+      admin.planBusy = false;
+    }
+  }
+
+  function adminEnginesHTML() {
+    const control = admin.control || {};
+    const providers = Array.isArray(control.providers) ? control.providers : [];
+    const tasks = control.tasks || {};
+    const engine = control.engine || {};
+    const docs = control.docs || {};
+    const cards = providers.map(providerCardHTML).join("");
+    const taskRow = function (name, label, task, note) {
+      task = task || {};
+      const options = providers.map(function (p) {
+        return '<option value="' + esc(p.id) + '"' + (p.id === task.provider ? " selected" : "") + ">" + esc(p.name || p.id) + "</option>";
+      }).join("");
+      return '<tr><td><label class="checkline"><input type="checkbox" data-task="' + name + '" data-task-field="enabled"' + (task.enabled ? " checked" : "") + "> <strong>" + esc(label) + "</strong></label>" +
+        (note ? '<div class="admin-muted">' + esc(note) + "</div>" : "") + "</td>" +
+        '<td><select class="form-input" data-task="' + name + '" data-task-field="provider">' +
+        '<option value="">—</option>' + options + "</select></td>" +
+        '<td><input class="form-input" data-task="' + name + '" data-task-field="model" value="' + esc(task.model || "") + '" placeholder="model name"></td>' +
+        '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider"></td>' +
+        '<td><input class="form-input small" type="number" min="64" max="32000" data-task="' + name + '" data-task-field="max_tokens" value="' + esc(task.max_tokens || 1400) + '"></td>' +
+        '<td><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button></td></tr>';
+    };
+    return '<form id="enginesForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>OpenAI-compatible providers</h2><button class="btn btn-ghost btn-sm" type="button" data-provider-add>Add provider</button></div>' +
+      '<p class="panel-caption">Ollama, Strata, vLLM, llama.cpp, LM Studio, OpenRouter and cloud. The key stays on the server: the browser only receives <code>***</code>. If you fill in <code>api_key_env</code>, Arca reads the key from the environment.</p>' +
+      '<div id="providerList">' + cards + "</div></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Task → model</h2><span class="panel-note">editable map</span></div>' +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Task</th><th>Provider</th><th>Model</th><th>Fallback</th><th>Max tokens</th><th></th></tr></thead><tbody>' +
+      taskRow("docs", "docs", tasks.docs, "cards, summaries, tags") +
+      taskRow("tags", "tags", tasks.tags, "fast classification") +
+      taskRow("curator", "curator", tasks.curator, "plan proposals, coming soon") +
+      "</tbody></table></div>" +
+      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Storage engine</h2><span class="panel-note">built-in (Rust)</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
+      '<label class="field"><span>Parallel downloads</span><input class="form-input" type="number" min="1" max="32" id="engineJobs" value="' + esc(engine.download_jobs || 8) + '"></label>' +
+      "</div>" +
+      '<p class="panel-caption">The engine is built into Arca: it downloads, resumes, verifies and imports without Python or other runtimes. Here you only tune the space reserve and parallel files.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Automatic documentation</h2><span class="panel-note">after each download</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="checkline"><input type="checkbox" id="docsAutoGenerate"' + (docs.auto_generate ? " checked" : "") + "> Generate a proposal after the download</label>" +
+      '<label class="checkline"><input type="checkbox" id="docsAutoPublish"' + (docs.auto_publish ? " checked" : "") + "> Publish without review (not recommended)</label>" +
+      '<label class="checkline"><input type="checkbox" id="docsIncludeReadme"' + (docs.include_readme !== false ? " checked" : "") + "> Include README and model card in the fact pack</label>" +
+      '<label class="field"><span>README limit (bytes)</span><input class="form-input" type="number" min="2000" max="200000" id="docsMaxReadme" value="' + esc(docs.max_readme_bytes || 24000) + '"></label>' +
+      "</div>" +
+      '<p class="panel-caption">The fact pack is deterministic. The LLM writes only the narrative; numbers, license, revision and SHA256 come from the lock. Approved curation goes to <code>state/curation.json</code>, not the manifest.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit">Save configuration</button><span id="enginesMessage" class="form-note"></span></div>' +
+      "</form>";
+  }
+
+  function providerCardHTML(provider, index) {
+    const p = provider || {};
+    const isNew = !p.id;
+    return '<div class="provider-card" data-provider-card>' +
+      '<div class="provider-head"><div><strong>' + esc(p.name || p.id || "New provider") + '</strong><span class="admin-muted">' + esc(p.base_url || "base_url to configure") + "</span></div>" +
+      '<div class="provider-actions"><button class="btn btn-ghost btn-sm" type="button" data-provider-models>Models</button><button class="btn btn-ghost btn-sm" type="button" data-provider-test>Test</button><button class="link-btn danger" type="button" data-provider-remove>Remove</button></div></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>ID</span><input class="form-input" data-provider-field="id" value="' + esc(p.id || "") + '" ' + (isNew ? 'placeholder="e.g. ollama"' : "readonly") + "></label>" +
+      '<label class="field"><span>Name</span><input class="form-input" data-provider-field="name" value="' + esc(p.name || "") + '" placeholder="Local Ollama"></label>' +
+      '<label class="field wide"><span>Base URL</span><input class="form-input" data-provider-field="base_url" value="' + esc(p.base_url || "") + '" placeholder="http://127.0.0.1:11434/v1"></label>' +
+      '<label class="field"><span>API key</span><input class="form-input" type="password" data-provider-field="api_key" value="" placeholder="' + (p.api_key_set ? "•••••• saved" : "optional") + '" autocomplete="new-password"></label>' +
+      '<label class="field"><span>Key variable</span><input class="form-input" data-provider-field="api_key_env" value="' + esc(p.api_key_env || "") + '" placeholder="OPENROUTER_API_KEY"></label>' +
+      '<label class="field wide"><span>Models (comma-separated)</span><input class="form-input" data-provider-field="models" value="' + esc((p.models || []).join(", ")) + '" placeholder="qwen3.8-27b, qwen3.8-8b"></label>' +
+      "</div>" +
+      '<div class="provider-foot">' +
+      '<label class="checkline"><input type="checkbox" data-provider-field="enabled"' + (p.enabled !== false ? " checked" : "") + "> Enabled</label>" +
+      '<label class="checkline"><input type="checkbox" data-provider-field="allow_private"' + (p.allow_private ? " checked" : "") + "> Allowed for gated/private items</label>" +
+      (p.api_key_set ? '<label class="checkline"><input type="checkbox" data-provider-field="api_key_clear"> Remove saved key</label>' : "") +
+      '<span class="admin-test-result" data-provider-result></span>' +
+      "</div></div>";
+  }
+
+  function collectControlFromForm() {
+    const base = admin.control || {};
+    const providers = $$("#providerList .provider-card").map(function (card) {
+      const get = function (name) { return card.querySelector('[data-provider-field="' + name + '"]'); };
+      const id = get("id") ? get("id").value.trim() : "";
+      const original = (base.providers || []).find(function (p) { return p.id === id; }) || {};
+      const keyInput = get("api_key");
+      const clear = get("api_key_clear");
+      let apiKey = "";
+      if (clear && clear.checked) apiKey = "";
+      else if (keyInput && keyInput.value.trim()) apiKey = keyInput.value.trim();
+      else if (original.api_key === "***") apiKey = "***";
+      return {
+        id: id,
+        name: get("name") ? get("name").value.trim() : "",
+        kind: "openai",
+        base_url: get("base_url") ? get("base_url").value.trim() : "",
+        api_key: apiKey,
+        api_key_env: get("api_key_env") ? get("api_key_env").value.trim() : "",
+        models: get("models") ? get("models").value.split(",").map(function (m) { return m.trim(); }).filter(Boolean) : [],
+        allow_private: !!(get("allow_private") && get("allow_private").checked),
+        enabled: !!(get("enabled") && get("enabled").checked),
+      };
+    }).filter(function (p) { return p.id || p.base_url || p.name; });
+    const tasks = {};
+    ["docs", "tags", "curator"].forEach(function (name) {
+      const get = function (field) {
+        return document.querySelector('[data-task="' + name + '"][data-task-field="' + field + '"]');
+      };
+      const original = (base.tasks && base.tasks[name]) || {};
+      tasks[name] = {
+        enabled: !!(get("enabled") && get("enabled").checked),
+        provider: get("provider") ? get("provider").value : "",
+        model: get("model") ? get("model").value.trim() : "",
+        fallback: get("fallback") ? get("fallback").value.split(",").map(function (v) { return v.trim(); }).filter(Boolean) : [],
+        language: original.language || "en",
+        max_tokens: get("max_tokens") ? Number(get("max_tokens").value) || 1400 : (original.max_tokens || 1400),
+        temperature: original.temperature == null ? 0.25 : original.temperature,
+      };
+    });
+    return {
+      schema: base.schema || 1,
+      providers: providers,
+      tasks: tasks,
+      engine: {
+        reserve_gb: Number(($("#engineReserve") || {}).value) || 0,
+        download_jobs: Number(($("#engineJobs") || {}).value) || 8,
+      },
+      docs: {
+        auto_generate: !!($("#docsAutoGenerate") && $("#docsAutoGenerate").checked),
+        auto_publish: !!($("#docsAutoPublish") && $("#docsAutoPublish").checked),
+        include_readme: !!($("#docsIncludeReadme") && $("#docsIncludeReadme").checked),
+        max_readme_bytes: Number(($("#docsMaxReadme") || {}).value) || 24000,
+      },
+      sources: Array.isArray(base.sources) ? base.sources : [],
+    };
+  }
+
+  async function saveEngines(event) {
+    event.preventDefault();
+    const message = $("#enginesMessage");
+    if (message) {
+      message.className = "form-note";
+      message.textContent = "saving…";
+    }
+    try {
+      const control = collectControlFromForm();
+      const result = await adminApi("/api/admin/control", { method: "PUT", body: control });
+      admin.control = result.control;
+      renderAdmin();
+      const refreshed = $("#enginesMessage");
+      if (refreshed) {
+        refreshed.className = "form-note ok";
+        refreshed.textContent = "configuration saved";
+      }
+      showToast("Configuration saved");
+    } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? " · " + err.data.details.join(" · ") : "";
+      if (message) {
+        message.className = "form-note error";
+        message.textContent = ((err && err.message) || "save failed") + details;
+      }
+      showToast("Configuration not saved");
+    }
+  }
+
+  function adminJobsHTML() {
+    const jobs = admin.jobs || [];
+    const planned = (state.items || []).filter(function (item) { return !item.complete; });
+    const selected = admin.selectedDownloads || new Set();
+    const rows = jobs.length
+      ? jobs.map(function (job) {
+          return '<tr><td><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span></td>" +
+            "<td><strong>" + esc(job.title || job.kind) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
+            "<td>" + jobProgressHTML(job) + "</td>" +
+            "<td>" + jobActionsHTML(job) + "</td></tr>";
+        }).join("")
+      : '<tr><td colspan="4"><div class="empty-files"><strong>No jobs</strong><p>Queue a download or a scan.</p></div></td></tr>';
+    const downloadRows = planned.length
+      ? planned.map(function (item) {
+          const checked = selected.has(item.id) ? " checked" : "";
+          return '<label class="download-row" data-download-row data-search="' + esc((item.id + " " + item.repo + " " + (item.tags || []).join(" ")).toLowerCase()) + '">' +
+            '<input type="checkbox" data-download-id="' + esc(item.id) + '"' + checked + ">" +
+            '<span class="download-name"><strong>' + esc(item.id) + "</strong><small>" + esc(item.repo) + "</small></span>" +
+            '<span class="download-meta">' + fmtBytes(item.size_bytes) + " · " + esc(item.volume) + " · " + esc(item.tier || "—") + "</span></label>";
+        }).join("")
+      : '<div class="empty-files"><strong>No planned items</strong><p>Everything planned is already complete.</p></div>';
+    return '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>New download</h2><span class="panel-note">' + fmtNum(planned.length) + " planned</span></div>" +
+      '<p class="panel-caption">Select items from the same volume. Arca downloads, resumes and verifies with the built-in engine; pause and resume continue from partial files. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
+      '<div class="admin-inline"><input class="form-input" id="adminDownloadFilter" value="' + esc(admin.downloadFilter || "") + '" placeholder="Filter by id, repo, tag">' +
+      '<button class="btn btn-primary btn-sm" type="button" data-job-start="download">Queue download</button></div>' +
+      '<div class="download-list">' + downloadRows + "</div>" +
+      '<div class="admin-inline spread"><span class="panel-caption" id="downloadSelected">0 selected</span>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-job-verify-all>Verify all complete</button></div></section>' +
+      '<section class="panel admin-jobs-panel"><div class="panel-head"><h2>Queue</h2><span class="panel-note">' + fmtNum(jobs.length) + " jobs</span></div>" +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Status</th><th>Job</th><th>Progress</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
+      "</div>";
+  }
+
+  function jobStatusLabel(status) {
+    return ({ queued: "queued", running: "running", paused: "paused", done: "done", failed: "failed", cancelled: "cancelled" })[status] || status;
+  }
+
+  function jobStatusClass(status) {
+    return ({ queued: "warn", running: "running", paused: "warn", done: "ok", failed: "error", cancelled: "off" })[status] || "";
+  }
+
+  function jobProgressHTML(job) {
+    const progress = job.progress || {};
+    const total = Number(progress.total) || 0;
+    const done = Number(progress.done) || 0;
+    const pct = total ? Math.min(100, Math.round(done / total * 100)) : (job.status === "done" ? 100 : 0);
+    return '<div class="job-progress"><div class="progress"><span style="width:' + pct + '%"></span></div>' +
+      '<div class="admin-muted">' + esc(job.stage || "") + (total ? " · " + done + "/" + total : "") + "</div>" +
+      (job.message ? '<div class="job-message">' + esc(job.message) + "</div>" : "") + "</div>";
+  }
+
+  function jobActionsHTML(job) {
+    const buttons = [];
+    if (job.status === "running" || job.status === "queued") {
+      if (job.kind === "download" || job.kind === "verify") {
+        buttons.push('<button class="link-btn" type="button" data-job-action="pause" data-job-id="' + esc(job.id) + '">Pause</button>');
+      }
+      buttons.push('<button class="link-btn danger" type="button" data-job-action="cancel" data-job-id="' + esc(job.id) + '">Cancel</button>');
+    } else if (job.status === "paused") {
+      buttons.push('<button class="link-btn" type="button" data-job-action="resume" data-job-id="' + esc(job.id) + '">Resume</button>');
+      buttons.push('<button class="link-btn danger" type="button" data-job-action="cancel" data-job-id="' + esc(job.id) + '">Cancel</button>');
+    } else {
+      buttons.push('<button class="link-btn" type="button" data-job-action="retry" data-job-id="' + esc(job.id) + '">Retry</button>');
+    }
+    buttons.push('<button class="link-btn" type="button" data-job-log="' + esc(job.id) + '">Log</button>');
+    return '<div class="job-actions">' + buttons.join("") + "</div>";
+  }
+
+  function updateDownloadSelection() {
+    const selected = admin.selectedDownloads || new Set();
+    const items = (state.items || []).filter(function (item) { return selected.has(item.id); });
+    const bytes = items.reduce(function (sum, item) { return sum + (Number(item.size_bytes) || 0); }, 0);
+    const label = $("#downloadSelected");
+    if (label) label.textContent = items.length + " selected · " + fmtBytes(bytes);
+  }
+
+  async function startDownloadJob() {
+    const selected = admin.selectedDownloads || new Set();
+    const items = (state.items || []).filter(function (item) { return selected.has(item.id) && !item.complete; });
+    if (!items.length) {
+      showToast("Select at least one planned item");
+      return;
+    }
+    const volumes = {};
+    items.forEach(function (item) { volumes[item.volume] = true; });
+    if (Object.keys(volumes).length > 1) {
+      showToast("Select items from a single volume");
+      return;
+    }
+    try {
+      await adminApi("/api/admin/jobs", {
+        method: "POST",
+        body: { kind: "download", item_ids: items.map(function (item) { return item.id; }), params: { volume: items[0].volume } },
+      });
+      admin.selectedDownloads = new Set();
+      showToast("Download queued");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Queueing failed");
+    }
+  }
+
+  async function verifyAllComplete() {
+    const items = (state.items || []).filter(function (item) { return item.complete; });
+    if (!items.length) {
+      showToast("No complete items");
+      return;
+    }
+    const volumes = {};
+    items.forEach(function (item) { volumes[item.volume] = true; });
+    if (Object.keys(volumes).length > 1) {
+      showToast("Items on multiple volumes: verify them individually");
+      return;
+    }
+    try {
+      await adminApi("/api/admin/jobs", {
+        method: "POST",
+        body: { kind: "verify", item_ids: items.map(function (item) { return item.id; }), params: { volume: items[0].volume, hash: false } },
+      });
+      showToast("Verification queued");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Queueing failed");
+    }
+  }
+
+  async function jobAction(id, action) {
+    try {
+      await adminApi("/api/admin/jobs/" + encodeURIComponent(id) + "/" + action, { method: "POST", body: {} });
+      showToast("Action completed");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Action failed");
+    }
+  }
+
+  async function openJobLog(id) {
+    try {
+      const data = await adminApi("/api/admin/jobs/" + encodeURIComponent(id) + "/log?tail=600");
+      currentDetailId = null;
+      detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ' + jobStatusClass(data.status) + '">' + esc(jobStatusLabel(data.status)) + "</span></div><h2 id=\"detailTitle\">Job log</h2><div class=\"detail-sub\"><span>" + esc(id) + "</span></div></div>" +
+        '<section class="panel detail-panel"><pre class="log-view">' + esc(data.log || "(empty log)") + "</pre></section>";
+      if (!dialog.open) dialog.showModal();
+      detailBody.scrollTop = detailBody.scrollHeight;
+    } catch (err) {
+      showToast((err && err.message) || "Log unavailable");
+    }
+  }
+
+  function adminProposalsHTML() {
+    const proposals = admin.proposals || [];
+    const pending = proposals.filter(function (p) { return p.status === "pending"; }).length;
+    const rows = proposals.length
+      ? proposals.map(function (p) {
+          return '<tr><td><span class="admin-badge ' + proposalStatusClass(p.status) + '">' + esc(p.status) + "</span></td>" +
+            "<td><strong>" + esc(p.item_id) + "</strong><div class=\"admin-muted\">" + esc(p.provider + " / " + p.model) + "</div></td>" +
+            "<td>" + esc(p.summary || "") + (p.stale ? ' <span class="admin-badge warn">stale</span>' : "") + "</td>" +
+            "<td>" + esc(fmtDate(p.created_at)) + "</td>" +
+            '<td><button class="link-btn" type="button" data-proposal-open="' + esc(p.id) + '">Open</button></td></tr>';
+        }).join("")
+      : '<tr><td colspan="5"><div class="empty-files"><strong>No proposals</strong><p>Generate a card from the Documentation section.</p></div></td></tr>';
+    return '<section class="panel"><div class="panel-head"><h2>Documentation proposals</h2><span class="panel-note">' + fmtNum(pending) + " pending</span></div>" +
+      '<p class="panel-caption">The LLM proposes narrative and tags; the code has already verified facts, license, revision and checksum. On approval you can apply the tags to the curation without touching the manifest.</p>' +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Status</th><th>Item</th><th>Summary</th><th>Created</th><th></th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
+  }
+
+  function proposalStatusClass(status) {
+    return ({ pending: "warn", approved: "ok", rejected: "off" })[status] || "";
+  }
+
+  async function openProposal(id) {
+    try {
+      const data = await adminApi("/api/admin/proposals/" + encodeURIComponent(id));
+      const proposal = data.proposal || {};
+      admin.currentProposal = proposal;
+      const warnings = proposal.validation && Array.isArray(proposal.validation.warnings) ? proposal.validation.warnings : [];
+      const facts = proposal.facts || {};
+      const tags = proposal.doc && Array.isArray(proposal.doc.tags) ? proposal.doc.tags : [];
+      currentDetailId = null;
+      detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ' + proposalStatusClass(proposal.status) + '">' + esc(proposal.status) + "</span>" +
+        (proposal.stale ? '<span class="admin-badge warn">stale</span>' : "") + "</div>" +
+        '<h2 id="detailTitle">' + esc(proposal.item_id) + "</h2>" +
+        '<div class="detail-sub"><span>' + esc(proposal.provider + " / " + proposal.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(proposal.created_at)) + "</span></div></div>" +
+        '<div class="detail-grid"><div class="detail-main">' +
+        '<section class="panel detail-panel"><div class="panel-head"><h3>Markdown preview</h3></div><pre class="markdown-view">' + esc(proposal.markdown || "") + "</pre></section>" +
+        '<section class="panel detail-panel"><div class="panel-head"><h3>Verified facts</h3></div><dl class="meta-list">' +
+        '<div><dt>Repository</dt><dd><code>' + esc(facts.repo || "—") + "</code></dd></div>" +
+        '<div><dt>Revision</dt><dd><code>' + esc(facts.revision || "—") + "</code></dd></div>" +
+        '<div><dt>License</dt><dd>' + esc(facts.license || "—") + "</dd></div>" +
+        '<div><dt>Size</dt><dd>' + esc(facts.size_human || "—") + "</dd></div>" +
+        '<div><dt>Files</dt><dd>' + fmtNum(facts.file_count) + "</dd></div>" +
+        '<div><dt>Status</dt><dd>' + (facts.complete ? "complete" : "planned") + "</dd></div>" +
+        "</dl></section>" +
+        '<section class="panel detail-panel"><div class="panel-head"><h3>Proposed curation</h3><span class="panel-note">only if you approve</span></div>' +
+        '<dl class="meta-list">' +
+        '<div><dt>Category</dt><dd>' + esc(proposal.doc.category || "—") + ' <span class="admin-muted">now: ' + esc(facts.category || "—") + "</span></dd></div>" +
+        '<div><dt>Role</dt><dd>' + esc(proposal.doc.role || "—") + ' <span class="admin-muted">now: ' + esc(facts.role || "—") + "</span></dd></div>" +
+        '<div><dt>Family</dt><dd>' + esc(proposal.doc.family || "—") + ' <span class="admin-muted">now: ' + esc(facts.family || "—") + "</span></dd></div>" +
+        '<div><dt>Current tags</dt><dd>' + esc((facts.existing_tags || []).join(", ") || "—") + "</dd></div>" +
+        "</dl></section></div>" +
+        '<aside class="detail-side"><section class="panel detail-panel"><h3>Proposed tags</h3><div class="tag-cloud">' +
+        (tags.length ? tags.map(function (tag) { return "<span class=\"tag\">" + esc(tag) + "</span>"; }).join("") : '<span class="admin-muted">no tags</span>') +
+        "</div>" +
+        (warnings.length ? '<h3 class="mt16">Warnings</h3><ul class="check-list">' + warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") + "</ul>" : "") +
+        "</section>" +
+        '<section class="panel detail-panel"><h3>Decision</h3>' +
+        '<label class="checkline"><input type="checkbox" id="proposalApplyTags"' + (proposal.status === "pending" ? " checked" : " disabled") + "> Apply tags, category, role, family and note to the curation</label>" +
+        (proposal.stale ? '<label class="checkline"><input type="checkbox" id="proposalForce"> Force approval (stale proposal)</label>' : "") +
+        '<div class="admin-actions">' +
+        (proposal.status === "pending"
+          ? '<button class="btn btn-primary btn-sm" type="button" data-proposal-approve="' + esc(proposal.id) + '">Approve</button>' +
+            '<button class="btn btn-ghost btn-sm" type="button" data-proposal-reject="' + esc(proposal.id) + '">Reject</button>'
+          : '<span class="admin-muted">Proposal already ' + esc(proposal.status) + "</span>") +
+        "</div></section></aside></div>";
+      if (!dialog.open) dialog.showModal();
+      detailBody.scrollTop = 0;
+    } catch (err) {
+      showToast((err && err.message) || "Proposal unavailable");
+    }
+  }
+
+  async function approveProposal(id) {
+    const applyTags = !!($("#proposalApplyTags") && $("#proposalApplyTags").checked);
+    const force = !!($("#proposalForce") && $("#proposalForce").checked);
+    try {
+      const result = await adminApi("/api/admin/proposals/" + encodeURIComponent(id) + "/approve", {
+        method: "POST",
+        body: { apply_tags: applyTags, force: force },
+      });
+      dialog.close();
+      showToast(result.warning || "Proposal approved");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Approval failed");
+    }
+  }
+
+  async function rejectProposal(id) {
+    if (!window.confirm("Reject this proposal?")) return;
+    try {
+      await adminApi("/api/admin/proposals/" + encodeURIComponent(id) + "/reject", {
+        method: "POST",
+        body: { reason: "rejected by the user" },
+      });
+      dialog.close();
+      showToast("Proposal rejected");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Operation failed");
+    }
+  }
+
+  function adminDocsHTML() {
+    const docs = admin.docs || [];
+    const withDocs = docs.filter(function (doc) { return doc.has_docs; }).length;
+    const enabled = admin.status && admin.status.tasks_enabled && admin.status.tasks_enabled.docs;
+    const rows = docs.length
+      ? docs.map(function (doc) {
+          return "<tr><td><strong>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
+            "<td>" + fmtBytes(doc.size_bytes) + "</td>" +
+            "<td>" + (doc.has_docs ? '<span class="admin-badge ok">published</span><div class="admin-muted">' + esc(fmtDate(doc.approved_at)) + "</div>" : '<span class="admin-badge warn">missing</span>') + "</td>" +
+            "<td>" + (doc.has_docs ? '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) + '">Open</button>' : "") +
+            '<button class="link-btn" type="button" data-doc-generate="' + esc(doc.id) + '">' + (doc.has_docs ? "Regenerate" : "Generate") + "</button></td></tr>";
+        }).join("")
+      : '<tr><td colspan="4"><div class="empty-files"><strong>No complete items</strong><p>Documentation is generated for items with a lock.</p></div></td></tr>';
+    return '<section class="panel"><div class="panel-head"><h2>Documentation</h2><span class="panel-note">' + fmtNum(withDocs) + " / " + fmtNum(docs.length) + " published</span></div>" +
+      (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="engines">Engines</a> to generate the cards.</p></div>') +
+      '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all>Generate for all complete items without a card</button></div>' +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Status</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
+  }
+
+  async function generateDoc(id) {
+    try {
+      await adminApi("/api/admin/docs/generate", { method: "POST", body: id ? { id: id } : { all: true } });
+      showToast("Generation queued");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Generation not queued");
+    }
+  }
+
+  async function openDoc(id) {
+    try {
+      const doc = await api("/api/docs/" + encodeURIComponent(id));
+      currentDetailId = null;
+      detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ok">approved</span></div><h2 id="detailTitle">' + esc(id) + "</h2>" +
+        '<div class="detail-sub"><span>' + esc(doc.provider + " / " + doc.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(doc.approved_at)) + "</span></div></div>" +
+        '<section class="panel detail-panel"><pre class="markdown-view">' + esc(doc.markdown || "") + "</pre></section>";
+      if (!dialog.open) dialog.showModal();
+      detailBody.scrollTop = 0;
+    } catch (err) {
+      showToast((err && err.message) || "Documentation unavailable");
+    }
+  }
+
+  function adminImportHTML() {
+    const volumes = state.volumes || [];
+    const form = admin.importForm || {};
+    const mode = form.mode || "copy";
+    const volumeId = form.volume || (volumes[0] ? volumes[0].id : "");
+    const selectedVolume = volumes.find(function (volume) { return volume.id === volumeId; });
+    const readOnly = selectedVolume && selectedVolume.read_only;
+    const modeLabels = {
+      copy: "Copy (leave the source)",
+      move: "Move (frees space, removes the source)",
+      adopt: "Adopt (files already inside the volume)",
+      hardlink: "Hardlink (same disk, zero copies)",
+    };
+    const modeOptions = Object.keys(modeLabels).map(function (value) {
+      return '<option value="' + value + '"' + (value === mode ? " selected" : "") + ">" + esc(modeLabels[value]) + "</option>";
+    }).join("");
+    const volumeOptions = volumes.length
+      ? volumes.map(function (volume) {
+          return '<option value="' + esc(volume.id) + '"' + (volume.id === volumeId ? " selected" : "") + ">" + esc(volume.id) + (volume.read_only ? " · read-only" : "") + "</option>";
+        }).join("")
+      : '<option value="">no volumes</option>';
+    const kindOptions = ["manual", "model", "dataset", "git"].map(function (value) {
+      return '<option value="' + value + '"' + ((form.kind || "manual") === value ? " selected" : "") + ">" + value + "</option>";
+    }).join("");
+    const tierOptions = ["core", "extended", "optional"].map(function (value) {
+      return '<option value="' + value + '"' + ((form.tier || "core") === value ? " selected" : "") + ">" + value + "</option>";
+    }).join("");
+    const job = admin.importJob;
+    const result = admin.importResult || {};
+    const plan = result.plan || null;
+    const applied = result.result || null;
+    const busy = job && (job.status === "queued" || job.status === "running");
+    const statusHTML = job
+      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(job.stage || "") + "</strong>" +
+        '<span class="admin-muted">' + esc(job.message || "") + "</span></div>"
+      : "";
+    let resultHTML = '<p class="panel-caption">No import in this session. The preview computes SHA256 and writes nothing.</p>';
+    if (plan) {
+      const duplicate = plan.duplicate_of
+        ? '<p class="panel-caption"><span class="admin-badge warn">duplicate</span> content identical to lock <code>' + esc(plan.duplicate_of) + "</code>: without the force checkbox the import is skipped.</p>"
+        : "";
+      const sourceArchive = plan.source_archive
+        ? '<p class="panel-caption"><span class="admin-badge warn">warning</span> the source is inside the archive <code>' + esc(plan.source_archive) + "</code>: with <strong>move</strong> its locks would be left orphaned.</p>"
+        : "";
+      const appliedHTML = applied
+        ? '<dl class="meta-list">' +
+          "<div><dt>Files copied</dt><dd>" + fmtNum(applied.copied) + "</dd></div>" +
+          "<div><dt>Files moved</dt><dd>" + fmtNum(applied.moved) + "</dd></div>" +
+          "<div><dt>Already present</dt><dd>" + fmtNum(applied.reused) + "</dd></div>" +
+          "<div><dt>Lock</dt><dd><code>" + esc(applied.lock_path || "—") + "</code></dd></div>" +
+          "<div><dt>Manifest</dt><dd>" + (applied.manifest_changed ? "updated" + (applied.backup ? " · backup " + esc(applied.backup) : "") : "unchanged") + "</dd></div>" +
+          "</dl>" +
+          (applied.skipped_duplicate ? '<p class="panel-caption">Import skipped: content already present in lock <code>' + esc(applied.skipped_duplicate) + "</code>.</p>" : "") +
+          (applied.quarantined && applied.quarantined.length
+            ? '<p class="panel-caption">In quarantine: ' + applied.quarantined.map(function (path) { return "<code>" + esc(path) + "</code>"; }).join(", ") + "</p>"
+            : "")
+        : '<p class="panel-caption"><span class="admin-badge ok">preview</span> no files written. Check the destination, then press <strong>Import now</strong>.</p>';
+      resultHTML = statusHTML +
+        '<div class="admin-line"><strong>' + esc(plan.id) + "</strong><span>" + esc(plan.mode) + "</span>" +
+        '<span class="admin-muted">' + fmtNum(plan.files) + " files · " + fmtBytes(plan.bytes) + "</span></div>" +
+        '<p class="panel-caption"><code>' + esc(plan.source) + "</code> → <code>" + esc(plan.target) + "</code> · volume " + esc(plan.volume) + " · " + esc(plan.kind) + " / " + esc(plan.tier) + "</p>" +
+        duplicate + sourceArchive + appliedHTML;
+    } else if (job && job.status === "failed") {
+      resultHTML = statusHTML + '<p class="panel-caption">The import was not run. Check the message and try again.</p>';
+    } else if (job) {
+      resultHTML = statusHTML + '<p class="panel-caption">Job queued: the result appears here when it finishes. You can also follow it in <strong>Jobs</strong>.</p>';
+    }
+    return '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Import from local archives</h2><span class="panel-note">no download</span></div>' +
+      '<p class="panel-caption">Bring into Arca a folder already downloaded from another archive or an external disk. <strong>Copy</strong> leaves the source, <strong>move</strong> removes it after SHA256 verification, <strong>adopt</strong> registers files already inside the volume. With <strong>Browse…</strong> you navigate disks and folders; files stay visible so you can recognize the model, but the folder containing them is what gets imported.</p>' +
+      '<form id="importForm" class="admin-form-grid" autocomplete="off">' +
+      '<div class="field wide"><span>Source folder</span><div class="field-with-btn">' +
+      '<input class="form-input" id="importSource" value="' + esc(form.source || "") + '" placeholder="D:\\archives\\01_modelli\\01_llm\\qwen3.8-27b\\bf16" required>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-import-browse>Browse…</button>' +
+      "</div></div>" +
+      '<label class="field"><span>ID</span><input class="form-input" id="importId" value="' + esc(form.id || "") + '" placeholder="qwen3.8-27b-bf16" required></label>' +
+      '<label class="field"><span>Mode</span><select class="form-input" id="importMode">' + modeOptions + "</select></label>" +
+      '<label class="field"><span>Volume</span><select class="form-input" id="importVolume">' + volumeOptions + "</select></label>" +
+      '<label class="field wide"><span>Destination in the volume</span><input class="form-input" id="importTarget" value="' + esc(form.target || "") + '" placeholder="01_modelli/01_llm/qwen3.8-27b/bf16" ' + (mode === "adopt" ? "" : "required") + "></label>" +
+      '<label class="field"><span>Type</span><select class="form-input" id="importKind">' + kindOptions + "</select></label>" +
+      '<label class="field"><span>Tier</span><select class="form-input" id="importTier">' + tierOptions + "</select></label>" +
+      '<label class="field wide"><span>Repo (optional, for model/dataset/git)</span><input class="form-input" id="importRepo" value="' + esc(form.repo || "") + '" placeholder="Qwen/Qwen3.8-27B"></label>' +
+      '<label class="field inline"><span>Force</span><input type="checkbox" id="importForce"' + (form.force ? " checked" : "") + "></label>" +
+      "</form>" +
+      (mode === "move" ? '<p class="panel-caption"><span class="admin-badge warn">move</span> files are renamed into the destination and the source is removed only after the size and date check. On another disk Arca copies, verifies SHA256 and then deletes the original.</p>' : "") +
+      (readOnly ? '<p class="panel-caption"><span class="admin-badge error">read-only</span> the selected volume does not accept writes: choose another volume or enable writing in the configuration.</p>' : "") +
+      '<div class="admin-actions"><button class="btn btn-ghost btn-sm" type="button" data-import-preview' + (busy ? " disabled" : "") + '>Preview</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-import-apply' + (busy ? " disabled" : "") + '>Import now</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sources">Scan a folder</button></div>' +
+      '<p class="panel-caption">The lock is written last, only after verification. Duplicates are skipped; <strong>force</strong> quarantines mismatched files as <code>.bad-*</code>.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Result</h2><button class="link-btn" type="button" data-import-refresh>Refresh</button></div>' + resultHTML + "</section>" +
+      "</div>";
+  }
+
+  function rememberImportField(element) {
+    if (!element || !element.id) return;
+    const map = {
+      importSource: "source",
+      importId: "id",
+      importMode: "mode",
+      importVolume: "volume",
+      importTarget: "target",
+      importKind: "kind",
+      importTier: "tier",
+      importRepo: "repo",
+      importForce: "force",
+    };
+    const key = map[element.id];
+    if (!key) return;
+    if (!admin.importForm) admin.importForm = {};
+    admin.importForm[key] = element.type === "checkbox" ? !!element.checked : element.value;
+  }
+
+  function importPayload() {
+    const form = admin.importForm || {};
+    return {
+      source: String(form.source || "").trim(),
+      id: String(form.id || "").trim(),
+      target: String(form.target || "").trim(),
+      mode: form.mode || "copy",
+      volume: form.volume || "",
+      kind: form.kind || "manual",
+      tier: form.tier || "core",
+      repo: String(form.repo || "").trim(),
+      force: !!form.force,
+    };
+  }
+
+  function importFromScan(index) {
+    const candidates = (admin.scanResult && admin.scanResult.candidates) || [];
+    const candidate = candidates[index];
+    if (!candidate) return;
+    const proposal = candidate.proposal || {};
+    admin.importForm = {
+      source: candidate.path || "",
+      id: proposal.id || "",
+      target: proposal.target || "",
+      mode: "copy",
+      volume: (admin.importForm && admin.importForm.volume) || "",
+      kind: proposal.kind || "manual",
+      tier: proposal.tier || "optional",
+      repo: proposal.repo || "",
+      force: false,
+    };
+    admin.importJob = null;
+    admin.importResult = null;
+    admin.importJobId = null;
+    if (admin.tab === "import") renderAdmin();
+    else switchAdminTab("import");
+  }
+
+  async function startImport(dryRun) {
+    const payload = importPayload();
+    if (!payload.source) {
+      showToast("Choose the source folder");
+      return;
+    }
+    if (!payload.id) {
+      showToast("Enter an ID for the item");
+      return;
+    }
+    if (payload.mode !== "adopt" && !payload.target) {
+      showToast("Enter the destination in the volume");
+      return;
+    }
+    if (!dryRun) {
+      const question = payload.mode === "move"
+        ? "Move the files to " + payload.target + "?\nThe source is emptied only after verification."
+        : "Import " + payload.source + " into " + payload.target + "?";
+      if (!window.confirm(question)) return;
+    }
+    try {
+      const result = await adminApi(dryRun ? "/api/admin/import/preview" : "/api/admin/import/apply", {
+        method: "POST",
+        body: Object.assign({}, payload, { confirm: !dryRun }),
+      });
+      admin.importJobId = result.job && result.job.id;
+      admin.importJob = result.job || null;
+      admin.importResult = null;
+      showToast(dryRun ? "Preview queued" : "Import queued");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Import not queued");
+    }
+  }
+
+  function openBrowseDialog() {
+    if (!admin.browse) admin.browse = { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "" };
+    admin.browse.purpose = "source";
+    admin.browse.error = "";
+    if (!browseDialog.open) browseDialog.showModal();
+    const form = admin.importForm || {};
+    loadBrowsePath(String(form.source || "").trim());
+  }
+
+  async function loadBrowsePath(path) {
+    if (!admin.browse) admin.browse = {};
+    admin.browse.loading = true;
+    admin.browse.error = "";
+    renderBrowse();
+    try {
+      const data = await adminApi("/api/admin/fs/list", {
+        method: "POST",
+        body: { path: path || "" },
+      });
+      admin.browse.path = data.path || "";
+      admin.browse.parent = data.parent || "";
+      admin.browse.roots = Array.isArray(data.roots) ? data.roots : [];
+      admin.browse.entries = Array.isArray(data.entries) ? data.entries : [];
+      admin.browse.truncated = !!data.truncated;
+    } catch (err) {
+      admin.browse.path = path || "";
+      admin.browse.parent = "";
+      admin.browse.entries = [];
+      admin.browse.error = (err && err.message) || "Folder not accessible";
+    } finally {
+      admin.browse.loading = false;
+      renderBrowse();
+    }
+  }
+
+  function renderBrowse() {
+    if (!browseDialog || !browseDialog.open) return;
+    const browse = admin.browse || {};
+    if (document.activeElement !== browsePath) browsePath.value = browse.path || "";
+    const roots = Array.isArray(browse.roots) ? browse.roots : [];
+    const current = String(browse.path || "").toLowerCase();
+    browseRoot.innerHTML = '<option value="">Drive</option>' + roots.map(function (root) {
+      const value = String(root.path || "");
+      const selected = current !== "" && (current === value.toLowerCase() || current.indexOf(value.toLowerCase()) === 0);
+      return '<option value="' + esc(value) + '"' + (selected ? " selected" : "") + ">" + esc(root.name || value) + "</option>";
+    }).join("");
+    browseNote.hidden = !browse.error;
+    browseNote.textContent = browse.error || "";
+    browseNote.classList.toggle("is-error", !!browse.error);
+    const rows = [];
+    if (browse.loading) {
+      rows.push('<p class="browse-hint">Reading the folder…</p>');
+    } else if (!browse.path) {
+      rows.push('<p class="browse-hint">Choose a drive or type a path to start.</p>');
+      roots.forEach(function (root) {
+        rows.push(browseRowHTML(root.name || root.path, root.path, true, 0, false));
+      });
+    } else {
+      if (browse.parent) rows.push(browseRowHTML("Parent folder", browse.parent, true, 0, true));
+      (browse.entries || []).forEach(function (entry) {
+        rows.push(browseRowHTML(entry.name, entry.path, !!entry.dir, entry.size, false));
+      });
+      if (!browse.entries || !browse.entries.length) {
+        rows.push('<p class="browse-hint">No visible folders or files.</p>');
+      }
+    }
+    browseList.innerHTML = rows.join("");
+    const entries = browse.entries || [];
+    const dirs = entries.filter(function (entry) { return entry.dir; }).length;
+    const files = entries.length - dirs;
+    browseMeta.textContent = browse.loading
+      ? ""
+      : browse.path
+        ? fmtNum(dirs) + " folders · " + fmtNum(files) + " files" + (browse.truncated ? " · truncated list" : "")
+        : "";
+    const pick = $("#browsePick");
+    if (pick) pick.disabled = browse.loading || !browse.path || !!browse.error;
+  }
+
+  function browseRowHTML(name, path, isDir, size, isUp) {
+    const icon = isDir
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h7l5 5v12H6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 3.5v5h5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+    const tag = isDir ? "button" : "div";
+    const attrs = isDir
+      ? ' type="button" data-browse-path="' + esc(path) + '" data-browse-dir="1"' + (isUp ? ' data-browse-up="1"' : "")
+      : "";
+    return "<" + tag + ' class="browse-row' + (isDir ? "" : " is-file") + (isUp ? " is-up" : "") + '"' + attrs + ">" +
+      icon + '<span class="browse-name">' + esc(name) + "</span>" +
+      (isDir ? "" : '<span class="browse-size">' + fmtBytes(size || 0) + "</span>") +
+      "</" + tag + ">";
+  }
+
+  function pickBrowseFolder() {
+    const browse = admin.browse || {};
+    if (!browse.path || browse.error) {
+      showToast("Choose an accessible folder");
+      return;
+    }
+    if (!admin.importForm) admin.importForm = {};
+    admin.importForm.source = browse.path;
+    const sourceInput = $("#importSource");
+    if (sourceInput) sourceInput.value = browse.path;
+    const idInput = $("#importId");
+    if (idInput && !idInput.value.trim()) {
+      const guess = guessIdFromPath(browse.path);
+      if (guess) {
+        idInput.value = guess;
+        admin.importForm.id = guess;
+      }
+    }
+    browseDialog.close();
+    showToast("Folder set");
+  }
+
+  function guessIdFromPath(path) {
+    const parts = String(path || "").split(/[\\/]+/).filter(Boolean);
+    if (!parts.length) return "";
+    let name = parts[parts.length - 1];
+    if (/^(bf16|fp16|fp32|int8|int4|gguf|model|models|snapshot|snapshots|files)$/i.test(name) && parts.length > 1) {
+      name = parts[parts.length - 2];
+    }
+    return name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+
+  function adminSourcesHTML() {
+    const control = admin.control || {};
+    const sources = Array.isArray(control.sources) ? control.sources : [];
+    const volumes = state.volumes || [];
+    const volumesHTML = volumes.length
+      ? volumes.map(function (volume) {
+          return '<div class="admin-line"><strong>' + esc(volume.id) + "</strong><code>" + esc(volume.root) + "</code><span class=\"admin-muted\">" + fmtNum(volume.items) + " items · " + fmtNum(volume.complete) + " complete" + (volume.read_only ? " · read-only" : "") + "</span></div>";
+        }).join("")
+      : '<p class="panel-caption">Catalog not loaded.</p>';
+    const sourcesHTML = sources.length
+      ? sources.map(function (source, index) {
+          return '<div class="admin-line"><span class="admin-badge">' + esc(source.kind || "local") + "</span><strong>" + esc(source.id) + "</strong><code>" + esc(source.path || source.url || "") + "</code>" +
+            '<button class="link-btn danger" type="button" data-source-remove="' + index + '">Remove</button></div>';
+        }).join("")
+      : '<p class="panel-caption">No additional sources. Configured volumes remain the primary source.</p>';
+    const result = admin.scanResult || {};
+    const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+    const archive = result.archive || null;
+    const archiveHTML = archive
+      ? '<div class="admin-line"><strong>Arca archive</strong><span>' +
+        (archive.valid
+          ? esc(archive.name || "unnamed") + " · " + fmtNum(archive.items) + " items · " + fmtNum(archive.locks) + " locks · " + fmtBytes(archive.lock_bytes) + " already present"
+          : "manifest present but invalid: " + esc((archive.errors || []).join(" · "))) +
+        "</span></div>" +
+        (archive.valid
+          ? '<p class="panel-caption">Ready for read-only adoption: <code>arcad.exe adopt --config &lt;config&gt; --id &lt;id&gt; --root "' + esc(result.root) + '"</code> · no copy performed.</p>'
+          : "")
+      : "";
+    const scanHTML = result.root
+      ? '<div class="panel-head"><h3>Result</h3><span class="panel-note">' + esc(result.root) + "</span></div>" +
+        '<p class="panel-caption">' + fmtBytes(result.total_bytes) + " · " + fmtNum(result.total_files) + " files" + (result.truncated ? " · partial scan" : "") + " · no copy performed</p>" +
+        archiveHTML +
+        (candidates.length
+          ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Folder</th><th>Size</th><th>Files</th><th>Formats</th><th>README</th><th>Config</th><th>Draft</th><th></th></tr></thead><tbody>' +
+            candidates.map(function (candidate, index) {
+              const proposal = candidate.proposal || {};
+              return "<tr><td><code>" + esc(candidate.relative || candidate.path) + "</code></td><td>" + fmtBytes(candidate.bytes) + "</td><td>" + fmtNum(candidate.files) + "</td>" +
+                "<td>" + esc(Object.keys(candidate.formats || {}).join(", ")) + "</td><td>" + (candidate.has_readme ? "yes" : "—") + "</td><td>" + (candidate.has_config ? "yes" : "—") + "</td>" +
+                "<td>" + (proposal.id ? "<code>" + esc(proposal.id) + "</code><br><span class=\"admin-muted\">" + esc(proposal.target || "") + "</span>" : "—") + "</td>" +
+                '<td><button class="link-btn" type="button" data-scan-import="' + index + '">Import</button></td></tr>';
+            }).join("") + "</tbody></table></div>" +
+            '<p class="panel-caption">Drafts are only suggestions: id, target and tier must be verified in the <strong>Import</strong> tab, where you choose copy, move or adopt.</p>'
+          : '<div class="empty-files"><strong>No candidates</strong><p>The folder contains no recognizable model weights or configs.</p></div>')
+      : '<p class="panel-caption">The scan is read-only and queues a job. The result appears here when it finishes.</p>';
+    return '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Volumes</h2><span class="panel-note">' + fmtNum(volumes.length) + "</span></div>" + volumesHTML +
+      '<p class="panel-caption">An item lives entirely on one volume. No JBOD, no spanning.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Sources</h2><span class="panel-note">' + fmtNum(sources.length) + "</span></div>" + sourcesHTML +
+      '<form id="sourceForm" class="admin-form-grid" autocomplete="off">' +
+      '<label class="field"><span>ID</span><input class="form-input" id="sourceId" placeholder="external-hdd"></label>' +
+      '<label class="field"><span>Type</span><select class="form-input" id="sourceKind"><option value="local">local</option><option value="ollama">Ollama</option><option value="hf">Hugging Face</option></select></label>' +
+      '<label class="field wide"><span>Path or URL</span><input class="form-input" id="sourcePath" placeholder="E:\\models or https://..."></label>' +
+      '<label class="field"><span>Arca volume</span><select class="form-input" id="sourceVolume"><option value="">—</option>' + volumes.map(function (v) { return '<option value="' + esc(v.id) + '">' + esc(v.id) + "</option>"; }).join("") + "</select></label>" +
+      '<button class="btn btn-ghost btn-sm" type="submit">Add source</button>' +
+      "</form></section>" +
+      "</div>" +
+      '<section class="panel"><div class="panel-head"><h2>Local scan</h2><span class="panel-note">read-only</span></div>' +
+      '<form id="scanForm" class="admin-inline" autocomplete="off"><input class="form-input" id="scanPath" placeholder="E:\\models" required>' +
+      '<label class="field inline"><span>Depth</span><input class="form-input small" type="number" min="1" max="12" id="scanDepth" value="4"></label>' +
+      '<button class="btn btn-primary btn-sm" type="submit">Scan</button></form>' +
+      '<div class="scan-result">' + scanHTML + "</div></section>";
+  }
+
+  async function addSource(event) {
+    event.preventDefault();
+    const id = ($("#sourceId") || {}).value ? $("#sourceId").value.trim() : "";
+    const path = ($("#sourcePath") || {}).value ? $("#sourcePath").value.trim() : "";
+    if (!id || !path) {
+      showToast("ID and path are required");
+      return;
+    }
+    const base = JSON.parse(JSON.stringify(admin.control || {}));
+    base.sources = Array.isArray(base.sources) ? base.sources : [];
+    if (base.sources.some(function (source) { return source.id === id; })) {
+      showToast("Source already present");
+      return;
+    }
+    base.sources.push({
+      id: id,
+      kind: ($("#sourceKind") || {}).value || "local",
+      path: path,
+      url: "",
+      volume: ($("#sourceVolume") || {}).value || "",
+      enabled: true,
+    });
+    try {
+      const result = await adminApi("/api/admin/control", { method: "PUT", body: base });
+      admin.control = result.control;
+      showToast("Source added");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Source not added");
+    }
+  }
+
+  async function removeSource(index) {
+    const base = JSON.parse(JSON.stringify(admin.control || {}));
+    if (!Array.isArray(base.sources) || !base.sources[index]) return;
+    base.sources.splice(index, 1);
+    try {
+      const result = await adminApi("/api/admin/control", { method: "PUT", body: base });
+      admin.control = result.control;
+      showToast("Source removed");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Removal failed");
+    }
+  }
+
+  async function scanSource(event) {
+    event.preventDefault();
+    const path = ($("#scanPath") || {}).value ? $("#scanPath").value.trim() : "";
+    if (!path) return;
+    try {
+      const result = await adminApi("/api/admin/sources/scan", {
+        method: "POST",
+        body: { path: path, depth: Number(($("#scanDepth") || {}).value) || 4 },
+      });
+      admin.scanJobId = result.job && result.job.id;
+      admin.scanResult = null;
+      showToast("Scan queued");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Scan not queued");
+    }
+  }
+
+  async function rebuildIndex() {
+    try {
+      const result = await adminApi("/api/admin/index", { method: "POST", body: {} });
+      showToast("Index updated: " + fmtNum(result.complete) + " complete");
+      await refreshAdminData(true);
+    } catch (err) {
+      showToast((err && err.message) || "Index not updated");
+    }
+  }
+
+  async function testProvider(button) {
+    const card = button.closest("[data-provider-card]");
+    if (!card) return;
+    const idInput = card.querySelector('[data-provider-field="id"]');
+    const modelInput = card.querySelector('[data-provider-field="models"]');
+    const result = card.querySelector("[data-provider-result]");
+    const name = idInput ? idInput.value.trim() : "";
+    if (!name) {
+      showToast("Save a provider ID first");
+      return;
+    }
+    const models = modelInput ? modelInput.value.split(",").map(function (v) { return v.trim(); }).filter(Boolean) : [];
+    if (result) result.textContent = "testing…";
+    try {
+      const data = await adminApi("/api/admin/providers/test", { method: "POST", body: { provider: name, model: models[0] || "" } });
+      if (result) result.textContent = "OK · " + data.latency_ms + " ms";
+      showToast("Provider reachable");
+    } catch (err) {
+      if (result) result.textContent = "error";
+      showToast((err && err.message) || "Provider unreachable");
+    }
+  }
+
+  async function listProviderModels(button) {
+    const card = button.closest("[data-provider-card]");
+    if (!card) return;
+    const idInput = card.querySelector('[data-provider-field="id"]');
+    const modelsInput = card.querySelector('[data-provider-field="models"]');
+    const result = card.querySelector("[data-provider-result]");
+    const name = idInput ? idInput.value.trim() : "";
+    if (!name) {
+      showToast("Save a provider ID first");
+      return;
+    }
+    if (result) result.textContent = "reading…";
+    try {
+      const data = await adminApi("/api/admin/providers/models", { method: "POST", body: { provider: name } });
+      const models = Array.isArray(data.models) ? data.models : [];
+      if (modelsInput) modelsInput.value = models.join(", ");
+      if (result) result.textContent = models.length + " models";
+      showToast(models.length ? "Models updated in the field" : "No models exposed");
+    } catch (err) {
+      if (result) result.textContent = "error";
+      showToast((err && err.message) || "Model list failed");
+    }
+  }
+
+  function addProviderCard() {
+    const list = $("#providerList");
+    if (!list) return;
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = providerCardHTML({ enabled: true, allow_private: true, models: [] });
+    list.appendChild(wrapper.firstChild);
+    const cards = $$("#providerList .provider-card");
+    const last = cards[cards.length - 1];
+    const input = last ? last.querySelector('[data-provider-field="id"]') : null;
+    if (input) input.focus();
+  }
+
+  function removeProviderCard(button) {
+    const card = button.closest("[data-provider-card]");
+    if (card) card.remove();
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (err) {
+      /* fallback below */
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function showToast(message) {
+    const toast = $("#toast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add("show");
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      toast.classList.remove("show");
+    }, 1900);
+  }
+
+  /* ------------------------------------------------------------------------
+     Formatting
+     ------------------------------------------------------------------------ */
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function fmtNum(value) {
+    const n = Number(value) || 0;
+    return n.toLocaleString("en-US");
+  }
+
+  function fmtBytes(value) {
+    const n = Number(value) || 0;
+    if (n >= 1e12) {
+      return (n / 1e12).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " TB";
+    }
+    if (n >= 1e9) {
+      return (n / 1e9).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " GB";
+    }
+    if (n >= 1e6) {
+      return (n / 1e6).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " MB";
+    }
+    if (n >= 1e3) {
+      return (n / 1e3).toLocaleString("en-US", { maximumFractionDigits: 0 }) + " KB";
+    }
+    return n.toLocaleString("en-US") + " B";
+  }
+
+  function fmtDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return String(value);
+    try {
+      return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(date);
+    } catch (err) {
+      return String(value);
+    }
+  }
+
+  function categoryLabel(code) {
+    if (!code) return "Uncategorized";
+    if (CATEGORY_LABEL[code]) return CATEGORY_LABEL[code];
+    const clean = String(code).replace(/^\d+_/, "").replace(/_/g, " ");
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
+})();

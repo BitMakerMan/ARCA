@@ -1,0 +1,983 @@
+mod admin;
+mod adopt;
+mod archive;
+mod config;
+mod control;
+mod docs;
+mod engine;
+mod hf;
+mod import;
+mod index;
+mod init;
+mod jobs;
+mod llm;
+mod planning;
+mod scan;
+mod server;
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use config::Config;
+use fs2::FileExt;
+use hf::{FileProgress, ProgressFn};
+use index::{build, human_bytes, write_cache};
+use server::AppState;
+use std::io::{IsTerminal, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+#[derive(Parser)]
+#[command(
+    name = "arcad",
+    version,
+    about = "Arca - the offline ark for AI models.",
+    subcommand_required = false,
+    arg_required_else_help = false
+)]
+struct Cli {
+    /// Configuration file
+    #[arg(short, long, global = true, default_value = "arca.toml")]
+    config: PathBuf,
+
+    /// Archive directory on first start (default: next to the configuration)
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create an empty Arca instance: configuration, volume and manifest
+    Init(InitArgs),
+    /// Adopt an existing Arca archive as a volume without copying it
+    Adopt(AdoptArgs),
+    /// Import a local folder: adopt in place, copy or hardlink
+    Import(ImportArgs),
+    /// Start the read-only HTTP server
+    Serve(ServeArgs),
+    /// Build the index from manifests and locks
+    Index(IndexArgs),
+    /// Show the plan: what is missing, space and budget
+    Plan(PlanArgs),
+    /// Download with the native engine (HF) or clone git
+    Download(DownloadArgs),
+    /// Verify file size and SHA256
+    Verify(VerifyArgs),
+    /// Show configuration, volumes and index status
+    Info,
+}
+
+#[derive(Args)]
+struct InitArgs {
+    /// Archive name
+    #[arg(long, default_value = "Arca")]
+    name: String,
+    /// Overwrite arca.toml (with backup); never touches the manifest
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct AdoptArgs {
+    /// ID of the new volume
+    #[arg(long)]
+    id: String,
+    /// Existing archive folder with manifest.json
+    #[arg(long)]
+    root: PathBuf,
+    /// Enable writes on the adopted volume immediately
+    #[arg(long)]
+    writable: bool,
+}
+
+#[derive(Args)]
+struct ImportArgs {
+    /// Local folder to import
+    #[arg(long)]
+    source: PathBuf,
+    /// Item ID in the manifest and lock
+    #[arg(long)]
+    id: String,
+    /// Target folder relative to the volume (required for copy/hardlink)
+    #[arg(long)]
+    target: Option<String>,
+    /// Target volume ID (default: the first one)
+    #[arg(long)]
+    volume: Option<String>,
+    /// adopt (files stay in place), copy, hardlink or move
+    #[arg(long, default_value = "adopt")]
+    mode: String,
+    /// model, dataset, git or manual (default: manual)
+    #[arg(long)]
+    kind: Option<String>,
+    /// Source Hugging Face repo, if known
+    #[arg(long)]
+    repo: Option<String>,
+    /// Tier: core, extended or optional
+    #[arg(long)]
+    tier: Option<String>,
+    /// Compute hashes and show the plan without writing
+    #[arg(long)]
+    dry_run: bool,
+    /// Ignore duplicates and quarantine mismatched files
+    #[arg(long)]
+    force: bool,
+    /// Do not ask for confirmation
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Override the configured listen address
+    #[arg(long)]
+    bind: Option<String>,
+}
+
+#[derive(Args)]
+struct IndexArgs {
+    /// Write the index to an alternate file
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PlanArgs {
+    /// Maximum tier: core, extended, optional or all
+    #[arg(long, default_value = "core")]
+    tier: String,
+    /// Only these IDs (comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+    /// Filter by kind: model, dataset, git, manual
+    #[arg(long)]
+    kind: Option<String>,
+    /// Filter by manifest category
+    #[arg(long)]
+    category: Option<String>,
+    /// Include optional items even with tier extended
+    #[arg(long)]
+    include_optional: bool,
+    /// Manifest volume (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+}
+
+#[derive(Args)]
+struct DownloadArgs {
+    /// Maximum tier: core, extended, optional or all
+    #[arg(long, default_value = "core")]
+    tier: String,
+    /// Only these IDs (comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+    /// Filter by kind: model, dataset, git, manual
+    #[arg(long)]
+    kind: Option<String>,
+    /// Filter by manifest category
+    #[arg(long)]
+    category: Option<String>,
+    /// Include optional items even with tier extended
+    #[arg(long)]
+    include_optional: bool,
+    /// Manifest volume (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+    /// Do not ask for confirmation
+    #[arg(long, short = 'y')]
+    yes: bool,
+    /// Show the plan without downloading
+    #[arg(long)]
+    dry_run: bool,
+    /// Parallel files (default: engine.download_jobs)
+    #[arg(long)]
+    jobs: Option<u32>,
+    /// Free space to leave in GB (default: engine.reserve_gb)
+    #[arg(long)]
+    reserve_gb: Option<f64>,
+    /// Ignore locks and free-space checks
+    #[arg(long)]
+    force: bool,
+    /// Resolve a new upstream revision
+    #[arg(long)]
+    update: bool,
+}
+
+#[derive(Args)]
+struct VerifyArgs {
+    /// Recompute SHA256 hashes (slow on large files)
+    #[arg(long)]
+    hash: bool,
+    /// Verify only these items (comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    id: Vec<String>,
+    /// Manifest volume (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+}
+
+#[cfg(windows)]
+fn setup_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[link_name = "SetConsoleOutputCP"]
+        fn set_console_output_cp(code_page: u32) -> i32;
+        #[link_name = "SetConsoleCP"]
+        fn set_console_cp(code_page: u32) -> i32;
+    }
+    // UTF-8: keeps accents and messages readable in the CMD window.
+    unsafe {
+        set_console_output_cp(65001);
+        set_console_cp(65001);
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    #[cfg(windows)]
+    setup_console();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "arcad=info,tower_http=info".into()),
+        )
+        .with_target(false)
+        .init();
+
+    if let Err(err) = run().await {
+        eprintln!("error: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let mut cli = Cli::parse();
+    // Double-click with no arguments: portable layout with config\ and archivio\
+    // next to the exe. Other commands still use arca.toml unless --config is given.
+    if std::env::args_os().len() == 1 {
+        let base = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        cli.config = base.join("config").join("arca.toml");
+    }
+    match &cli.command {
+        Some(Command::Init(args)) => return cmd_init(&cli, args),
+        Some(Command::Adopt(args)) => return cmd_adopt(&cli.config, args),
+        Some(Command::Import(args)) => return cmd_import(&cli.config, args),
+        _ => {}
+    }
+    if !cli.config.exists() {
+        let result = init::init(&init::InitOptions {
+            config_path: cli.config.clone(),
+            data_dir: cli.data_dir.clone(),
+            name: "Arca".to_string(),
+            force: false,
+        })?;
+        print_init(&result);
+        println!("First start complete: Arca is empty and ready.");
+    }
+    let config = Config::load(&cli.config)?;
+    match cli.command {
+        None => {
+            let result = cmd_serve(config, &cli.config, ServeArgs { bind: None }, true).await;
+            if let Err(err) = result {
+                if std::io::stdin().is_terminal() {
+                    eprintln!("error: {err:#}");
+                    println!("\nPress Enter to close this window.");
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                    std::process::exit(1);
+                }
+                return Err(err);
+            }
+            Ok(())
+        }
+        Some(Command::Init(_)) => unreachable!(),
+        Some(Command::Adopt(_)) => unreachable!(),
+        Some(Command::Import(args)) => cmd_import(&cli.config, &args),
+        Some(Command::Index(args)) => cmd_index(&config, args),
+        Some(Command::Plan(args)) => cmd_plan(&config, args),
+        Some(Command::Download(args)) => cmd_download(&config, args).await,
+        Some(Command::Verify(args)) => cmd_verify(&config, args).await,
+        Some(Command::Info) => cmd_info(&config, &cli.config),
+        Some(Command::Serve(args)) => cmd_serve(config, &cli.config, args, false).await,
+    }
+}
+
+fn cmd_init(cli: &Cli, args: &InitArgs) -> Result<()> {
+    let result = init::init(&init::InitOptions {
+        config_path: cli.config.clone(),
+        data_dir: cli.data_dir.clone(),
+        name: args.name.clone(),
+        force: args.force,
+    })?;
+    print_init(&result);
+    println!("Arca is empty and ready: add items to the manifest to get started.");
+    Ok(())
+}
+
+fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
+    if !config_path.exists() {
+        bail!(
+            "configuration not found: {} (first create an instance with `arcad init` or adopt an archive)",
+            config_path.display()
+        );
+    }
+    let config = Config::load(config_path)?;
+    let mode = import::ImportMode::parse(&args.mode)?;
+    let options = import::ImportOptions {
+        volume: args.volume.clone(),
+        source: args.source.clone(),
+        target: args.target.clone(),
+        id: args.id.clone(),
+        kind: args.kind.clone(),
+        repo: args.repo.clone(),
+        tier: args.tier.clone(),
+        mode,
+    };
+    let plan = import::plan_import(&config, config_path, &options)?;
+    println!();
+    println!("Import {} -> {}", plan.id, plan.target);
+    println!("  volume: {}", plan.volume);
+    println!("  source: {}", plan.source);
+    println!(
+        "  {} files, {} · mode {}{}",
+        plan.files.len(),
+        human_bytes(plan.total_bytes),
+        plan.mode.label(),
+        if plan.existing_item {
+            " · updates an existing item"
+        } else {
+            " · new item in the manifest"
+        }
+    );
+    println!("  tier: {} · kind: {}", plan.tier, plan.kind);
+    if let Some(other) = &plan.duplicate_of {
+        println!("  content already present in lock {other}: no copy needed");
+    }
+    if let Some(archive) = &plan.source_archive {
+        println!(
+            "  warning: the source is inside archive {archive}; move will leave its locks orphaned"
+        );
+    }
+    if plan.mode == import::ImportMode::Move {
+        println!("  move: files will be removed from the source only after verification");
+    }
+    if plan.duplicate_of.is_some() && !args.force {
+        println!("\nImport skipped: use --force to import anyway.");
+        return Ok(());
+    }
+    if args.dry_run {
+        println!("\nPreview complete: no files written.");
+        return Ok(());
+    }
+    if !args.yes {
+        println!("\nContinue? [yes/no]");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .context("reading confirmation")?;
+        if !matches!(
+            answer.trim().to_lowercase().as_str(),
+            "si" | "sì" | "s" | "yes" | "y"
+        ) {
+            println!("Import canceled.");
+            return Ok(());
+        }
+    }
+    let result = import::apply_import(&config, &plan, args.force)?;
+    if let Some(other) = &result.skipped_duplicate {
+        println!("Import skipped: content identical to lock {other}. No files written.");
+        return Ok(());
+    }
+    println!(
+        "\nImport complete: {} files, {} ({} copied, {} moved, {} already present)",
+        result.files,
+        human_bytes(result.bytes),
+        result.copied,
+        result.moved,
+        result.reused
+    );
+    if !result.quarantined.is_empty() {
+        println!("Quarantined files:");
+        for path in &result.quarantined {
+            println!("  {path}");
+        }
+    }
+    println!("Lock: {}", result.lock_path);
+    if result.manifest_changed {
+        if let Some(backup) = &result.backup {
+            println!("Backup manifest: {backup}");
+        }
+        let index = build(&config)?;
+        write_cache(&index, &config.server.cache)?;
+        println!(
+            "Index updated: {} items, {} complete, {}",
+            index.items.len(),
+            index.complete_count(),
+            human_bytes(index.total_bytes_complete())
+        );
+    }
+    Ok(())
+}
+
+fn cmd_adopt(config_path: &Path, args: &AdoptArgs) -> Result<()> {
+    let result = adopt::adopt(&adopt::AdoptOptions {
+        config_path: config_path.to_path_buf(),
+        id: args.id.clone(),
+        root: args.root.clone(),
+        writable: args.writable,
+    })?;
+    println!("Volume adopted: {} -> {}", result.id, result.root.display());
+    println!(
+        "  {} items in the manifest, {} locks ({}), mode {}",
+        result.items,
+        result.locks,
+        human_bytes(result.lock_bytes),
+        if result.read_only {
+            "read-only"
+        } else {
+            "read-write"
+        }
+    );
+    if result.created_config {
+        println!("Configuration created: {}", result.config_path.display());
+    } else {
+        println!("Configuration updated: {}", result.config_path.display());
+    }
+    if let Some(backup) = &result.backup {
+        println!("Configuration backup: {}", backup.display());
+    }
+    println!("Restart Arca to see the new volume. No archive files were modified.");
+    Ok(())
+}
+
+fn print_init(result: &init::InitResult) {
+    if result.created_config {
+        println!("Configuration: {}", result.config_path.display());
+    } else {
+        println!("Existing configuration: {}", result.config_path.display());
+    }
+    if result.created_manifest {
+        println!("Empty archive: {}", result.data_dir.display());
+        println!("Manifest: {}", result.manifest_path.display());
+    } else {
+        println!("Existing manifest: {}", result.manifest_path.display());
+    }
+}
+
+fn selection_options(
+    tier: String,
+    only: Vec<String>,
+    kind: Option<String>,
+    category: Option<String>,
+    include_optional: bool,
+) -> engine::SelectionOptions {
+    engine::SelectionOptions {
+        tier,
+        only,
+        kind,
+        category,
+        include_optional,
+    }
+}
+
+fn cmd_plan(config: &Config, args: PlanArgs) -> Result<()> {
+    let options = selection_options(
+        args.tier,
+        args.only,
+        args.kind,
+        args.category,
+        args.include_optional,
+    );
+    let report = engine::plan(config, &options, args.volume.as_deref())?;
+    println!(
+        "Arca: {} items in the manifest, {} selected on volume {}",
+        report.manifest_items,
+        report.rows.len(),
+        report.volume
+    );
+    println!("Archive: {}", report.root.display());
+    println!(
+        "Selected size: {} (already complete: {})",
+        human_bytes(report.selected_bytes),
+        human_bytes(report.complete_bytes)
+    );
+    println!(
+        "Free space: {} · reserve: {} · budget: {}",
+        human_bytes(report.free_bytes),
+        human_bytes(report.reserve_bytes),
+        human_bytes(report.budget_bytes)
+    );
+    println!();
+    for row in &report.rows {
+        let status = match row.status {
+            engine::PlanStatus::Complete => "OK",
+            engine::PlanStatus::Planned => "PLANNED",
+            engine::PlanStatus::Unsupported => "MANUAL",
+        };
+        println!(
+            "[{status:7}] {:34} {:10} {:8} {:8} {} -> {}",
+            row.id,
+            human_bytes(row.expected_bytes),
+            row.kind,
+            row.tier,
+            row.detail,
+            row.target
+        );
+    }
+    if report.selected_bytes > report.budget_bytes {
+        warn!(
+            "selected plan ({}) exceeds the manifest budget ({})",
+            human_bytes(report.selected_bytes),
+            human_bytes(report.budget_bytes)
+        );
+    }
+    let missing = report.selected_bytes.saturating_sub(report.complete_bytes);
+    if missing + report.reserve_bytes > report.free_bytes {
+        warn!(
+            "the plan requires {} beyond the reserve, but only {} is free",
+            human_bytes(missing + report.reserve_bytes),
+            human_bytes(report.free_bytes)
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_download(config: &Config, args: DownloadArgs) -> Result<()> {
+    let options = engine::DownloadOptions {
+        selection: selection_options(
+            args.tier,
+            args.only,
+            args.kind,
+            args.category,
+            args.include_optional,
+        ),
+        volume: args.volume,
+        force: args.force,
+        update: args.update,
+        dry_run: args.dry_run,
+        jobs: args.jobs,
+        reserve_gb: args.reserve_gb,
+        cancel: None,
+    };
+    if args.dry_run {
+        return cmd_plan(
+            config,
+            PlanArgs {
+                tier: options.selection.tier.clone(),
+                only: options.selection.only.clone(),
+                kind: options.selection.kind.clone(),
+                category: options.selection.category.clone(),
+                include_optional: options.selection.include_optional,
+                volume: options.volume.clone(),
+            },
+        );
+    }
+    let volume_id = options
+        .volume
+        .clone()
+        .or_else(|| config.volumes.first().map(|volume| volume.id.clone()))
+        .unwrap_or_default();
+    if let Some(volume) = config.volume(&volume_id) {
+        if volume.read_only {
+            bail!(
+                "volume {} is read-only: enable writes in the configuration to download",
+                volume.id
+            );
+        }
+    }
+    if !args.yes {
+        let report = engine::plan(config, &options.selection, options.volume.as_deref())?;
+        println!(
+            "About to download {} ({} selected). Continue? [yes/no]",
+            human_bytes(report.selected_bytes.saturating_sub(report.complete_bytes)),
+            report.rows.len()
+        );
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .context("reading confirmation")?;
+        if !matches!(
+            answer.trim().to_lowercase().as_str(),
+            "si" | "sì" | "s" | "yes" | "y"
+        ) {
+            println!("Canceled.");
+            return Ok(());
+        }
+    }
+    let progress = cli_progress();
+    let report = engine::download(config, &options, progress).await?;
+    println!();
+    println!(
+        "Download: {} complete, {} skipped, {} failed, {} transferred",
+        report.done,
+        report.skipped,
+        report.failed,
+        human_bytes(report.bytes)
+    );
+    for (id, error) in &report.errors {
+        println!("  [ERROR] {id}: {error}");
+    }
+    if report.failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cli_progress() -> ProgressFn {
+    let last_path = Arc::new(Mutex::new(String::new()));
+    let last_pct = Arc::new(Mutex::new(-1i32));
+    Arc::new(move |update: FileProgress| {
+        let pct = (update.bytes_done.min(update.bytes_total) * 100)
+            .checked_div(update.bytes_total)
+            .map(|value| value as i32)
+            .unwrap_or(100);
+        let mut path = last_path.lock().unwrap_or_else(|e| e.into_inner());
+        let mut previous = last_pct.lock().unwrap_or_else(|e| e.into_inner());
+        if *path != update.path {
+            *path = update.path.clone();
+            *previous = -1;
+        }
+        if pct >= 100 || *previous < 0 || pct - *previous >= 25 {
+            if pct >= 100 {
+                println!(
+                    "  [file {}/{}] {} (100%)",
+                    update.files_done, update.files_total, update.path
+                );
+            } else {
+                println!("  {} ({}%)", update.path, pct);
+            }
+            *previous = pct;
+        }
+    })
+}
+
+fn cmd_index(config: &Config, args: IndexArgs) -> Result<()> {
+    let index = build(config)?;
+    let path = args.output.unwrap_or_else(|| config.server.cache.clone());
+    write_cache(&index, &path)?;
+    println!(
+        "Arca: {} items ({} complete, {})",
+        index.items.len(),
+        index.complete_count(),
+        human_bytes(index.total_bytes_complete())
+    );
+    for volume in &index.volumes {
+        println!(
+            "  {}  {}  ({} items, {} complete)",
+            volume.id, volume.root, volume.items, volume.complete
+        );
+    }
+    println!("Index written: {}", path.display());
+    Ok(())
+}
+
+fn cmd_info(config: &Config, config_path: &Path) -> Result<()> {
+    let index = build(config)?;
+    println!("Arca {}", env!("CARGO_PKG_VERSION"));
+    println!("Config: {}", config_path.display());
+    println!("Listen: {}", config.server.bind);
+    println!(
+        "Token: {}",
+        if config.server.token.is_empty() {
+            "disabled"
+        } else {
+            "enabled"
+        }
+    );
+    println!(
+        "Admin: {} ({})",
+        if config.admin_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        if config.admin_token().is_empty() {
+            "localhost only"
+        } else {
+            "dedicated token"
+        }
+    );
+    println!("State: {}", config.state_dir().display());
+    println!("Volumes:");
+    for volume in &config.volumes {
+        println!(
+            "  {}  {}  [{}]",
+            volume.id,
+            volume.root.display(),
+            if !volume.root.exists() {
+                "missing"
+            } else if volume.read_only {
+                "ok, read-only"
+            } else {
+                "ok"
+            }
+        );
+    }
+    println!(
+        "Index: {} items, {} complete, {}",
+        index.items.len(),
+        index.complete_count(),
+        human_bytes(index.total_bytes_complete())
+    );
+    Ok(())
+}
+
+async fn cmd_verify(config: &Config, args: VerifyArgs) -> Result<()> {
+    let report = engine::verify(config, &args.id, args.hash, args.volume.as_deref()).await?;
+    for item in &report.items {
+        println!(
+            "[{}] {}: {} file, {}{}",
+            if item.errors.is_empty() {
+                "OK"
+            } else {
+                "ERROR"
+            },
+            item.id,
+            item.files,
+            human_bytes(item.bytes),
+            if item.hashed { ", SHA256 verified" } else { "" }
+        );
+        for error in &item.errors {
+            println!("  {error}");
+        }
+    }
+    println!(
+        "\nVerify: {} files, {}, {} errors",
+        report.files,
+        human_bytes(report.bytes),
+        report.errors
+    );
+    if report.errors > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+async fn cmd_serve(
+    config: Config,
+    config_path: &Path,
+    args: ServeArgs,
+    launcher: bool,
+) -> Result<()> {
+    let explicit_bind = args.bind.is_some();
+    let requested = args.bind.unwrap_or_else(|| config.server.bind.clone());
+    let bind = requested.clone();
+    let index_data = build(&config)?;
+    if let Err(err) = write_cache(&index_data, &config.server.cache) {
+        warn!("index cache not written: {err:#}");
+    }
+    let control_data = control::Control::load(&config)?;
+
+    let token = config.server.token.clone();
+    let admin_enabled = config.admin_enabled();
+    let admin_token_set = !config.admin_token().is_empty();
+    let state_dir = config.state_dir().to_path_buf();
+    std::fs::create_dir_all(&state_dir)
+        .with_context(|| format!("cannot create {}", state_dir.display()))?;
+    let _server_lock = acquire_server_lock(&state_dir)?;
+    let listener = match tokio::net::TcpListener::bind(&bind).await {
+        Ok(listener) => listener,
+        Err(err) if launcher && !explicit_bind && err.kind() == std::io::ErrorKind::AddrInUse => {
+            let mut selected = None;
+            if let Ok(addr) = requested.parse::<SocketAddr>() {
+                let start = addr.port().saturating_add(1);
+                for port in start..=addr.port().saturating_add(20) {
+                    let candidate = SocketAddr::new(addr.ip(), port);
+                    if let Ok(listener) = tokio::net::TcpListener::bind(candidate).await {
+                        selected = Some((candidate, listener));
+                        break;
+                    }
+                }
+            }
+            let Some((candidate, listener)) = selected else {
+                return Err(err).with_context(|| format!("cannot listen on {requested}"));
+            };
+            println!(
+                "Port {} is in use (maybe another Arca): using {}.",
+                requested, candidate
+            );
+            listener
+        }
+        Err(err) => return Err(err).with_context(|| format!("cannot listen on {bind}")),
+    };
+    let local = listener.local_addr()?;
+
+    // Record the address actually bound, including the launcher's fallback
+    // port, so the admin status reports the live endpoint.
+    let mut config = config;
+    config.server.bind = local.to_string();
+    let config = Arc::new(config);
+
+    let index_state = Arc::new(RwLock::new(Arc::new(index_data)));
+    let control_state = Arc::new(RwLock::new(control_data));
+    let jobs = jobs::JobManager::new(
+        config.clone(),
+        config_path.to_path_buf(),
+        control_state.clone(),
+        index_state.clone(),
+    );
+    jobs.start();
+
+    let state = AppState {
+        config: config.clone(),
+        index: index_state,
+        control: control_state,
+        jobs,
+        token: Arc::new(token),
+        started: Instant::now(),
+        manifest_lock: Arc::new(tokio::sync::Mutex::new(())),
+    };
+
+    if config.server.refresh_secs > 0 {
+        let refresh_state = state.clone();
+        let refresh_config = config.clone();
+        let secs = config.server.refresh_secs;
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(secs));
+            tick.tick().await;
+            let mut last_signature = refresh_state.index.read().await.signature();
+            loop {
+                tick.tick().await;
+                match build(&refresh_config) {
+                    Ok(new_index) => {
+                        let signature = new_index.signature();
+                        let count = new_index.items.len();
+                        let complete = new_index.complete_count();
+                        *refresh_state.index.write().await = Arc::new(new_index);
+                        if signature != last_signature {
+                            info!("index updated: {count} items, {complete} complete");
+                            last_signature = signature;
+                        }
+                    }
+                    Err(err) => warn!("index refresh failed: {err:#}"),
+                }
+            }
+        });
+    }
+
+    let index = state.index.read().await.clone();
+    let console = std::io::stdin().is_terminal();
+    let config_label = if config_path.is_absolute() {
+        config_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(config_path)
+    };
+    println!();
+    println!("============================================================");
+    println!(
+        "  ARCA SERVER {} - the offline ark for AI models",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("============================================================");
+    println!("  Open in browser:  http://{local}");
+    if local.ip().is_loopback() {
+        println!("  Network:          this PC only (bind {local})");
+    } else if let Some(ip) = lan_ip() {
+        println!("  Network:          http://{ip}:{}", local.port());
+    }
+    if admin_enabled {
+        println!(
+            "  Admin:            http://{local}/#admin ({})",
+            if admin_token_set {
+                "dedicated token"
+            } else {
+                "localhost only"
+            }
+        );
+    } else {
+        println!("  Admin:            disabled (an admin token is required)");
+    }
+    println!("  Config:           {}", config_label.display());
+    println!("  State:            {}", state_dir.display());
+    println!("  Archive:");
+    for volume in &index.volumes {
+        println!(
+            "    {}  {}{}",
+            volume.id,
+            volume.root,
+            if volume.read_only {
+                "  (read-only)"
+            } else {
+                ""
+            }
+        );
+    }
+    println!(
+        "  Index:            {} items, {} complete, {}",
+        index.items.len(),
+        index.complete_count(),
+        human_bytes(index.total_bytes_complete())
+    );
+    if state.token.is_empty() {
+        println!("  Token:            disabled");
+    } else {
+        println!("  Token:            enabled (Authorization: Bearer ...)");
+    }
+    if !local.ip().is_loopback() && state.token.is_empty() {
+        warn!(
+            "server exposed beyond loopback without a token: set token in arca.toml or ARCA_TOKEN"
+        );
+    }
+    println!();
+    if console && launcher {
+        println!("  Stop with Ctrl+C or by closing this window.");
+    } else {
+        println!(
+            "  Started as a service or without a console: stop with Ctrl+C or from the service manager."
+        );
+    }
+
+    axum::serve(
+        listener,
+        server::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("HTTP server terminated with an error")?;
+    Ok(())
+}
+
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+fn acquire_server_lock(state_dir: &Path) -> Result<std::fs::File> {
+    let path = state_dir.join("server.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    file.try_lock_exclusive().map_err(|err| {
+        anyhow::anyhow!(
+            "another Arca instance is already using this configuration ({}): {err}; close the other window or use a different --config",
+            path.display()
+        )
+    })?;
+    file.set_len(0).ok();
+    let mut handle = &file;
+    let _ = writeln!(handle, "pid {}", std::process::id());
+    Ok(file)
+}
+
+async fn shutdown_signal() {
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        warn!("cannot register Ctrl+C: {err}");
+    }
+    info!("shutdown requested");
+}
