@@ -349,6 +349,45 @@ independent of the phase order: Phase 6 remains the final phase.
 - **0.3.0 planned:** Italian/English interface switch and bilingual generated
   documentation, with per-language review. Not available in 0.2.0.
 
+## Next session - Engines model picker
+
+Today a provider stores a free-text `models` field. The **Models** button fills
+it with a comma-separated list, and the **Task → model** rows are free-text
+inputs. This is error-prone and hides what each model can do.
+
+Goal: connect to a runner/provider once and choose models from a list.
+
+- **Discovery:** when a provider is saved, tested, or connected, fetch its
+  model list automatically. Keep an explicit **Refresh models** action.
+- **Model picker:** replace the comma-separated field with a readable list or
+  select. In **Task → model**, use a select populated from the selected
+  provider; remove free-text typing from the normal flow, with a custom-ID
+  escape hatch only if a provider needs it.
+- **Capabilities:** show per-model badges/details: context window, max output,
+  text/vision/audio input, tool calling, reasoning, JSON/schema output,
+  embeddings, parameter size, quantization, and family when the provider
+  exposes them.
+- **Sources:** parse OpenAI-compatible `/v1/models` metadata when present;
+  for Ollama read `/api/tags` plus `/api/show` (`capabilities`, `model_info`,
+  context length, parameter size, quantization); accept OpenRouter-style
+  `context_length`, `architecture`, and `supported_parameters`.
+- **Cache:** store discovered metadata per provider with `fetched_at` in
+  `control.json`, so it survives restarts and feeds all three tasks from one
+  fetch. Refresh on demand; never store prompts, responses, or secrets.
+- **Efficiency:** one request per provider per refresh, no fetch on every
+  render or keystroke, no blocking page load, bounded list size, and clear
+  loading/empty/error states.
+- **API:** extend `/api/admin/providers/models` with structured objects
+  (`id`, `capabilities`, `context_length`, `metadata`) while keeping the
+  existing `models: string[]` field for compatibility.
+- **Tests:** response parsing and capability normalization for OpenAI and
+  Ollama shapes; UI smoke test that the task dropdown is populated and
+  persists the selected model; CI green on Ubuntu and Windows.
+
+Done when: add a runner, press **Connect/Refresh**, pick a model for docs,
+tags, and curator from a dropdown, see its capabilities, save, and never type
+a model ID by hand.
+
 ## Open decisions
 
 - Configuration next to the executable (portable) or in `%APPDATA%`? Current
