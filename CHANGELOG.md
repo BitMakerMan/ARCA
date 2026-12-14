@@ -25,7 +25,10 @@ Admin console, native engine foundations, and the empty archive.
 - **Disk browser in import**: in **Import from local archives**, the **Browse…**
   button opens a folder picker with Windows drives (or Linux roots), navigation,
   a manually typed path, and visible files to recognize the model. The import
-  still applies to the folder that contains them.
+  still applies to the folder that contains them. The browser and the source
+  field show a capped, metadata-only total size (files, bytes, and an
+  empty-folder warning), and selecting a source proposes the destination from
+  its layout and category; the field remains editable.
 - **Shared contracts**: `manifest.json` and lock schema 1 in Rust. The schemas
   remain compatible with legacy archives, which can be adopted without a
   rewrite. Locks accept `selection` and the optional `piece_size` / `pieces`

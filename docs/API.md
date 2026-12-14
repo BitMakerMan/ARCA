@@ -261,6 +261,7 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/index` | Rebuild the index immediately. |
 | `POST` | `/sources/scan` | Enqueue a read-only local source scan. |
 | `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
+| `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
 
@@ -396,6 +397,13 @@ The same validation applies as the CLI: writable volume, safe target, no
 incomplete downloads, SHA-256 verification, deduplication, and lock-last
 ordering. See [CLI.md](CLI.md#import) for the full rules.
 
+`POST /fs/usage` computes a metadata-only recursive total for a folder before
+an import. It never opens or hashes files: it walks directory entries, skips
+symlinks and system folders, and stops at 150,000 entries or about six seconds.
+The response reports `bytes`, `files`, `dirs`, `skipped`, `errors`,
+`truncated`, and `elapsed_ms`. Empty folders are therefore visible before the
+much more expensive SHA-256 preview.
+
 ### Other admin bodies
 
 | Endpoint | Body |
@@ -407,6 +415,7 @@ ordering. See [CLI.md](CLI.md#import) for the full rules.
 | `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
 | `/fs/list` | `{"path":""}` returns roots; `{"path":"E:\\"}` lists one directory. |
+| `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
 | `/sources/scan` | `{"path":"E:\\downloads","depth":4,"max_entries":200000}` |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
 

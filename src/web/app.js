@@ -72,7 +72,11 @@
     importJob: null,
     importResult: null,
     importForm: {},
-    browse: { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "" },
+    browse: { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "", usage: null, usageLoading: false, usageError: "" },
+    importSourceUsage: null,
+    importSourceUsageLoading: false,
+    importSourceUsageError: "",
+    importTargetAuto: "",
     downloadFilter: "",
     selectedDownloads: new Set(),
     currentProposal: null,
@@ -1490,6 +1494,11 @@
       openBrowseDialog();
       return;
     }
+    if (target.closest("[data-import-size]")) {
+      event.preventDefault();
+      loadImportSourceUsage((admin.importForm || {}).source || "", true);
+      return;
+    }
     if (target.closest("[data-import-preview]")) {
       event.preventDefault();
       startImport(true);
@@ -1624,11 +1633,21 @@
     }
     if (event.target.id === "importMode" || event.target.id === "importVolume") {
       rememberImportField(event.target);
+      if (event.target.id === "importMode") suggestImportTarget();
       renderAdmin();
       return;
     }
     if (event.target.closest("#importForm")) {
       rememberImportField(event.target);
+    }
+    // Import destination: propose a path from the source folder name and its
+    // category segment. A manually edited target is never overwritten.
+    if (event.target.id === "importSource") {
+      suggestImportTarget();
+      loadImportSourceUsage(event.target.value);
+    }
+    if (event.target.id === "importKind") {
+      suggestImportTarget();
     }
     if (isOpsField(event.target)) {
       rememberOpsField(event.target);
@@ -1792,6 +1811,10 @@
         }
       }).catch(function () {}));
     }
+    if (admin.tab === "import" && admin.importForm && admin.importForm.source &&
+        !admin.importSourceUsage && !admin.importSourceUsageLoading && !admin.importSourceUsageError) {
+      loadImportSourceUsage(admin.importForm.source);
+    }
     const results = await Promise.allSettled(calls);
     for (let i = 0; i < results.length; i++) {
       const result = results[i];
@@ -1841,7 +1864,10 @@
     if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
     else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
     else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
-    else if (admin.tab === "import") content.innerHTML = adminImportHTML();
+    else if (admin.tab === "import") {
+      content.innerHTML = adminImportHTML();
+      suggestImportTarget();
+    }
     else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
     else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
     else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
@@ -3094,6 +3120,65 @@
     }
   }
 
+  async function loadImportSourceUsage(path, force) {
+    const target = String(path || "").trim();
+    if (!target) {
+      admin.importSourceUsage = null;
+      admin.importSourceUsageLoading = false;
+      admin.importSourceUsageError = "";
+      renderImportSourceUsage();
+      return;
+    }
+    if (!force && admin.importSourceUsage && admin.importSourceUsage.path === target) return;
+    admin.importSourceUsageLoading = true;
+    admin.importSourceUsage = null;
+    admin.importSourceUsageError = "";
+    renderImportSourceUsage();
+    try {
+      const data = await adminApi("/api/admin/fs/usage", {
+        method: "POST",
+        body: { path: target },
+      });
+      if (String((admin.importForm || {}).source || "").trim() !== target) return;
+      admin.importSourceUsage = data;
+    } catch (err) {
+      if (String((admin.importForm || {}).source || "").trim() !== target) return;
+      admin.importSourceUsageError = (err && err.message) || "folder size unavailable";
+    } finally {
+      if (String((admin.importForm || {}).source || "").trim() === target) {
+        admin.importSourceUsageLoading = false;
+        renderImportSourceUsage();
+      }
+    }
+  }
+
+  function renderImportSourceUsage() {
+    const slot = $("#importSourceUsage");
+    if (!slot) return;
+    slot.innerHTML = importSourceUsageHTML();
+  }
+
+  function importSourceUsageHTML() {
+    const source = String((admin.importForm || {}).source || "").trim();
+    if (!source) return "";
+    if (admin.importSourceUsageLoading) {
+      return '<p class="form-note">Calculating folder size from metadata...</p>';
+    }
+    if (admin.importSourceUsageError) {
+      return '<p class="form-note error">' + esc(admin.importSourceUsageError) +
+        ' <button class="link-btn" type="button" data-import-size>Retry</button></p>';
+    }
+    const usage = admin.importSourceUsage;
+    if (!usage) return "";
+    const empty = !usage.truncated && Number(usage.files) === 0 && Number(usage.dirs) === 0;
+    if (empty) {
+      return '<p class="form-note error">Empty folder: no files to import. ' +
+        '<button class="link-btn" type="button" data-import-size>Recalculate</button></p>';
+    }
+    return '<p class="form-note ok">Total: ' + esc(usageSummary(usage)) +
+      ' <button class="link-btn" type="button" data-import-size>Recalculate</button></p>';
+  }
+
   function adminImportHTML() {
     const volumes = state.volumes || [];
     const form = admin.importForm || {};
@@ -3168,7 +3253,7 @@
       '<div class="field wide"><span>Source folder</span><div class="field-with-btn">' +
       '<input class="form-input" id="importSource" value="' + esc(form.source || "") + '" placeholder="D:\\archives\\01_modelli\\01_llm\\qwen3.8-27b\\bf16" required>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-import-browse>Browse…</button>' +
-      "</div></div>" +
+      "</div><div id=\"importSourceUsage\">" + importSourceUsageHTML() + "</div></div>" +
       '<label class="field"><span>ID</span><input class="form-input" id="importId" value="' + esc(form.id || "") + '" placeholder="qwen3.8-27b-bf16" required></label>' +
       '<label class="field"><span>Mode</span><select class="form-input" id="importMode">' + modeOptions + "</select></label>" +
       '<label class="field"><span>Volume</span><select class="form-input" id="importVolume">' + volumeOptions + "</select></label>" +
@@ -3205,6 +3290,14 @@
     if (!key) return;
     if (!admin.importForm) admin.importForm = {};
     admin.importForm[key] = element.type === "checkbox" ? !!element.checked : element.value;
+    if (element.id === "importSource") {
+      const source = String(element.value || "").trim();
+      if (!admin.importSourceUsage || String(admin.importSourceUsage.path || "") !== source) {
+        admin.importSourceUsage = null;
+        admin.importSourceUsageError = "";
+        admin.importSourceUsageLoading = false;
+      }
+    }
   }
 
   function importPayload() {
@@ -3246,6 +3339,7 @@
   }
 
   async function startImport(dryRun) {
+    suggestImportTarget();
     const payload = importPayload();
     if (!payload.source) {
       showToast("Choose the source folder");
@@ -3281,9 +3375,12 @@
   }
 
   function openBrowseDialog() {
-    if (!admin.browse) admin.browse = { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "" };
+    if (!admin.browse) admin.browse = { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "", usage: null, usageLoading: false, usageError: "" };
     admin.browse.purpose = "source";
     admin.browse.error = "";
+    admin.browse.usage = null;
+    admin.browse.usageError = "";
+    admin.browse.usageLoading = false;
     if (!browseDialog.open) browseDialog.showModal();
     const form = admin.importForm || {};
     loadBrowsePath(String(form.source || "").trim());
@@ -3293,6 +3390,9 @@
     if (!admin.browse) admin.browse = {};
     admin.browse.loading = true;
     admin.browse.error = "";
+    admin.browse.usage = null;
+    admin.browse.usageLoading = false;
+    admin.browse.usageError = "";
     renderBrowse();
     try {
       const data = await adminApi("/api/admin/fs/list", {
@@ -3313,6 +3413,55 @@
       admin.browse.loading = false;
       renderBrowse();
     }
+    if (admin.browse.path && !admin.browse.error) {
+      loadBrowseUsage(admin.browse.path);
+    }
+  }
+
+  async function loadBrowseUsage(path) {
+    if (!admin.browse) return;
+    const target = String(path || "").trim();
+    if (!target) {
+      admin.browse.usage = null;
+      admin.browse.usageLoading = false;
+      admin.browse.usageError = "";
+      renderBrowse();
+      return;
+    }
+    if (admin.browse.usage && admin.browse.usage.path === target) return;
+    admin.browse.usageLoading = true;
+    admin.browse.usageError = "";
+    admin.browse.usage = null;
+    renderBrowse();
+    try {
+      const data = await adminApi("/api/admin/fs/usage", {
+        method: "POST",
+        body: { path: target },
+      });
+      if (String(admin.browse.path || "") !== target) return;
+      admin.browse.usage = data;
+    } catch (err) {
+      if (String(admin.browse.path || "") !== target) return;
+      admin.browse.usageError = (err && err.message) || "size unavailable";
+    } finally {
+      if (String(admin.browse.path || "") === target) {
+        admin.browse.usageLoading = false;
+        renderBrowse();
+      }
+    }
+  }
+
+  function usageSummary(usage) {
+    const files = Number(usage.files) || 0;
+    const dirs = Number(usage.dirs) || 0;
+    const bytes = Number(usage.bytes) || 0;
+    if (!usage.truncated && files === 0 && dirs === 0) return "empty folder";
+    let text = fmtNum(files) + (files === 1 ? " file, " : " files, ") + fmtBytes(bytes);
+    if (dirs > 0) text += " in " + fmtNum(dirs) + (dirs === 1 ? " folder" : " folders");
+    if (usage.truncated) text += " (partial scan)";
+    if (usage.skipped) text += " · " + fmtNum(usage.skipped) + " links skipped";
+    if (usage.errors) text += " · " + fmtNum(usage.errors) + " unreadable";
+    return text;
   }
 
   function renderBrowse() {
@@ -3350,11 +3499,17 @@
     const entries = browse.entries || [];
     const dirs = entries.filter(function (entry) { return entry.dir; }).length;
     const files = entries.length - dirs;
-    browseMeta.textContent = browse.loading
+    let meta = browse.loading
       ? ""
       : browse.path
-        ? fmtNum(dirs) + " folders · " + fmtNum(files) + " files" + (browse.truncated ? " · truncated list" : "")
+        ? fmtNum(dirs) + " folders · " + fmtNum(files) + " files in this level" + (browse.truncated ? " · truncated list" : "")
         : "";
+    if (browse.path && !browse.loading) {
+      if (browse.usageLoading) meta += " - calculating total size...";
+      else if (browse.usage) meta += " - total: " + usageSummary(browse.usage);
+      else if (browse.usageError) meta += " - size unavailable: " + browse.usageError;
+    }
+    browseMeta.textContent = meta;
     const pick = $("#browsePick");
     if (pick) pick.disabled = browse.loading || !browse.path || !!browse.error;
   }
@@ -3371,6 +3526,62 @@
       icon + '<span class="browse-name">' + esc(name) + "</span>" +
       (isDir ? "" : '<span class="browse-size">' + fmtBytes(size || 0) + "</span>") +
       "</" + tag + ">";
+  }
+
+  const IMPORT_FORMAT_RE = /^(bf16|fp16|fp32|fp8|fp4|int8|int4|int2|gguf|onnx|awq|gptq|exl2|mlx|safetensors|diffusers|checkpoints?)$/i;
+  const IMPORT_GENERIC_RE = /^(model|models|dataset|datasets|snapshot|snapshots|files|blobs)$/i;
+  const IMPORT_CATEGORY_RE = /^(01_modelli|02_dataset|03_software|04_documentazione|05_web)$/i;
+  const IMPORT_IGNORED_RE = /^(users|home|desktop|documents|downloads?|models?|datasets?|snapshots?|files|blobs|temp|tmp|hf|huggingface|storage|data)$/i;
+
+  function pathParts(path) {
+    return String(path || "")
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .filter(function (part) { return !/^[a-zA-Z]:$/.test(part); });
+  }
+
+  function cleanTargetSegment(segment) {
+    return String(segment || "")
+      .replace(/[<>:"|?*\u0000-\u001f]/g, "-")
+      .replace(/[. ]+$/g, "")
+      .trim();
+  }
+
+  function guessTargetFromPath(path, kind) {
+    const parts = pathParts(path);
+    if (!parts.length) return "";
+    const categoryAt = parts.findIndex(function (part) { return IMPORT_CATEGORY_RE.test(part); });
+    if (categoryAt >= 0) {
+      return parts.slice(categoryAt).map(cleanTargetSegment).filter(Boolean).join("/");
+    }
+    const meaningful = parts.filter(function (part) { return !IMPORT_IGNORED_RE.test(part); });
+    const pool = meaningful.length ? meaningful : parts;
+    let tail = [pool[pool.length - 1]];
+    if (pool.length > 1 && IMPORT_FORMAT_RE.test(tail[0])) {
+      tail = [pool[pool.length - 2], tail[0]];
+    }
+    const name = tail.map(cleanTargetSegment).filter(Boolean).join("/");
+    if (!name) return "";
+    if (kind === "model") return "01_modelli/01_llm/" + name;
+    if (kind === "dataset") return "02_dataset/" + name;
+    if (kind === "git") return "03_software/" + name;
+    return name;
+  }
+
+  function suggestImportTarget() {
+    const form = admin.importForm || {};
+    if ((form.mode || "copy") === "adopt") return;
+    const source = String(form.source || "").trim();
+    if (!source) return;
+    const current = String(form.target || "").trim();
+    const previousAuto = String(admin.importTargetAuto || "");
+    if (current && current !== previousAuto) return;
+    const guess = guessTargetFromPath(source, form.kind || "manual");
+    if (!guess || guess === current) return;
+    form.target = guess;
+    admin.importTargetAuto = guess;
+    const input = $("#importTarget");
+    if (input) input.value = guess;
   }
 
   function pickBrowseFolder() {
@@ -3393,14 +3604,23 @@
     }
     browseDialog.close();
     showToast("Folder set");
+    suggestImportTarget();
+    loadImportSourceUsage(browse.path);
   }
 
   function guessIdFromPath(path) {
-    const parts = String(path || "").split(/[\\/]+/).filter(Boolean);
+    const parts = pathParts(path);
     if (!parts.length) return "";
     let name = parts[parts.length - 1];
-    if (/^(bf16|fp16|fp32|int8|int4|gguf|model|models|snapshot|snapshots|files)$/i.test(name) && parts.length > 1) {
+    if (IMPORT_GENERIC_RE.test(name) && parts.length > 1) {
       name = parts[parts.length - 2];
+    }
+    if (IMPORT_FORMAT_RE.test(name)) {
+      let parentIndex = parts.length - 2;
+      while (parentIndex >= 0 && (IMPORT_GENERIC_RE.test(parts[parentIndex]) || /^[0-9a-f]{7,40}$/i.test(parts[parentIndex]))) {
+        parentIndex -= 1;
+      }
+      if (parentIndex >= 0) name = parts[parentIndex] + "-" + name;
     }
     return name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   }

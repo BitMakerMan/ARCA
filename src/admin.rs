@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/index", post(index_rebuild))
         .route("/sources/scan", post(source_scan))
         .route("/fs/list", post(fs_list))
+        .route("/fs/usage", post(fs_usage))
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
 }
@@ -931,6 +932,119 @@ async fn fs_list(Json(body): Json<Value>) -> Response {
     }))
 }
 
+#[derive(Default)]
+struct UsageScan {
+    bytes: u64,
+    files: u64,
+    dirs: u64,
+    skipped: u64,
+    errors: u64,
+    entries: u64,
+    truncated: bool,
+}
+
+const FS_USAGE_MAX_ENTRIES: u64 = 150_000;
+const FS_USAGE_BUDGET_MS: u128 = 6_000;
+
+/// Metadata-only recursive size. It never opens files or reads their content,
+/// so it is safe to call while another process is writing elsewhere in the
+/// archive. Symlinks are skipped to avoid loops and surprises.
+fn scan_usage(root: &FsPath, started: Instant) -> UsageScan {
+    let mut out = UsageScan::default();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        if out.truncated {
+            break;
+        }
+        let read_dir = match std::fs::read_dir(&directory) {
+            Ok(read_dir) => read_dir,
+            Err(_) => {
+                out.errors += 1;
+                continue;
+            }
+        };
+        for entry in read_dir {
+            if out.entries >= FS_USAGE_MAX_ENTRIES
+                || started.elapsed().as_millis() > FS_USAGE_BUDGET_MS
+            {
+                out.truncated = true;
+                break;
+            }
+            out.entries += 1;
+            let Ok(entry) = entry else {
+                out.errors += 1;
+                continue;
+            };
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('$') || name == "System Volume Information" {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                out.errors += 1;
+                continue;
+            };
+            if file_type.is_symlink() {
+                out.skipped += 1;
+                continue;
+            }
+            if file_type.is_dir() {
+                out.dirs += 1;
+                stack.push(entry.path());
+            } else if file_type.is_file() {
+                match entry.metadata() {
+                    Ok(meta) => {
+                        out.files += 1;
+                        out.bytes = out.bytes.saturating_add(meta.len());
+                    }
+                    Err(_) => out.errors += 1,
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lightweight folder weight for the import field and the browser. A full
+/// recursive hash belongs to the import preview; this endpoint only walks
+/// metadata, with an entry and time cap, so empty folders are obvious before
+/// hashing hundreds of gigabytes.
+async fn fs_usage(Json(body): Json<Value>) -> Response {
+    let requested = body
+        .get("path")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if requested.is_empty() {
+        return bad("a folder path is required");
+    }
+    let directory = PathBuf::from(&requested);
+    if !directory.is_absolute() {
+        return bad("an absolute path is required: pick a drive or type the full path");
+    }
+    if !directory.is_dir() {
+        return bad(format!("folder not accessible: {requested}"));
+    }
+    let display = directory.to_string_lossy().to_string();
+    let started = Instant::now();
+    let scan = match tokio::task::spawn_blocking(move || scan_usage(&directory, started)).await {
+        Ok(scan) => scan,
+        Err(err) => return internal(format!("folder scan failed: {err}")),
+    };
+    ok(json!({
+        "ok": true,
+        "path": display,
+        "bytes": scan.bytes,
+        "files": scan.files,
+        "dirs": scan.dirs,
+        "skipped": scan.skipped,
+        "errors": scan.errors,
+        "truncated": scan.truncated,
+        "elapsed_ms": started.elapsed().as_millis(),
+    }))
+}
+
 fn fs_roots() -> Vec<Value> {
     #[cfg(windows)]
     {
@@ -1040,5 +1154,42 @@ fn enqueue_import(state: &AppState, body: Value, dry_run: bool) -> Response {
     {
         Ok(job) => ok(json!({ "ok": true, "job": job })),
         Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("arca-admin-{name}-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn usage_counts_nested_files_and_skips_system_folders() {
+        let root = temp_dir("usage");
+        std::fs::write(root.join("a.bin"), b"12345").unwrap();
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("b.bin"), b"123").unwrap();
+        std::fs::create_dir_all(root.join("$RECYCLE.BIN")).unwrap();
+        std::fs::write(root.join("$RECYCLE.BIN/ignored.bin"), b"1234567").unwrap();
+
+        let scan = scan_usage(&root, Instant::now());
+        assert_eq!(scan.files, 2);
+        assert_eq!(scan.dirs, 1);
+        assert_eq!(scan.bytes, 8);
+        assert!(!scan.truncated);
+        assert_eq!(scan.errors, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

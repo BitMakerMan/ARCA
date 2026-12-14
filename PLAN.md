@@ -191,8 +191,9 @@ locations for the same SHA-256.
 - **Orphan scan:** folders with safetensors/GGUF and `config.json` but no
   manifest; Arca proposes a draft item without inventing repository or license.
 - **Local browser:** folder picker in the Import tab, with Windows drives or
-  Linux roots, manual path entry, and visible files; the import concerns the
-  folder that contains the model.
+  Linux roots, manual path entry, visible files, and a metadata-only total size
+  for the selected folder; the import concerns the folder that contains the
+  model, and the destination is proposed from the source layout.
 - **Ollama:** local blobs and manifests become a bundle with a `Modelfile`.
 - **Deduplication:** SHA-256 as truth; same content, one catalog entry with
   multiple locations.
@@ -202,9 +203,9 @@ locations for the same SHA-256.
 **Criterion:** connect an existing local archive, Arca proposes its items, and
 they can be adopted or imported without downloading anything again.
 
-Status: adoption, single-folder import, folder browser, and read-only scanning
-are implemented. Bulk archive import, Ollama bundle import, and multi-location
-deduplication are not.
+Status: adoption, single-folder import, folder browser, metadata-only folder
+size, destination suggestions, and read-only scanning are implemented. Bulk
+archive import, Ollama bundle import, and multi-location deduplication are not.
 
 ### Phase 5 — Single package and service (partial)
 

@@ -232,9 +232,13 @@ files to `.bad-<timestamp>` quarantine. See [docs/CLI.md](docs/CLI.md) for all
 modes and safety rules.
 
 The admin **Import** tab exposes the same modes with preview and confirmation.
-Its folder browser lists Windows drives or Linux roots. The **Sources** tab
-scans a folder read-only and suggests draft IDs and targets; nothing is written
-until the import is confirmed.
+Its folder browser lists Windows drives or Linux roots and shows a
+metadata-only total size for the open folder, so an empty or unfinished source
+is obvious before hashing. Selecting a source proposes an ID and a destination
+from its layout (`01_modelli/...`, `02_dataset/...`, or the last model folder
+and format); the destination remains editable. The **Sources** tab scans a
+folder read-only and suggests draft IDs and targets; nothing is written until
+the import is confirmed.
 
 ### Adopt an existing archive
 
