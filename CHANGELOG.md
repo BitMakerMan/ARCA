@@ -1,0 +1,141 @@
+# Changelog
+
+All notable changes to Arca are documented here. The project uses semantic
+versioning.
+
+## 0.2.0 - 2026-12-13
+
+Admin console, native engine foundations, and the empty archive.
+
+### Added
+
+- **First start and portable layout**: `init` creates `config\arca.toml` and an
+  empty `archivio\manifest.json`; `config\state` is created on the first
+  `serve`. If the configuration is missing, most commands create it
+  automatically. Three-folder layout: `arcad.exe`, `config\`, `archivio\`.
+  Without a subcommand, `arcad.exe` starts the server, creates the empty
+  instance if needed, and prints the URL, bind address, volumes, and status to
+  the console. If the port is busy it tries the next one; a second instance on
+  the same configuration is stopped by the `config\state\server.lock` lock.
+- **Self-contained executable**: static CRT included, no Visual C++
+  Redistributable and no external runtimes. A single `arcad.exe` in an empty
+  folder creates `config\` and `archivio\` and starts with an empty catalog; the
+  initial screen offers **Import from your disks** and **Plan models and
+  datasets**.
+- **Disk browser in import**: in **Import from local archives**, the **Browse…**
+  button opens a folder picker with Windows drives (or Linux roots), navigation,
+  a manually typed path, and visible files to recognize the model. The import
+  still applies to the folder that contains them.
+- **Shared contracts**: `manifest.json` and lock schema 1 in Rust. The schemas
+  remain compatible with legacy archives, which can be adopted without a
+  rewrite. Locks accept `selection` and the optional `piece_size` / `pieces`
+  fields reserved for future sharing.
+- **Native `plan`**: cumulative tier selection, `--only`, `--kind`,
+  `--category`, `--include-optional`; complete/missing state, free space,
+  reserve, and budget.
+- **Native `verify` based on locks**, with multiple `--id` values, `--volume`,
+  and `--hash` to recompute SHA-256. Orphan locks not present in the manifest
+  are included.
+- **Native Hugging Face download engine**: `repo_info`, recursive tree, resolve
+  with Range and resume, `Content-Range` validation, retries on transient
+  errors, `allow` / `ignore` / `select`, SHA-256 computed during download,
+  atomic lock with checksums, selections, and provenance, git clone. Space and
+  reserve checks per item; with `--force`, existing files with the wrong size or
+  hash are set aside as `.bad-*`.
+- **Native engine in the admin console**: `download` and `verify` jobs use
+  `engine::download` / `engine::verify` inside Arca, with cooperative pause and
+  cancellation, per-file progress, and logs in the same queue. The engine is
+  single and integrated: no Python, script, or external runtime.
+- **Pattern parity**: globs follow `fnmatch` rules on Windows
+  (case-insensitive) and continue to treat `/` as an ordinary character.
+- **Planning from the admin console**: **Plan** tab to add, edit, and retire
+  items, with Hugging Face metadata (commit, license, gated), a preview of the
+  selected files, a field-by-field diff, JSON import, per-tier budget, target,
+  and space checks, automatic backup in `00_meta/backups`, and audit in
+  `00_meta/audit.jsonl`. Applying a change requires the manifest hash seen in
+  the preview and immediately rebuilds the index.
+- **Adoption of existing archives**: `adopt` adds an already populated Arca
+  volume without copying or rewriting anything; the volume starts read-only and
+  can be enabled later. Downloads and manifest changes are rejected while it
+  remains read-only.
+- **Local folder import**: `import` adopts in place, copies, moves, or
+  hardlinks an already downloaded folder, computes SHA-256 for every file,
+  skips content already present in a lock, rejects incomplete downloads, and
+  writes the lock only after verification. `--dry-run` shows the plan; `--force`
+  quarantines conflicting files as `.bad-*`. `move` renames files and removes
+  the source only after size and time checks; on another disk it copies,
+  verifies, and then deletes. The **Import** tab exposes the same modes with
+  preview and confirmation, and a scan pre-fills the form.
+- **Drafts from local scanning**: every candidate folder receives a suggested
+  ID, target, and tier, without inventing repository or license and without
+  writing anything. Scanning stays read-only and drafts go through human
+  review.
+- **Native engine tests** with a fake Hugging Face server: complete download,
+  resume from `.arca-part`, rejection of a wrong hash without a lock,
+  replacement with `--force`, verification of manual items and git repositories.
+  Also tested against a real Hugging Face test repository, a file served by the
+  Xet backend, and a gated repository without a token.
+- **Admin console** separate from the public distribution:
+  - multiple LLM providers, with key masking and connection tests;
+  - `docs`, `tags`, and `curator` tasks;
+  - persistent job queue with start, pause, resume, cancel, logs, and detail;
+  - staged proposals, approval and rejection, with no direct writes to the
+    archive;
+  - public documentation per item and a curation overlay;
+  - local source scanning;
+  - index rebuild from the UI.
+- **Admin security**: dedicated `X-Arca-Admin` token, otherwise loopback only;
+  no permissive CORS; same-origin check for write requests.
+- **Updated UI**: admin section, empty archive state, job management, proposals,
+  providers, and documentation.
+
+### Changed
+
+- The catalog starts from an empty manifest without errors: `index::build`
+  treats a missing manifest or missing locks as an empty archive.
+- `verify --id` accepts multiple comma-separated IDs and can verify items that
+  exist only in locks.
+- `info` also reports layout and admin status.
+- README rewritten for the "Arca starts empty" flow: plan, validate, download,
+  verify, serve on the LAN.
+- The Python engine has been retired. The native Rust engine is the only
+  engine and the admin queue uses it; Arca does not run Python or external
+  download scripts.
+
+### Not finished yet
+
+- Docker/Linux packaging, Windows service installation, bulk archive import,
+  Ollama bundle import, multi-location deduplication, and torrent sharing are
+  later phases; none is in 0.2.0.
+- The remaining work on the engine is operational validation on large real
+  models, not missing functionality.
+
+## 0.1.0 - 2026-12-13
+
+First working version of Arca.
+
+- Read-only index built from the archive's `manifest.json` and locks.
+- Web interface embedded in the binary: filterable catalog, detail page with
+  SHA-256 and Hugging Face commands, volumes, API guide, and token prompt. No
+  external assets, no CDN.
+- JSON catalog and a local web page with filtering.
+- HTTP downloads with Range, ETag, resume, and SHA-256.
+- Optional token via `arca.toml` or `ARCA_TOKEN`.
+- Multiple volumes in configuration, without JBOD or spanning.
+- If the same item appears on more than one volume, the complete copy wins; ties
+  go to the first configured volume.
+- `serve`, `index`, `verify`, and `info` commands.
+- Automatic index refresh every `refresh_secs`, with logging only when the index
+  changes.
+- Hugging Face compatibility:
+  - `GET /api/models/{repo}` and `/api/datasets/{repo}`;
+  - `GET /api/models/{repo}/refs`;
+  - `GET /api/models/{repo}/tree/{rev}`;
+  - `POST /api/models/{repo}/paths-info/{rev}`;
+  - `GET /{repo}/resolve/{rev}/{file}`.
+- Model and dataset routes are separate: a dataset does not appear under
+  `/api/models/` and vice versa.
+- Tested with `huggingface_hub` 1.33.0: `model_info`, `list_repo_refs`,
+  `list_repo_tree`, `get_paths_info`, `hf_hub_download`, `snapshot_download`,
+  and `hf download`.
+- Tested with an isolated dataset volume and a large existing model archive.

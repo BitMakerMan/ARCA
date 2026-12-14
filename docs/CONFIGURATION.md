@@ -1,0 +1,494 @@
+# Configuration and operations
+
+Arca is configured by one TOML file and a small state directory. The archive
+itself is data, not configuration: it can be backed up, moved, or placed on
+another disk independently.
+
+The default configuration file is `arca.toml`. The double-click launcher uses
+`config\arca.toml` next to `arcad.exe`.
+
+## First start
+
+With no configuration, the launcher creates:
+
+```text
+C:\Arca\
+  arcad.exe
+  config\
+    arca.toml
+    state\          created when the server starts
+  archivio\
+    manifest.json
+    00_meta\
+```
+
+The content folders `01_modelli\`, `02_dataset\`, and `03_software\` appear
+when items are first downloaded or imported. Their names are part of the
+layout contract.
+
+No network access is required to start. Arca does not scan for or attach any
+other archive automatically; volumes are used only after they are configured or
+adopted.
+
+`arcad.exe init` creates the configuration and archive. Running `serve` (or the
+no-argument launcher) creates `state\` and starts the server. Editing the TOML
+requires a restart.
+
+## Full TOML example
+
+```toml
+[server]
+bind = "127.0.0.1:8080"
+token = ""
+refresh_secs = 30
+cache = "arca-index.json"
+
+[admin]
+token = ""
+state_dir = "state"
+
+[engine]
+hf_endpoint = "https://huggingface.co"
+hf_token = ""
+hf_token_env = "HF_TOKEN"
+download_jobs = 8
+reserve_gb = 50.0
+
+[[volumes]]
+id = "archivio"
+root = 'C:\Arca\archivio'
+read_only = false
+```
+
+TOML literal strings in single quotes are convenient for Windows paths. On
+Linux, a volume root can be written as `root = "/srv/arca/archivio"`.
+
+## [server]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `bind` | string | `127.0.0.1:8080` | Listen address. Use `0.0.0.0:8080` to accept LAN connections. |
+| `token` | string | empty | Runner token. If empty, `ARCA_TOKEN` is used; if that is also empty, public access is open. |
+| `refresh_secs` | integer | `30` | Index refresh interval in seconds. `0` disables periodic refresh. |
+| `cache` | path | `arca-index.json` | Index snapshot written by `serve` at startup and by `index`. Relative paths are resolved from the configuration directory. |
+
+The public UI and `/health` remain reachable without the runner token. Every
+other public route requires the token when it is enabled. See
+[API.md](API.md#authentication).
+
+The launcher can try subsequent ports when the configured port is busy. An
+explicit `serve` command fails if its `--bind` address is already in use. Only
+one server may use a configuration at a time; Arca holds `state\server.lock`.
+
+## [admin]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `token` | string | empty | Admin token, sent as `X-Arca-Admin`. If empty, `ARCA_ADMIN_TOKEN` is used; if both are empty, admin is loopback-only. |
+| `state_dir` | path | `state` | Admin and job state. Relative paths are resolved from the configuration directory. Created by `serve`. |
+
+Admin is enabled when a token is present or the bind address is loopback. With a
+non-loopback bind and no admin token, the admin plane is disabled. Admin and
+runner tokens are independent; when both are set, admin requests must send both
+headers.
+
+`state_dir` can be on a separate disk from the archive. It contains provider
+credentials and job history, so protect it accordingly.
+
+## [engine]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `hf_endpoint` | string | `https://huggingface.co` | Hugging Face or compatible mirror endpoint. Must start with `http://` or `https://`. A trailing slash is removed. |
+| `hf_token` | string | empty | Hugging Face token for private or gated repositories. |
+| `hf_token_env` | string | `HF_TOKEN` | Environment variable checked when `hf_token` is empty. |
+| `download_jobs` | integer | `8` | Parallel file downloads per item, clamped to 1-32. |
+| `reserve_gb` | number | `50.0` | Free space to leave on the target volume, in decimal GB. Must be non-negative. |
+
+Hugging Face token precedence:
+
+1. `engine.hf_token` in the TOML, if non-empty.
+2. The environment variable named by `engine.hf_token_env` (default `HF_TOKEN`).
+3. `HUGGING_FACE_HUB_TOKEN`.
+
+This token is only for upstream Hugging Face access. It is not the runner token
+and not the admin token.
+
+`download_jobs` and `reserve_gb` in the TOML apply to CLI commands. The admin
+console stores its own engine settings in `state\control.json`, initialized with
+8 jobs and a 50 GB reserve. The **Engines** tab edits those values, and admin
+jobs use them. If you use both CLI and admin downloads, set both places.
+
+## [[volumes]]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Stable volume ID. Use letters, numbers, dot, hyphen, and underscore. Must be unique. |
+| `root` | path | required | Volume root. Relative paths are resolved from the configuration directory. |
+| `read_only` | boolean | `false` | Serve and index, but refuse downloads, imports, and manifest changes. |
+
+At least one volume is required. Empty IDs, empty roots, and duplicate IDs make
+the configuration invalid.
+
+### One item, one volume
+
+An item must live entirely on one volume. Arca does not span an item across
+disks, use JBOD, or combine volumes into one logical filesystem. A disk failure
+therefore loses only the items stored on that disk. If the same item appears on
+multiple volumes, the index prefers the complete copy; ties go to the volume
+listed first in `arca.toml`.
+
+Adding a volume:
+
+```toml
+[[volumes]]
+id = "cold"
+root = 'E:\arca-cold'
+read_only = true
+```
+
+Restart Arca after changing the configuration. If a volume root is unavailable
+when the index is rebuilt, it contributes no items to that catalog. If a volume
+disappears after indexing, file requests fail until it is reconnected and the
+index is rebuilt.
+
+### Read-only volumes
+
+`read_only = true` is an application-level guard, not a filesystem permission.
+Arca still indexes, serves, and verifies the volume, but rejects download,
+import, and manifest-apply operations. Use operating-system permissions as a
+second layer when the data must be protected from other processes.
+
+Adopted archives start read-only. Enable writes only after confirming that no
+other tool is writing to the same manifest or files.
+
+## Tokens
+
+Generate long random values and keep them out of source control:
+
+```powershell
+[guid]::NewGuid().ToString('N')
+```
+
+Set them in `arca.toml`:
+
+```toml
+[server]
+token = "runner-token-value"
+
+[admin]
+token = "admin-token-value"
+```
+
+Or provide them for one session:
+
+```powershell
+$env:ARCA_TOKEN = "runner-token-value"
+$env:ARCA_ADMIN_TOKEN = "admin-token-value"
+.\arcad.exe --config .\config\arca.toml serve
+```
+
+Precedence:
+
+| Setting | Source order |
+|---|---|
+| Runner token | `server.token`, then `ARCA_TOKEN`, then open |
+| Admin token | `admin.token`, then `ARCA_ADMIN_TOKEN`, then loopback-only |
+| HF token | `engine.hf_token`, then `hf_token_env`, then `HUGGING_FACE_HUB_TOKEN` |
+
+Tokens are read when the configuration is loaded. Restart after changing them.
+The admin token is only accepted in the `X-Arca-Admin` header, not in the query
+string. The runner token accepts `Authorization: Bearer ...` or `?token=...`.
+
+## Paths
+
+- A relative volume `root`, `state_dir`, and `cache` are resolved from the
+  directory containing `arca.toml`.
+- A relative `--config` path is resolved from the current working directory.
+- `--data-dir` is used only when an instance is initialized; it does not
+  relocate an existing archive.
+- A volume root is a directory, not a drive letter or a filesystem definition.
+  Mount points and drive mappings are handled by the operating system.
+
+## Budget and space
+
+The archive budget lives in `manifest.json`, not in `arca.toml`:
+
+```json
+{
+  "schema": 1,
+  "archive": {
+    "name": "Arca",
+    "default_tier": "core",
+    "budget_gb": 1600.0
+  }
+}
+```
+
+- `budget_gb` defaults to 1600 GB and must be greater than zero.
+- `default_tier` determines what counts against the budget: `core` counts core
+  items, `extended` counts core and extended, and `optional` or `all` count all
+  tiers.
+- Manifest edits that increase the default-tier total beyond the budget are
+  rejected. If the manifest is already over budget, a change that does not make
+  it worse is allowed with a warning.
+- `plan` reports budget and free-space overruns as warnings.
+- `download` enforces free space on the target volume plus `reserve_gb`; it does
+  not use `budget_gb` as a hard stop. Use `plan` before a large download.
+- Sizes are decimal GB: 1 GB = 1,000,000,000 bytes.
+- `reserve_gb` protects the volume from being filled completely during a
+  download.
+
+Budget and free space are evaluated per selected volume. An item never spans
+volumes, so planning a volume requires enough space on that volume alone.
+
+## Archive data layout
+
+The on-disk layout is a stable contract:
+
+```text
+<volume>/
+  manifest.json
+  00_meta/
+    locks/
+      <id>.json
+    checksums/
+      <id>.sha256
+    selections/
+      <id>.txt
+    logs/
+    backups/
+      manifest-<timestamp>.json
+    audit.jsonl
+    provenance.jsonl
+  01_modelli/
+  02_dataset/
+  03_software/
+```
+
+The folder names `00_meta`, `01_modelli`, `02_dataset`, and `03_software` are
+kept unchanged for compatibility with existing archives. Do not rename them.
+
+- `manifest.json` is the plan and the source of truth for item metadata.
+- `00_meta/locks/<id>.json` is the completion proof. A lock is written after
+  every file is in place and verified.
+- `checksums` and `selections` are written alongside a lock when applicable.
+- `backups` contains timestamped manifest copies made before admin manifest
+  edits.
+- `audit.jsonl` is an append-only record of admin manifest edits.
+- `provenance.jsonl` is an append-only record of lock creation.
+- `00_meta/logs` is part of the reserved layout; job logs live under
+  `state\logs`.
+- Item targets are stored relative to the volume root.
+
+Because locks store relative paths, moving an entire volume root is safe after
+updating `root` in the configuration. Moving individual item directories
+without rewriting their locks is not safe.
+
+## Manifest schema
+
+`manifest.json` uses schema 1:
+
+| Field | Description |
+|---|---|
+| `schema` | Must be `1`. |
+| `archive.name` | Archive name. |
+| `archive.root` | Recorded archive root. |
+| `archive.created`, `archive.updated` | Timestamps. |
+| `archive.default_tier` | `core`, `extended`, `optional`, or `all`; controls the budget basis. |
+| `archive.budget_gb` | Budget in decimal GB, default 1600. |
+| `archive.description` | Optional description. |
+| `defaults.model` | Default `allow` / `ignore` glob sets for models. |
+| `defaults.dataset` | Default `allow` / `ignore` glob sets for datasets. |
+| `defaults.git` | Default `allow` / `ignore` glob sets for git items. |
+| `items` | Array of manifest items. |
+
+Item fields:
+
+| Field | Description |
+|---|---|
+| `id` | Required. Letters, numbers, dot, hyphen, underscore. Unique within the volume. |
+| `family`, `category`, `format`, `role`, `notes`, `tags` | Catalog metadata. |
+| `kind` | `model`, `dataset`, `git`, or `manual`. |
+| `repo` | Hugging Face repository or git URL. Required for non-manual items. |
+| `tier` | `core`, `extended`, or `optional`. |
+| `size_gb` | Declared size in decimal GB. |
+| `license` | Free-form license identifier. |
+| `gated`, `redistributable` | Boolean or string flags. |
+| `target` | Required. Item directory relative to the volume root. |
+| `revision` | Requested revision; defaults to `main`. |
+| `allow`, `ignore` | Per-item glob overrides. |
+| `select` | Sharded selection rule with `pattern`, `count`, `spread`, and `extra`. |
+| `docs` | Documentation references. |
+| `download_last` | Sorts the item later in download plans. |
+
+Manifest validation rejects unknown schema versions, duplicate IDs, invalid
+targets, non-manual items without a repository, and negative sizes.
+
+## Lock format
+
+Locks are JSON under `00_meta/locks`. They describe the resolved content, not
+the request:
+
+| Field | Description |
+|---|---|
+| `id` | Item ID. |
+| `repo` | Source repository. |
+| `repo_type` | `model`, `dataset`, or `git`. |
+| `commit` | Immutable commit or git HEAD. |
+| `revision_requested` | Revision requested in the manifest. |
+| `downloaded_at` | Lock creation time. |
+| `target` | Item directory relative to the volume root. |
+| `total_bytes` | Sum of file sizes. |
+| `files` | Array of `path`, `size`, `sha256`. |
+| `selection` | Optional selection rule used for the download. |
+| `piece_size`, `pieces` | Optional fields reserved for future piece-level sharing. Current locks omit them. |
+
+Locks are atomic: temporary writes are replaced into place, and the lock is the
+last artifact written. A lock present means the files were complete at that
+time; `verify` checks them again. Manifest and lock schemas remain compatible
+with legacy archives, so an existing archive can be adopted without a rewrite.
+
+Git locks record the commit and target; their file array may be empty.
+Verification for git items checks the repository directory rather than hashing
+every working-tree file.
+
+## State directory
+
+`state_dir` (default `state\`, relative to the configuration) contains:
+
+```text
+state/
+  control.json       providers, tasks, admin engine settings, docs settings, sources
+  jobs.json          persistent job queue
+  curation.json      approved curation overlay
+  server.lock        single-instance lock
+  logs/              job logs
+  proposals/
+    <id>.json        staged documentation proposals
+  docs/
+    <item-id>/
+      docs.json      approved document
+      docs.md        rendered Markdown
+```
+
+`control.json` can contain provider API keys. It is separate from the archive
+and should be protected and backed up as sensitive configuration. The admin
+`GET /api/admin/control` response masks keys; a `PUT` with `***` preserves the
+stored value.
+
+The state directory is not required to serve existing content, but jobs,
+providers, proposals, published docs, and curation are lost if it is deleted.
+Manifest and locks are enough to reconstruct the catalog itself.
+
+## Operations
+
+### Initialize an instance
+
+```powershell
+.\arcad.exe init --config .\config\arca.toml --name "Arca"
+.\arcad.exe --config .\config\arca.toml serve
+```
+
+`init` creates the configuration, volume directories, and empty manifest.
+`serve` creates the state directory and starts the index.
+
+### Adopt an existing archive
+
+```powershell
+.\arcad.exe adopt `
+  --config .\config\arca.toml `
+  --id legacy `
+  --root E:\archive
+```
+
+The volume starts read-only. Arca reads the manifest and locks and writes
+nothing in the adopted root. Restart to load it. Set `read_only = false` (or use
+`--writable` during adoption) only when no other process is writing.
+
+### Add another volume
+
+1. Stop the server.
+2. Add a `[[volumes]]` block with a unique `id` and a `root`.
+3. Restart the server.
+4. Optionally set `read_only = true` for a volume that should only be served.
+
+```toml
+[[volumes]]
+id = "cold"
+root = 'E:\arca-cold'
+read_only = true
+```
+
+### Move a volume
+
+1. Stop the server and every download or import.
+2. Move the entire volume root, preserving `manifest.json`, `00_meta`, and the
+   content folders.
+3. Update `root` in `arca.toml`.
+4. Restart and run `verify`.
+
+Do not move or rename individual item folders while keeping old locks. Locks
+refer to relative paths under the volume root.
+
+### Back up
+
+Back up:
+
+- `arca.toml`;
+- `state\` (contains jobs, docs, curation, and provider credentials);
+- each volume's `manifest.json` and `00_meta\` directory.
+
+The model and dataset files can be re-downloaded or imported again, but the
+manifest and locks are what define the archive. Keep them together.
+
+### Migrate a legacy archive
+
+1. Keep the archive in place; do not rewrite it first.
+2. Adopt it as a read-only volume.
+3. Restart and inspect the catalog.
+4. Run `verify` on the items you care about.
+5. Only then consider enabling writes.
+
+The manifest and lock formats are compatible with legacy archives. Do not run a
+second writer against the same volume during or after migration. If the legacy
+layout contains incomplete markers (`.arca-part`, `.incomplete`), finish or
+remove those downloads before importing the affected folders.
+
+### Run more than one instance
+
+Use a separate configuration file and state directory for each instance, and
+bind them to different ports. Each instance holds its own server lock. A volume
+should have only one writer at a time; serving the same read-only volume from
+multiple instances is possible, but writes must be coordinated outside Arca.
+
+### Rotate tokens or change the bind address
+
+Edit `arca.toml` (or change the environment variables) and restart. Existing
+client scripts must use the new runner token. Changing `bind` also changes the
+admin loopback decision and may require setting an admin token.
+
+### Recover from a missing volume
+
+If a volume root is unavailable, it contributes no items to the index. Reconnect
+the disk or restore the root, then restart or rebuild the index. Do not create a
+new empty volume at the same path while locks still refer to the old content.
+
+## Security notes
+
+- Arca serves HTTP without TLS. Use a TLS reverse proxy for any network beyond a
+  trusted LAN.
+- Do not expose `/api/admin` through a public reverse proxy.
+- If both the runner and admin tokens are enabled, send both for admin calls;
+  the admin token alone is not sufficient.
+- Prefer headers over query-string tokens.
+- Protect `state\control.json` and `config\arca.toml`; both can contain secrets.
+- `read_only` is enforced by Arca, not by the operating system.
+- Model licenses, dataset terms, and gated-repository conditions still apply to
+  local copies and LAN distribution.
+
+## See also
+
+- [Command reference](CLI.md)
+- [HTTP API](API.md)
+- [Roadmap](../PLAN.md)

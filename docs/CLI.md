@@ -1,0 +1,534 @@
+# Command reference
+
+Arca is the executable `arcad.exe`. All commands are available from the same
+binary; there is no separate daemon or worker process.
+
+```text
+arcad.exe [GLOBAL OPTIONS] <COMMAND> [OPTIONS]
+```
+
+The default HTTP address is `http://127.0.0.1:8080`.
+
+## Global options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-c, --config <PATH>` | `arca.toml` | Configuration file. The path is resolved against the current directory. |
+| `--data-dir <PATH>` | next to the configuration | Archive root to create during initialization. Ignored once a configuration exists. |
+| `-h, --help` | | Show help. |
+| `-V, --version` | | Show the version. |
+
+### Which configuration is used
+
+- With **no arguments**, `arcad.exe` uses `<directory of arcad.exe>\config\arca.toml`,
+  creates an empty instance there if needed, and starts the server.
+- With an explicit subcommand and no `--config`, the default is `arca.toml` in
+  the current working directory.
+- Most commands create an empty configuration and archive if the file is
+  missing. `import` requires an existing configuration. `adopt` creates a
+  configuration containing the adopted volume when the file is missing.
+- Relative paths inside the configuration (`cache`, `state_dir`, volume `root`)
+  are resolved relative to the directory containing `arca.toml`.
+- The configuration is read at startup. Restart Arca after editing it.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `init` | Create an empty instance: configuration, volume directories, and empty manifest. |
+| `adopt` | Add an existing Arca archive as a volume without copying it. |
+| `import` | Import one local folder using adopt-in-place, copy, move, or hardlink. |
+| `serve` | Start the public HTTP server and the admin plane. |
+| `index` | Rebuild the index from manifests and locks and write the cache. |
+| `plan` | Show the selected items, completion state, free space, reserve, and budget. |
+| `download` | Download Hugging Face items or clone git items. |
+| `verify` | Check lock files for presence and size; optionally re-hash them. |
+| `info` | Show configuration, volumes, admin state, and index totals. |
+
+---
+
+## init
+
+```text
+arcad.exe init [--name <NAME>] [--force]
+```
+
+Creates a new instance. It ensures the archive root and the
+`00_meta/{locks,checksums,selections,logs}` directories exist, writes an empty
+`manifest.json`, and creates `arca.toml` if it is missing.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--name <NAME>` | `Arca` | Archive name stored in the manifest. |
+| `--force` | off | Rewrite an existing `arca.toml` after copying it to `arca.toml.bak`. |
+
+`init` never overwrites an existing manifest. `--force` applies only to the TOML
+file.
+
+The default archive root is a sibling `archivio\` directory when the
+configuration is in a folder named `config`, otherwise `archivio\` next to the
+configuration file. Use `--data-dir` to choose another root.
+
+```powershell
+.\arcad.exe init --config .\config\arca.toml --name "Lab archive"
+
+.\arcad.exe init `
+  --config .\config\arca.toml `
+  --data-dir E:\arca-data
+```
+
+---
+
+## adopt
+
+```text
+arcad.exe adopt --id <VOLUME_ID> --root <PATH> [--writable]
+```
+
+Adds an existing Arca archive as a volume. The root must contain a valid
+`manifest.json`. `adopt` reads the manifest and locks to report item and lock
+counts; it does not copy, move, or rewrite anything in the adopted archive.
+
+| Option | Required | Meaning |
+|---|---|---|
+| `--id <VOLUME_ID>` | yes | Stable volume ID. Letters, numbers, dot, hyphen, and underscore only. |
+| `--root <PATH>` | yes | Existing archive root containing `manifest.json`. |
+| `--writable` | no | Disable the default read-only protection immediately. |
+
+Behavior:
+
+- If the configuration does not exist, it is created with only the adopted
+  volume.
+- If it exists, a `[[volumes]]` block is appended and the previous configuration
+  is backed up as `arca.toml.bak-<timestamp>`.
+- Duplicate volume IDs and roots already used by another volume are rejected.
+- The volume starts with `read_only = true` unless `--writable` is given.
+- Restart Arca to load the new volume.
+
+```powershell
+.\arcad.exe adopt `
+  --config .\config\arca.toml `
+  --id legacy `
+  --root E:\archive
+```
+
+To enable writes later, change `read_only = false` in the volume block and
+restart. Do not enable writes while another process is writing to the same
+archive. If the folder has no `manifest.json`, use the admin **Sources** scan
+and `import` instead.
+
+---
+
+## import
+
+```text
+arcad.exe import --source <PATH> --id <ID> [OPTIONS]
+```
+
+Imports one local folder. Every file is hashed with SHA-256 before any write.
+The default mode is `adopt`, which requires the source folder to already be
+inside the target volume.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--source <PATH>` | required | Folder to import. |
+| `--id <ID>` | required | Item ID in the manifest and lock. |
+| `--target <PATH>` | derived for `adopt` | Destination relative to the volume root. Required for `copy`, `move`, and `hardlink`. |
+| `--volume <ID>` | first volume | Destination volume. |
+| `--mode <MODE>` | `adopt` | `adopt`, `copy`, `move`, or `hardlink` (`link` is accepted as an alias). |
+| `--kind <KIND>` | `manual` | `model`, `dataset`, `git`, or `manual`. |
+| `--repo <REPO>` | none | Source Hugging Face repository or git URL. Required for non-`manual` kinds. |
+| `--tier <TIER>` | existing tier, or `core` for a new item | `core`, `extended`, or `optional`. |
+| `--dry-run` | off | Hash and validate, show the plan, write nothing. |
+| `--force` | off | Import despite a duplicate lock, and quarantine conflicting destination files. |
+| `--yes` | off | Skip the confirmation prompt. |
+
+### Modes
+
+| Mode | Requirements | What happens |
+|---|---|---|
+| `adopt` | Source is inside the selected volume. | Files stay in place. The target is derived from the source's path relative to the volume. |
+| `copy` | Source can be anywhere. | Files are copied, then verified against the SHA-256 computed during the preview. |
+| `move` | Source can be anywhere. | Same-volume moves are rename-based; cross-volume moves copy, verify, and then delete the source. Empty source directories are pruned. |
+| `hardlink` | Source and volume must be on the same filesystem. | Files are hard-linked into the volume, so bytes are not duplicated. |
+
+### Import behavior and safety
+
+1. The source must be a directory and cannot be an Arca archive root
+   (a folder containing `manifest.json`); use `adopt` for that.
+2. Folders containing `.arca-part` or `.incomplete` files are refused. The same
+   markers in the destination also block the import.
+3. Each file's SHA-256, size, and modification time are captured. Files whose
+   size changes during hashing are rejected.
+4. If the complete file set is identical to another lock, the import is skipped
+   unless `--force` is used.
+5. An existing item with the same ID must have the same target. A lock for the
+   same ID with a different target also blocks the operation.
+6. Destination files with different content cause an error unless `--force` is
+   used. With `--force`, the conflicting file is renamed to
+   `<name>.bad-<timestamp>` before the import.
+7. The lock is written only after every file has been placed and verified. The
+   manifest is then updated with the actual size; a backup is written to
+   `00_meta/backups`.
+8. The index and cache are rebuilt after a manifest change.
+
+If the source is inside another Arca archive, Arca warns that a `move` would
+leave the old archive's locks pointing at missing files.
+
+`--kind model`, `dataset`, and `git` require `--repo`. Imported `manual` items
+are catalog entries; `plan` marks them as manual and `download` does not fetch
+them.
+
+### Examples
+
+```powershell
+# Already inside the volume: no copy
+.\arcad.exe --config .\config\arca.toml import `
+  --id mistral-7b `
+  --source .\archivio\01_modelli\mistral
+
+# External source: copy and verify
+.\arcad.exe --config .\config\arca.toml import `
+  --id mistral-7b `
+  --source E:\downloads\mistral `
+  --target 01_modelli/mistral `
+  --mode copy
+
+# Same disk: hardlink, no duplicate bytes
+.\arcad.exe --config .\config\arca.toml import `
+  --id mistral-7b `
+  --source E:\downloads\mistral `
+  --target 01_modelli/mistral `
+  --mode hardlink
+
+# Move an external folder and free the source
+.\arcad.exe --config .\config\arca.toml import `
+  --id mistral-7b `
+  --source E:\downloads\mistral `
+  --target 01_modelli/mistral `
+  --mode move
+
+# Preview only
+.\arcad.exe --config .\config\arca.toml import `
+  --id mistral-7b `
+  --source E:\downloads\mistral `
+  --target 01_modelli/mistral `
+  --mode copy --dry-run
+```
+
+Do not import while a download is writing to the same destination.
+
+---
+
+## serve
+
+```text
+arcad.exe serve [--bind <ADDR>]
+```
+
+Starts the public HTTP server and the admin router. The command:
+
+- builds the index and writes the cache;
+- creates the state directory and acquires `state\server.lock`;
+- starts index refresh every `server.refresh_secs` seconds (when non-zero);
+- loads admin/LLM state from `state\control.json`;
+- serves the public UI, API, files, and the admin API.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--bind <ADDR>` | `server.bind` | Override the listen address, for example `0.0.0.0:8080`. |
+
+Only one server may use a configuration at a time. A second process is stopped
+by the server lock. The automatic "try the next port" behavior belongs to the
+double-click launcher; an explicit `serve` command fails if its address is
+already in use.
+
+Running `arcad.exe` without a subcommand is the launcher form: it uses the
+portable `config\arca.toml` path, initializes an empty instance if needed, and
+starts the server.
+
+Arca serves plain HTTP. Use a TLS-terminating reverse proxy for any deployment
+beyond a trusted LAN.
+
+```powershell
+.\arcad.exe --config .\config\arca.toml serve
+
+.\arcad.exe --config .\config\arca.toml serve --bind 0.0.0.0:8080
+```
+
+---
+
+## index
+
+```text
+arcad.exe index [--output <PATH>]
+```
+
+Rebuilds the catalog from all configured volumes' `manifest.json` and
+`00_meta/locks`. Items with locks outside the manifest are included. The index
+does not modify the archive.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--output <PATH>` | `server.cache` | Write the index JSON to another path. |
+
+```powershell
+.\arcad.exe --config .\config\arca.toml index
+
+.\arcad.exe --config .\config\arca.toml index --output .\arca-index.json
+```
+
+---
+
+## plan
+
+```text
+arcad.exe plan [SELECTION OPTIONS]
+```
+
+Shows the selected items, expected size, completion state, free space, reserve,
+and manifest budget. `plan` does not write to the archive.
+
+### Selection options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--tier <TIER>` | `core` | Maximum cumulative tier: `core`, `extended`, `optional`, or `all`. |
+| `--only <ID,...>` | none | Explicit ID list. Unknown IDs are an error. Skips the tier filter. |
+| `--kind <KIND,...>` | none | Filter by `model`, `dataset`, `git`, or `manual`; comma-separated values allowed. |
+| `--category <CAT,...>` | none | Filter by manifest category; comma-separated values allowed. |
+| `--include-optional` | off | With `--tier extended`, also include `optional` items. |
+| `--volume <ID>` | first volume | Volume whose manifest is planned. |
+
+Tiers are cumulative:
+
+| Tier | Includes |
+|---|---|
+| `core` | core |
+| `extended` | core and extended |
+| `optional` | core, extended, and optional |
+| `all` | all items |
+
+`--only` bypasses only the tier filter. `--kind` and `--category` still apply.
+
+Status values:
+
+| Status | Meaning |
+|---|---|
+| `OK` | A lock exists and its files are present with the expected sizes. |
+| `PLANNED` | The item is missing, incomplete, or a git item waiting to be cloned. |
+| `MANUAL` | A manual item; it must be populated by import. |
+
+Expected size comes from the lock when one exists, otherwise from the item's
+declared `size_gb`. A plan that exceeds the manifest budget or the available
+space (including reserve) prints a warning; it does not fail.
+
+```powershell
+.\arcad.exe --config .\config\arca.toml plan
+
+.\arcad.exe --config .\config\arca.toml plan --tier extended
+
+.\arcad.exe --config .\config\arca.toml plan `
+  --only qwen-model,embedding-model
+
+.\arcad.exe --config .\config\arca.toml plan `
+  --tier all --kind model --category llm
+```
+
+---
+
+## download
+
+```text
+arcad.exe download [SELECTION OPTIONS] [DOWNLOAD OPTIONS]
+```
+
+Selects items with the same rules as `plan` and downloads Hugging Face items,
+clones git items, or skips manual items.
+
+### Download options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--dry-run` | off | Print the plan instead of downloading. |
+| `-y, --yes` | off | Do not ask for confirmation. |
+| `--jobs <N>` | `engine.download_jobs` | Parallel file downloads per item, clamped to 1-32. |
+| `--reserve-gb <N>` | `engine.reserve_gb` | Free space to leave on the volume. |
+| `--force` | off | Ignore locks and free-space checks; replace mismatched files. |
+| `--update` | off | Resolve a new upstream revision instead of reusing the lock. |
+| `--volume <ID>` | first volume | Target volume. |
+
+Selection options (`--tier`, `--only`, `--kind`, `--category`,
+`--include-optional`) are the same as for `plan`.
+
+### Native Hugging Face downloads
+
+For each item, Arca:
+
+1. resolves the requested revision to an immutable commit;
+2. reads the repository tree and applies the item's `allow` / `ignore` /
+   `select` rules, or the manifest defaults;
+3. downloads files with HTTP Range and resumes from `<file>.arca-part`;
+4. validates `Content-Range`, retries transient errors, and computes SHA-256
+   while writing;
+5. renames a file into place only after its hash matches;
+6. writes `checksums`, `selections`, and provenance, then the lock as the final
+   step.
+
+A lock records a completed download. On a second run, items with a lock and
+intact files are skipped. `--update` resolves the configured revision again;
+`--force` ignores existing locks and space checks.
+
+Before downloading, Arca verifies that the volume is writable and that the
+selected items fit in free space after subtracting the reserve. The manifest
+budget is reported by `plan` and enforced when editing the manifest, not by
+`download`; run `plan` first when budget matters. Gated Hugging Face
+repositories require `engine.hf_token` or an environment token.
+
+Git items are cloned with the `git` executable from `PATH`. If Git is not
+installed, only git items fail. Manual items are skipped.
+
+```powershell
+# Confirm the selection first
+.\arcad.exe --config .\config\arca.toml download --tier core --dry-run
+
+# Download the core tier with four parallel files
+.\arcad.exe --config .\config\arca.toml download --tier core --jobs 4
+
+# One item, no prompt
+.\arcad.exe --config .\config\arca.toml download `
+  --only my-model --yes
+
+# Refresh to a new upstream revision
+.\arcad.exe --config .\config\arca.toml download `
+  --only my-model --update
+```
+
+---
+
+## verify
+
+```text
+arcad.exe verify [--id <ID,...>] [--volume <ID>] [--hash]
+```
+
+Checks items against their locks. By default it verifies that every locked file
+exists and has the expected size. With `--hash`, it also recomputes SHA-256.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--id <ID,...>` | all | Verify only these IDs. The option can be repeated; commas are accepted. |
+| `--volume <ID>` | first volume | Volume to verify. |
+| `--hash` | off | Recompute SHA-256. This rereads every byte and is slow on large items. |
+
+Behavior:
+
+- Locks that exist without a manifest entry are verified too.
+- Manual items without locks are skipped.
+- Git items are checked for a `.git` directory; their files are not hashed.
+- The summary reports files, bytes, and errors. Any error gives a non-zero exit
+  status.
+
+Run `--hash` with downloads stopped. Size-only verification is fast and catches
+truncated or missing files; hashing detects silent corruption.
+
+```powershell
+.\arcad.exe --config .\config\arca.toml verify
+
+.\arcad.exe --config .\config\arca.toml verify --id my-model
+
+.\arcad.exe --config .\config\arca.toml verify `
+  --id my-model --volume archivio --hash
+```
+
+---
+
+## info
+
+```text
+arcad.exe info
+```
+
+Prints the Arca version, configuration path, bind address, whether the runner
+and admin tokens are active, the state directory, each volume's path and
+status, and index totals. It does not write to the archive.
+
+```powershell
+.\arcad.exe --config .\config\arca.toml info
+```
+
+---
+
+## Common workflows
+
+### New archive, then download
+
+```powershell
+.\arcad.exe init --config .\config\arca.toml --name "Arca"
+
+# Add items to the manifest through the admin Plan tab, or import JSON there.
+
+.\arcad.exe --config .\config\arca.toml plan --tier core
+.\arcad.exe --config .\config\arca.toml download --tier core --jobs 8
+.\arcad.exe --config .\config\arca.toml verify
+.\arcad.exe --config .\config\arca.toml serve
+```
+
+### Import existing downloads
+
+```powershell
+.\arcad.exe --config .\config\arca.toml import `
+  --id local-model `
+  --source E:\downloads\local-model `
+  --target 01_modelli/local-model `
+  --mode copy --dry-run
+
+.\arcad.exe --config .\config\arca.toml import `
+  --id local-model `
+  --source E:\downloads\local-model `
+  --target 01_modelli/local-model `
+  --mode copy --yes
+```
+
+### Adopt a legacy archive read-only
+
+```powershell
+.\arcad.exe adopt `
+  --config .\config\arca.toml `
+  --id legacy `
+  --root E:\archive
+
+.\arcad.exe --config .\config\arca.toml index
+.\arcad.exe --config .\config\arca.toml serve
+```
+
+The adopted volume is served immediately after restart. Enable writes only
+after confirming that no other tool is modifying it.
+
+### After moving a volume
+
+Stop the server and every download, move the entire volume root, update
+`root` in `arca.toml`, then verify:
+
+```powershell
+.\arcad.exe --config .\config\arca.toml info
+.\arcad.exe --config .\config\arca.toml verify
+```
+
+Locks store paths relative to the volume root, so moving the whole root is
+safe. Do not move individual item folders without updating their locks.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| `0` | Success, including a plan that only warns. |
+| `1` | Runtime error, failed downloads, or verification errors. |
+| `2` | Invalid command-line usage. |
+
+## See also
+
+- [API reference](API.md)
+- [Configuration reference](CONFIGURATION.md)
+- [Roadmap](../PLAN.md)
+- [Changelog](../CHANGELOG.md)

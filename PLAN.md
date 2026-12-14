@@ -1,0 +1,354 @@
+# Arca development plan
+
+## Vision
+
+Arca is **a single executable** that contains the HTTP server, the web UI, the
+admin console, the download engine, indexing, documentation, and import. It
+does not depend on Python, Node.js, a database, or an external service.
+
+Arca **starts empty**. It does not ship a catalog: on first run the user chooses
+where the archive lives, then plans what to download, what to clone, and what to
+import from archives that already exist. The catalog grows only through explicit,
+approved actions.
+
+One rule governs the design:
+
+> **The LLM proposes, Arca decides.**
+
+The model never writes `manifest.json`, never moves files, and never creates
+locks. It produces staged proposals; code validates them, a human approves them,
+and Arca applies them.
+
+---
+
+## On-disk structure
+
+One program, three separate responsibilities:
+
+```text
+Arca\
+  arcad.exe                server + UI + engine + admin, all embedded
+  config\
+    arca.toml              bind, tokens, volumes, paths
+    state\                 control.json, jobs.json, proposals, docs, curation
+  archivio\                data (or an external volume)
+    manifest.json          the archive plan, source of truth
+    00_meta\
+      locks\               one lock per complete item
+      checksums\
+      selections\
+      logs\
+    01_modelli\
+    02_dataset\
+    03_software\
+```
+
+- The `config` directory is separate from the archive: configuration can be
+  backed up without copying weights.
+- The archive can live on another disk or be an external volume.
+- Portable mode uses the folders next to the executable; alternatively pass
+  `--config` and `--data-dir`.
+- No static files next to the executable: HTML, CSS, and JS are compiled in.
+
+The content folder names `01_modelli`, `02_dataset`, and `03_software` are part
+of the on-disk contract and stay in Italian for compatibility with existing
+archives. They must not be renamed.
+
+---
+
+## User flow
+
+1. **First start** — Arca is empty. The user chooses the archive directory and
+   creates an empty `manifest.json` with schema 1.
+2. **Planning** — Add models, datasets, and git repositories from Hugging Face,
+   from a list, from a local folder, or from another Arca. Choose tier,
+   category, target, and file-selection rules.
+3. **Validation** — Arca checks budget, free space, reserve, volumes,
+   collisions, and rules. It shows a manifest diff; the user approves.
+4. **Download or clone** — The queue downloads from Hugging Face, copies from a
+   local source, clones git, or adopts an existing archive. Locks and checksums
+   are written only at the end.
+5. **Import** — A read-only scan of an existing archive or disk, followed by
+   volume adoption, or by verified copy/hardlink of missing items.
+6. **Documentation** — Deterministic fact pack, LLM proposal, human review,
+   publication, and curation overlay.
+7. **Sharing** — Final phase, after everything else: opt-in torrent sharing
+   between Arca instances, with configurable sharing and per-item flags.
+
+---
+
+## Phases
+
+### Phase 0 — Contracts and layout (complete)
+
+- Define the `config` / `state` / `archivio` separation.
+- Freeze the contracts:
+  - `manifest.json` schema 1;
+  - lock schema 1, with optional fields compatible with future sharing;
+  - one item = one volume, no JBOD, no spanning.
+- Define the engine boundary in Rust: `plan`, `verify`, `download`, `import`.
+- Keep reading manifests and locks that already exist.
+
+**Criterion:** Arca reads an existing archive without modifying it and can start
+with an empty manifest without errors.
+
+Status: complete. The layout, manifest schema, and lock schema are implemented,
+and `init` produces an empty working instance.
+
+### Phase 1 — Native Rust engine (complete)
+
+The engine is native Rust inside Arca:
+
+- Hugging Face repository and revision resolution (`repo_info`, tree, resolve,
+  redirect, gated repositories, tokens);
+- HTTP downloads with Range, retry, resume, concurrency, and a bandwidth limit;
+- SHA-256 computed during the download, not merely declared by the API;
+- atomic writes of locks, checksums, selections, and provenance;
+- `plan`, `verify`, and `download`, with `--update` to resolve a new upstream
+  revision;
+- git clone and handling of manual items;
+- free space, reserve, and per-volume budget;
+- admin queue on the native engine, with cooperative pause and cancellation;
+  one engine inside the executable.
+
+The Python engine has been retired. There is no `engine = "rust" | "python"`
+switch and Arca does not execute external download scripts.
+
+**Criterion:** a complete download produces a lock with the same structure as a
+legacy lock and is readable by Arca. The engine is single.
+
+Status: complete and covered by tests, including Range, retry, Xet, and gated
+repositories. The admin queue always uses the native engine.
+
+### Phase 2 — Empty Arca and first start (complete)
+
+- First run without `arca.toml`: automatic creation of the configuration and an
+  empty archive next to the executable, with the archive directory, volumes, and
+  tokens editable in `arca.toml`.
+- Creation of an empty manifest, `00_meta`, and the index cache.
+- UI with an "empty archive" state and actions **Import from your disks** and
+  **Plan models and datasets**.
+- Portable configuration and separate configuration.
+- No mandatory network call at startup.
+
+**Criterion:** delete `state` and `manifest.json` in a test folder, start the
+executable, and get a working, empty instance with no manual steps.
+
+Status: complete. The no-argument launcher initializes `config\arca.toml`,
+`config\state\`, and `archivio\` next to the executable, starts the server, and
+prints bind address, URL, volumes, and status. If the port is busy it tries the
+next one; `state\server.lock` prevents two instances on the same configuration.
+
+### Phase 3 — Planning and manifest (started)
+
+- Add, edit, and retire items from the UI.
+- Fetch Hugging Face metadata: repository, revision, license, size, files.
+- `allow` / `ignore` / `select` rules with a preview of the selected files.
+- Tiers (`core`, `extended`, `optional`), category, family, role, target.
+- Total budget, free space, and reserve; no impossible plan is accepted.
+- Manifest diff, automatic backup, and audit of every change.
+- Import of an item list from JSON.
+- The LLM curator may propose additions or changes, but application remains
+  human.
+
+**Criterion:** from an empty archive, add a model, see the diff, approve it, and
+find it in the plan without touching files by hand.
+
+Status: first complete version in Rust and UI. The **Plan** tab handles add,
+edit, retire, JSON import, Hugging Face metadata, file preview, field-by-field
+diff, budget, backup, and audit. Applying a change requires the manifest hash
+seen in the preview and rebuilds the index immediately.
+
+Still missing: LLM curator proposals that can be applied to the manifest with
+the same preview. Today those proposals modify only the curation overlay.
+
+Adoption and import are also available:
+
+- `arcad adopt` adds an existing Arca archive as a read-only volume, with a
+  configuration backup and no writes in the adopted root.
+- `arcad import` imports a single folder: adopt in place inside the volume,
+  copy, move, or hardlink from outside, SHA-256 per file, rejection of
+  incomplete downloads, deduplication against existing locks, and `.bad-*`
+  quarantine with `--force`. The **Import** tab exposes the same modes with
+  preview, confirmation, and result. `move` frees the source only after
+  verification and warns when the source belongs to another Arca archive.
+- A local scan produces draft items with suggested IDs and targets but writes
+  nothing.
+
+Still missing: Ollama bundle import and a single catalog entry with multiple
+locations for the same SHA-256.
+
+### Phase 4 — Import and local sources (in progress)
+
+- **Adoption:** a folder with `manifest.json` and `00_meta/locks` becomes an Arca
+  volume, read-only until the user enables writes.
+- **Existing archive import:** comparison with the current manifest, proposal
+  of the missing items, verified copy or hardlink.
+- **Orphan scan:** folders with safetensors/GGUF and `config.json` but no
+  manifest; Arca proposes a draft item without inventing repository or license.
+- **Local browser:** folder picker in the Import tab, with Windows drives or
+  Linux roots, manual path entry, and visible files; the import concerns the
+  folder that contains the model.
+- **Ollama:** local blobs and manifests become a bundle with a `Modelfile`.
+- **Deduplication:** SHA-256 as truth; same content, one catalog entry with
+  multiple locations.
+- **Safety:** no automatic deletions; unknown files quarantined and reviewed
+  manually.
+
+**Criterion:** connect an existing local archive, Arca proposes its items, and
+they can be adopted or imported without downloading anything again.
+
+Status: adoption, single-folder import, folder browser, and read-only scanning
+are implemented. Bulk archive import, Ollama bundle import, and multi-location
+deduplication are not.
+
+### Phase 5 — Single package and service (partial)
+
+- No runtime or external script next to the executable: no Python, venv, or
+  `.ps1`. Development scripts stay in the repository and are not needed for
+  distribution.
+- Single Windows `.exe` build; then a multi-stage Docker image with `/data` and
+  `/config` volumes and a non-root user. In Docker the **Browse** feature sees
+  the container filesystem: disks must be mounted as volumes and the picker
+  starts from the mounted folders.
+- Optional Windows service, logs under `config/state/logs`.
+- Automatic backup of manifest and curation before every change.
+- Healthcheck, metrics, and concurrency tests: one writer per volume.
+
+**Criterion:** on a clean machine, the executable and an empty folder are
+enough.
+
+Status: the single Windows executable with the static CRT is done, as are
+manifest backups and the single-writer lock. Windows service installation,
+Docker/Linux packaging, and metrics are not implemented.
+
+### Phase 6 — Torrent between Arca instances (final phase, last)
+
+Goal: users' Arca instances can exchange models they have already downloaded,
+without downloading from the Internet again. It is not mandatory: each user
+decides whether and what to share. Users with more space can keep more models;
+users with less space participate with what they have. New models continue to
+come from Hugging Face, imported local archives, or other sources, not only
+from the swarm.
+
+Design constraints to respect **now**:
+
+- the files of a complete item are immutable;
+- every file has a SHA-256 in the lock;
+- items have stable IDs and a home volume;
+- no indexes or hashes "invented" after the fact: structures must allow adding
+  `piece_size` and piece hashes without breaking existing locks;
+- seeding is **opt-in** and configurable, only complete and verified items, with
+  bandwidth and space limits;
+- a sharing flag per model/dataset, off by default;
+- sharing can stop at any time without touching the files;
+- discovery and swarm are configurable (LAN by default, wider network only if
+  the user enables it);
+- integrity verified before serving a piece; no code execution.
+
+Do not implement this now. First Arca must be a single, portable, reliable
+engine with complete import, planning, and documentation.
+
+Status: not implemented. The lock format already reserves `piece_size` and
+`pieces`.
+
+---
+
+## Next milestone — 0.3.0: bilingual interface and documentation (planned)
+
+This milestone is **not part of 0.2.0**. In 0.2.0 the web interface is
+English-only and generated documentation is English by default. There is no
+language switch and no second published variant. The 0.3.0 release milestone is
+independent of the phase order: Phase 6 remains the final phase.
+
+### UI internationalization
+
+- Add an Italian/English switch to the public interface and the admin console.
+- English remains the default.
+- Persist the reader's choice across sessions and restarts.
+- Cover all public and admin strings, including validation messages, empty
+  states, confirmations, and errors.
+- Keep the UI compiled into the executable: no external runtime, translation
+  service, or CDN.
+
+### Bilingual documentation pipeline
+
+- Generate English and Italian variants from the same deterministic, verified
+  fact pack. Facts, numbers, hashes, licenses, and warnings must be identical
+  across languages.
+- Keep the existing rule: the LLM proposes, code validates, and a human
+  approves. Neither variant is published automatically.
+- Publish both approved variants for an item.
+- Extend the public documentation API so a reader can request a language. If
+  the requested variant is missing, fall back safely to an available variant
+  instead of returning an empty document.
+- Keep existing English-only documents readable and compatible; they remain
+  valid with a missing Italian variant.
+
+### Admin workflow
+
+- Choose which languages to generate for an item.
+- Review, approve, or reject each language variant independently.
+- Show which variants are missing, pending, stale, or published.
+
+### Invariants that do not change
+
+- The LLM proposes; Arca decides.
+- The LLM never writes the manifest, locks, or archive files directly.
+- Deterministic facts are identical across languages; translation cannot
+  introduce new claims, numbers, or provenance.
+- Public content remains read-only, and admin remains a separate plane.
+
+---
+
+## Non-negotiable principles
+
+1. The public distribution stays read-only.
+2. The admin plane is separate from runners and protected.
+3. No archive file is moved without a manifest and a lock.
+4. No remote mounts: runners download and infer from local disk.
+5. No direct LLM writes into the archive.
+6. No number, hash, license, or checksum invented by the model.
+7. One volume per item: no JBOD, no spanning.
+8. Every destructive action has preview, confirmation, and audit.
+9. Arca starts empty: the catalog is only what the user approved.
+10. One executable: no hidden runtime dependencies.
+
+---
+
+## Current status
+
+- **0.2.0** is the current release. It is a portable, empty-start server with
+  the native engine, admin console, job queue, documentation pipeline, and
+  folder browser.
+- **Phase 0 complete:** manifest and lock contracts in Rust, `config` / `state` /
+  `archivio` layout, `init`, and first start with an empty manifest.
+- **Phase 1 complete:** native `plan` and `verify`; native Hugging Face
+  downloader (repo info, tree, Range/resume, SHA-256, atomic lock, git clone)
+  covered by tests with a fake Hugging Face server, a real repository, an Xet
+  file, and a gated repository. The admin queue always uses the native engine.
+  The executable uses the static CRT and starts from an empty folder without
+  external runtimes.
+- **Phase 2 complete:** the launcher creates the portable instance and serves an
+  empty catalog.
+- **Phase 3 started:** the **Plan** tab covers add, edit, retire, JSON import,
+  Hugging Face metadata, file preview, diff, budget, backup, and audit.
+- **Phase 4 in progress:** adoption, single-folder import, local folder browser,
+  and read-only source scanning are available.
+- **Phase 5 partial:** single executable, static CRT, manifest backups, and
+  single-writer protection. Service and container packaging are pending.
+- **Phase 6 not started.**
+- **0.3.0 planned:** Italian/English interface switch and bilingual generated
+  documentation, with per-language review. Not available in 0.2.0.
+
+## Open decisions
+
+- Configuration next to the executable (portable) or in `%APPDATA%`? Current
+  default: next to the executable, with an override.
+- Import: adoption in place as the default; copy, move, and hardlink only on
+  explicit request.
+- Manifest: full editing from the **Plan** tab (add, edit, retire, preview,
+  budget, backup, audit) is already available.
+- Sharing: decided as opt-in and per item, in the final phase. Still to choose
+  between BitTorrent v2 and a dedicated Arca protocol, keeping files
+  content-addressed.

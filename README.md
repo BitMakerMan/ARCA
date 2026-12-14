@@ -1,0 +1,377 @@
+# Arca
+
+[![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
+
+**An offline archive for AI models, datasets, and git repositories.**
+
+Arca is a single Rust binary that runs a local HTTP archive. It starts empty:
+you decide what to plan, download, clone, or import. Completed content is
+described in `manifest.json` and recorded in a lock: per-file SHA-256 hashes for
+models and datasets, and the commit for git repositories. Runners on the LAN
+read the public side over HTTP and copy files to their own disks. Arca does not
+mount remote storage and does not load model weights.
+
+Alongside the public distribution there is a separate admin plane, reachable
+only from localhost or with an admin token. It manages planning, imports,
+download jobs, documentation, and curation. The rule is:
+
+> **The LLM proposes, Arca decides.**
+
+The model produces staged proposals. Code validates them and a human approves
+them. The LLM never writes directly to the manifest, locks, or archive files.
+
+```text
+runner 1 ─┐
+runner 2 ─┼── HTTP ──→ arcad.exe
+runner 3 ─┘              ├── catalog and files from locks
+                         ├── admin plane (localhost or admin token)
+                         └── volumes: local archive, additional disks
+```
+
+## Why Arca
+
+- **One executable.** The HTTP server, web UI, Hugging Face downloader,
+  indexing, documentation pipeline, and admin console are compiled into
+  `arcad.exe`. There is no Python, Node.js, database, or Visual C++
+  Redistributable requirement.
+- **Empty by design.** Arca does not ship a catalog and does not scan disks on
+  its own. A volume is used only after it is configured or adopted.
+- **Verifiable content.** A lock is written only after the files have been
+  downloaded or imported and hashed, or after a git clone completes. A lock is
+  the completion contract; a manifest entry without a lock is still a plan.
+- **Read-only public side.** The public API exposes catalog, metadata, docs, and
+  file downloads. It has no upload, delete, or write endpoints.
+- **Separate administration.** Download jobs, imports, manifest changes, LLM
+  providers, and documentation approvals are behind a different token or
+  loopback access.
+- **Portable and multi-volume.** Keep `arcad.exe`, `config\`, and `archivio\`
+  together on a disk, or put the archive on another volume. One item always
+  lives entirely on one volume.
+- **Hugging Face compatible.** Point `HF_ENDPOINT` at Arca and use `hf` or
+  `huggingface_hub` against items that are already complete.
+
+## Quick start
+
+### Windows: double-click
+
+Double-click `arcad.exe`. On first run it creates `config\arca.toml`,
+`config\state\`, and an empty `archivio\` next to the executable, then starts
+the server and prints the address to open. If the configured port is busy, the
+launcher tries the next ports. A second instance using the same configuration
+is refused so that downloads and manifest edits cannot overlap.
+
+The window is the server console. Keep it open while Arca is running.
+
+### CLI
+
+```powershell
+# Create an empty instance next to the executable
+.\arcad.exe init --config .\config\arca.toml --name "Arca"
+
+# Inspect the plan (empty at first)
+.\arcad.exe --config .\config\arca.toml plan
+
+# Start the server
+.\arcad.exe --config .\config\arca.toml serve
+```
+
+Open <http://127.0.0.1:8080>, or the address printed by the server. No network
+access is required to start. Commands that need a configuration create one
+automatically when it is missing; `import` is the exception and requires an
+existing configuration.
+
+To place the archive on another disk, pass `--data-dir` during initialization:
+
+```powershell
+.\arcad.exe init --config .\config\arca.toml --data-dir E:\arca-data
+```
+
+## Portable layout
+
+```text
+C:\Arca\
+  arcad.exe
+  config\
+    arca.toml          server, admin, engine, and volume configuration
+    state\             providers, jobs, logs, proposals, docs, curation
+  archivio\            managed by Arca
+    manifest.json      what the archive is supposed to contain
+    00_meta\
+      locks\           one lock per complete item
+      checksums\
+      selections\
+      logs\
+      backups\         manifest backups
+      audit.jsonl      manifest edit audit trail
+      provenance.jsonl download provenance
+    01_modelli\        models
+    02_dataset\        datasets
+    03_software\       software and git repositories
+```
+
+`config\` is separate from the archive, so configuration can be backed up
+without copying weights. The archive can be a different disk or an external
+volume.
+
+The directory names `01_modelli`, `02_dataset`, and `03_software` are part of
+the on-disk contract. They remain in Italian for compatibility with existing
+archives; do not rename them.
+
+## Core concepts
+
+### Empty start
+
+Arca begins with an empty manifest. Items enter the catalog only through an
+explicit plan, import, adoption, or download. There is no automatic access to
+any pre-existing archive.
+
+### Manifest and locks
+
+`manifest.json` is the plan: IDs, kinds, tiers, targets, revisions, licenses,
+file-selection rules, and the archive budget. `00_meta/locks/<id>.json` is the
+completion record: the resolved commit, file list, sizes, SHA-256 values, and
+download metadata. Locks are written last, using an atomic replace. An item is
+complete when it has a lock; `verify` checks that the recorded files are still
+present and intact.
+
+### Volumes
+
+A volume is a root directory containing a manifest and its own `00_meta` and
+content folders. Arca supports multiple volumes, but **one item lives entirely
+on one volume**. Do not use JBOD, RAID 0, or spanning: losing one disk would
+break every item that crossed it. If the same item exists on more than one
+volume, Arca prefers the complete copy; ties go to the volume listed first in
+`arca.toml`.
+
+A volume can be marked `read_only = true`. Arca indexes and serves it but
+refuses downloads, imports, and manifest changes until writes are enabled.
+
+### Public plane
+
+The public side is read-only. It serves the catalog, item metadata, published
+documentation, file downloads with Range support, and a Hugging Face-compatible
+subset. `GET /` and `GET /health` are always open. If `server.token` is set, all
+other public routes require `Authorization: Bearer <token>` or `?token=`.
+
+### Admin plane
+
+The admin console lives in the same web UI but has its own authentication. It
+is available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
+non-loopback bind and no admin token, the admin plane is disabled. Its tabs
+cover overview, planning, import, engines, jobs, proposals, documentation, and
+local sources.
+
+### Documentation pipeline
+
+For an item, Arca builds a deterministic fact pack, asks an LLM for a structured
+proposal, validates the result in code, and keeps it in staging until a human
+approves it. Published documents and curation overlays live under
+`config\state\`, not in the archive. The LLM has no write access to the
+manifest, locks, or archive files.
+
+## Adding content
+
+### Download from Hugging Face
+
+Arca has a native Hugging Face client. It resolves a repository revision to an
+immutable commit, reads the recursive tree, applies `allow` / `ignore` /
+`select` rules, downloads with Range and resume, verifies `Content-Range`,
+computes SHA-256 while writing, and writes the lock only after all files pass.
+
+```powershell
+# Show what the core tier would download
+.\arcad.exe --config .\config\arca.toml plan --tier core
+
+# Download the selection, four files at a time
+.\arcad.exe --config .\config\arca.toml download --tier core --jobs 4
+
+# Single item, preview only
+.\arcad.exe --config .\config\arca.toml download --only my-model --dry-run
+```
+
+A lock means the item is complete. Existing files with the right size are
+reused. Use `--update` to resolve a new upstream revision, or `--force` to
+ignore locks and space checks and replace bad files. Gated repositories need an
+Hugging Face token in `arca.toml` or in the configured environment variable.
+
+Git items are cloned with `git`, which must be available in `PATH`. Manual
+items are catalog entries that are populated by import rather than download.
+
+### Import local files
+
+`import` brings in models or datasets that were downloaded elsewhere, without
+downloading them again.
+
+| Mode | Use when | Behavior |
+|---|---|---|
+| `adopt` | The folder is already inside the volume | No copy; target is derived from its location |
+| `copy` | The folder is outside the volume | Copies files and verifies SHA-256 |
+| `move` | The source should be emptied | Moves or copy-verifies, then removes the source |
+| `hardlink` | Source and target are on the same volume | Links files without duplicating bytes |
+
+```powershell
+# Folder already inside the volume: adopt in place
+.\arcad.exe --config .\config\arca.toml import `
+  --id my-model --source .\archivio\01_modelli\my-model
+
+# External folder: copy and verify
+.\arcad.exe --config .\config\arca.toml import `
+  --id my-model --source E:\downloads\my-model `
+  --target 01_modelli/my-model --mode copy
+
+# Inspect first, then import without prompting
+.\arcad.exe --config .\config\arca.toml import `
+  --id my-model --source E:\downloads\my-model `
+  --target 01_modelli/my-model --mode copy --dry-run
+```
+
+Import hashes every file, deduplicates against existing locks, refuses folders
+with incomplete downloads (`.arca-part`, `.incomplete`), and writes the lock
+last. `--force` bypasses the duplicate check and moves conflicting destination
+files to `.bad-<timestamp>` quarantine. See [docs/CLI.md](docs/CLI.md) for all
+modes and safety rules.
+
+The admin **Import** tab exposes the same modes with preview and confirmation.
+Its folder browser lists Windows drives or Linux roots. The **Sources** tab
+scans a folder read-only and suggests draft IDs and targets; nothing is written
+until the import is confirmed.
+
+### Adopt an existing archive
+
+An existing Arca archive can become a volume without copying weights:
+
+```powershell
+.\arcad.exe adopt --config .\config\arca.toml --id legacy --root E:\archive
+```
+
+`adopt` reads `manifest.json` and the locks, adds a `[[volumes]]` block, and
+backs up the configuration if it already exists. The volume starts read-only:
+Arca indexes and serves it but does not download, rewrite the manifest, or write
+locks. No file in the adopted archive is touched. Restart Arca after adoption.
+When you are ready to allow writes, set `read_only = false` in the volume block
+or pass `--writable` during adoption.
+
+### Manage from the web UI
+
+The public page is for browsing the catalog and downloading files. The admin
+section adds:
+
+- **Overview**: archive, provider, job, proposal, and documentation status.
+- **Plan**: add, edit, or retire manifest items with a field-by-field diff,
+  HF metadata inspection, budget and space checks, manifest backup, and audit.
+- **Import**: preview and apply a local import with a folder browser.
+- **Engines**: LLM providers, task models, and admin download settings.
+- **Jobs**: download, verify, index, documentation, and import jobs with pause,
+  resume, cancel, retry, and logs.
+- **Proposals**: staged documentation proposals; approve or reject.
+- **Documentation**: per-item documentation status and generation.
+- **Sources**: read-only scans of local folders with draft import suggestions.
+
+## Hugging Face compatibility
+
+Arca implements a subset of the Hugging Face Hub API. A client can use Arca as
+its endpoint:
+
+```powershell
+$env:HF_ENDPOINT = "http://127.0.0.1:8080"
+# If Arca has a runner token, use that same token:
+# $env:HF_TOKEN = "<arca-token>"
+
+hf download org/model-name --local-dir C:\models\model-name
+```
+
+Only complete items with a lock are served. `main`, a full commit, and commit
+prefixes of at least seven characters are accepted. Model and dataset routes
+are separate: a dataset is not visible under `/api/models/` and vice versa.
+Note that `hf` creates a `.cache\huggingface` directory inside `--local-dir`;
+this is normal client behavior.
+
+The compatible routes and their exact behavior are documented in
+[docs/API.md](docs/API.md).
+
+## Security model
+
+- **The public distribution is read-only.** There are no public upload, delete,
+  or manifest endpoints.
+- **The admin plane is separate.** Use a dedicated admin token; otherwise it is
+  reachable only from loopback. With a non-loopback bind and no admin token, it
+  is disabled.
+- **Runner and admin tokens are separate.** If both are enabled, admin requests
+  need both credentials. See [docs/API.md](docs/API.md).
+- **Arca serves plain HTTP.** There is no built-in TLS. Do not expose it to the
+  Internet without a TLS-terminating reverse proxy and authentication.
+- **Licenses still apply.** Model licenses, dataset terms, and gated-repository
+  rules remain in force on a LAN. Arca does not bypass gating.
+- **Query-string tokens are a convenience.** They can leak through browser
+  history and copied links; scripts should use the `Authorization` header.
+- **The LLM cannot write the archive.** It produces proposals; code validates
+  them and a human approves them.
+
+## Build from source
+
+Requirements: a Rust toolchain. Git is needed only for `git` items. The web UI
+is embedded in the binary with `include_str!`, so there is no Node.js or static
+asset build step.
+
+```powershell
+cargo build --release
+cargo test
+.\build.ps1
+```
+
+`build.ps1` runs the release build and leaves the executable at
+`target\release\arcad.exe`. Nothing in the project directory is copied into a
+distribution; copy only the executable to start a portable instance. On
+Windows the binary uses the static CRT and does not require the Visual C++
+Redistributable.
+
+Docker and Linux packaging are on the roadmap, not part of the current release.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/CLI.md](docs/CLI.md) | Complete command reference, import modes, plan/download/verify behavior |
+| [docs/API.md](docs/API.md) | Public API, Hugging Face compatibility, admin endpoints, authentication |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | TOML reference, tokens, volumes, budget, state, data layout, operations |
+| [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+
+## Status and roadmap
+
+The current release is **0.2.0**. It includes the empty-start portable layout,
+manifest and lock contracts, native Hugging Face downloads, local import and
+archive adoption, multi-volume serving, the Hugging Face-compatible API, the
+read-only public server, the admin console, job queue, documentation pipeline,
+and the folder browser.
+
+Not implemented yet:
+
+1. Bulk archive import, beyond adopting a volume or importing one folder at a
+   time.
+2. Ollama bundle import from local blobs and manifests.
+3. Multi-location deduplication by SHA-256, with one catalog entry and several
+   locations.
+4. Windows service installation and Docker/Linux packaging.
+5. Opt-in LAN torrent sharing between Arca instances, as the final phase:
+   per-item sharing flags, only complete and verified items, and piece hashes
+   compatible with existing locks.
+
+The next milestone, **0.3.0**, is planned, not available in 0.2.0: a full
+Italian/English interface switch and bilingual generated documentation, with
+per-language review in the admin console.
+
+New items continue to come from Hugging Face, local imports, and adopted
+archives. Sharing will be an additional source, never the only one.
+
+## Contributing
+
+Contributions are welcome. Start with [PLAN.md](PLAN.md) for the design
+constraints. Changes must preserve the stable archive layout, manifest and lock
+compatibility, the read-only public plane, and the separation between public
+and admin access.
+
+## License
+
+Arca's source code is released under the MIT license; see [LICENSE](LICENSE).
+Models, datasets, and software stored in an archive keep their own licenses.

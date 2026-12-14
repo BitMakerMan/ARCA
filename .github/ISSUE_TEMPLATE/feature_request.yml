@@ -1,0 +1,55 @@
+name: Feature request
+description: Propose a capability or a design change
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Arca has a few hard invariants: it starts empty, the public plane is
+        read-only, the archive layout is a contract, and the LLM never writes to
+        the archive directly. Explain how your proposal respects them.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that Arca does not support today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the behavior, commands or API you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Import and adoption
+        - Hugging Face download
+        - Public server and API
+        - Admin console
+        - Documentation pipeline
+        - Packaging and deployment
+        - Sharing (roadmap)
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Invariants
+      options:
+        - label: The proposal keeps the public plane read-only.
+          required: true
+        - label: The proposal does not let model output write directly to the archive.
+          required: true
+        - label: The proposal keeps existing archives compatible, or explains a migration.
+          required: true

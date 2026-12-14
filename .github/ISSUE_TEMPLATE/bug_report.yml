@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a reproducible problem with Arca
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Remove tokens, personal paths and archive contents before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Arca version
+      description: Output of `arcad.exe --version`, or the release you downloaded.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 10
+        - Windows 11
+        - Windows Server
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Be specific enough that someone else can follow the same path.
+      placeholder: |
+        1. Start with an empty folder
+        2. Run ...
+        3. Open ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error and relevant log lines.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: Redact tokens. The `[server]`, `[admin]` and `[[volumes]]` sections usually matter.
+      render: toml
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed tokens and personal data from this report.
+          required: true
+        - label: I searched existing issues for the same problem.
+          required: true

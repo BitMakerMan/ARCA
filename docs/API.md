@@ -1,0 +1,405 @@
+# HTTP API reference
+
+Arca exposes a read-only public API, a Hugging Face-compatible download surface,
+and a separate admin API. All responses are JSON except file downloads and the
+web UI. The default base URL is `http://127.0.0.1:8080`.
+
+Public responses describe only what is in the index: configured volumes,
+manifest entries, and locks. The public API has no write endpoints.
+
+## Authentication
+
+| Plane | Credential | When it is required |
+|---|---|---|
+| Public | `Authorization: Bearer <token>` or `?token=<token>` | When the runner token is enabled (`server.token` or `ARCA_TOKEN`). `GET /` and `GET /health` stay open. |
+| Admin | `X-Arca-Admin: <admin-token>` | When the admin token is enabled (`admin.token` or `ARCA_ADMIN_TOKEN`). Without it, admin is loopback-only. |
+| Hugging Face clients | The public token as `HF_TOKEN` | When the public token is enabled. |
+
+The runner token and admin token are separate. If **both** are enabled, an admin
+request must send both headers:
+
+```powershell
+curl.exe `
+  -H "Authorization: Bearer $env:ARCA_TOKEN" `
+  -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" `
+  http://127.0.0.1:8080/api/admin/status
+```
+
+The admin console is disabled when the server binds to a non-loopback address
+and no admin token is configured. The query-string form of the public token is a
+browser convenience; it can leak through history, logs, and copied links. Scripts
+should use the header.
+
+Admin write requests with an `Origin` header are subject to a same-origin check
+against the `Host` header. Arca does not enable permissive CORS.
+
+### Authentication errors
+
+| Status | Body | Cause |
+|---|---|---|
+| `401` | `{"error":"missing or invalid token"}` | Missing or wrong public token. The response includes `WWW-Authenticate: Bearer`. |
+| `401` | `{"error":"missing or invalid admin token","admin_token_required":true}` | Missing or wrong admin token. |
+| `403` | `{"error":"admin console disabled: non-local listen address without an admin token"}` | Any admin request when the server has a non-loopback bind and no admin token. |
+| `403` | `{"error":"without an admin token the admin console is accessible only from localhost"}` | Admin requested without a token from a non-loopback client. |
+| `403` | `{"error":"origin not allowed for admin"}` | Admin write request with a mismatched `Origin`. |
+
+## Public endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/` | Embedded web UI. |
+| `GET` | `/health` | Liveness, version, item counts, byte totals. Always open. |
+| `GET` | `/api/catalog` | Catalog and volume summary. |
+| `GET` | `/api/items/{id}` | One item, including file SHA-256 values. |
+| `GET` | `/api/docs/{id}` | Published documentation for an item. |
+| `GET` | `/files/{id}/{path}` | Download a file from a complete item. |
+
+### GET /health
+
+```json
+{
+  "status": "ok",
+  "product": "Arca",
+  "version": "0.2.0",
+  "uptime_secs": 42,
+  "generated_at": "2026-12-14T10:00:00+01:00",
+  "items": 3,
+  "complete": 2,
+  "bytes": 1234567890,
+  "auth_required": false,
+  "admin_enabled": true,
+  "hf_compatible": true
+}
+```
+
+`items` is the catalog count, `complete` is the number of items with a lock, and
+`bytes` counts complete items only. `/health` does not require the runner token.
+
+### GET /api/catalog
+
+Query parameters:
+
+| Parameter | Type | Effect |
+|---|---|---|
+| `full` | boolean | Include each item's `files` array. Without it, `files` is empty. |
+| `complete` | boolean | Keep only complete (`true`) or incomplete (`false`) items. |
+| `kind` | string | Case-insensitive filter: `model`, `dataset`, `git`, or `manual`. |
+
+Response shape:
+
+| Field | Description |
+|---|---|
+| `schema` | Index schema version. |
+| `generated_at` | Time the index was built. |
+| `volumes` | Configured volumes: `id`, `root`, `items`, `complete`, `read_only`. |
+| `items` | Item objects. |
+| `totals` | Archive-wide `items`, `complete`, and `bytes_complete`. Filters apply to `items`, not to `totals`. |
+
+An item has these fields:
+
+| Field | Description |
+|---|---|
+| `id` | Stable item ID. |
+| `kind` | `model`, `dataset`, `git`, or `manual`. |
+| `repo` | Hugging Face repository or git URL, when known. |
+| `repo_type` | Source repository type, when known. |
+| `revision` | Resolved immutable commit, or the requested revision for some manual/git items. |
+| `revision_requested` | Revision requested in the manifest. |
+| `downloaded_at` | Lock timestamp when complete. |
+| `tier` | `core`, `extended`, or `optional`. |
+| `category`, `format`, `license`, `family`, `role`, `notes`, `tags` | Manifest metadata. |
+| `gated`, `redistributable` | Manifest flags; may be booleans or strings. |
+| `volume` | Volume ID that owns the item. |
+| `target` | Path relative to the volume root. |
+| `size_bytes`, `size_gb`, `file_count` | Known or declared size information. |
+| `complete` | Whether the item has a lock. |
+| `files` | File entries: `path`, `size`, `sha256`. Empty unless `full=true`. |
+
+```powershell
+curl.exe http://127.0.0.1:8080/api/catalog
+
+curl.exe "http://127.0.0.1:8080/api/catalog?complete=true"
+
+curl.exe "http://127.0.0.1:8080/api/catalog?kind=dataset&full=true"
+```
+
+### GET /api/items/{id}
+
+Returns a single item object in the same shape as a catalog item, including its
+`files` array with SHA-256 values. Returns `404` if the ID is not indexed.
+
+```powershell
+curl.exe http://127.0.0.1:8080/api/items/my-model
+```
+
+### GET /api/docs/{id}
+
+Returns the approved documentation object for an item. Published documents
+contain at least `item_id`, `approved_at`, `summary`, `description`,
+`highlights`, `use_cases`, `tags`, `hardware`, `warnings`, and `markdown`, plus
+the source fact pack and signature. Returns `404` when no approved document
+exists.
+
+```powershell
+curl.exe http://127.0.0.1:8080/api/docs/my-model
+```
+
+### GET /files/{id}/{path}
+
+Downloads a file listed in the lock of a complete item. `path` is relative to
+the item's target and must match a lock entry. URL-encode spaces and special
+characters.
+
+Behavior and headers:
+
+- `200 OK` for a full download, `206 Partial Content` for a valid `Range`.
+- `409 Conflict` if the item is not complete.
+- `404` if the item or file is not indexed or is missing on disk.
+- `500` if the volume is not configured or its root is not accessible.
+- `400` for an invalid path, and `403` for a path outside the volume.
+- `ETag` is the quoted SHA-256 of the file.
+- `X-Arca-SHA256` and `X-Linked-Etag` contain the SHA-256.
+- `X-Arca-Item` contains the item ID.
+- `X-Linked-Size` contains the file size.
+- `X-Repo-Commit` contains the locked commit when available.
+
+Resuming a download with curl:
+
+```powershell
+curl.exe -OJ "http://127.0.0.1:8080/files/my-model/model-00001-of-00004.safetensors"
+
+curl.exe -C - -OJ "http://127.0.0.1:8080/files/my-model/model-00001-of-00004.safetensors"
+```
+
+## Hugging Face compatibility
+
+Arca implements the subset needed by common `huggingface_hub` operations:
+repository info, refs, recursive tree, paths-info, and file resolve.
+
+### Routes
+
+| Method | Model route | Dataset route |
+|---|---|---|
+| `GET` | `/api/models/{repo}` | `/api/datasets/{repo}` |
+| `GET` | `/api/models/{repo}/revision/{rev}` | `/api/datasets/{repo}/revision/{rev}` |
+| `GET` | `/api/models/{repo}/refs` | `/api/datasets/{repo}/refs` |
+| `GET` | `/api/models/{repo}/tree/{rev}?recursive=true` | `/api/datasets/{repo}/tree/{rev}?recursive=true` |
+| `POST` | `/api/models/{repo}/paths-info/{rev}` | `/api/datasets/{repo}/paths-info/{rev}` |
+| `GET` | `/{repo}/resolve/{rev}/{file}` | `/datasets/{repo}/resolve/{rev}/{file}` |
+
+Notes:
+
+- Only complete items with a lock are exposed here.
+- The model and dataset route families are separate. An item does not appear in
+  both.
+- `rev` may be `main`, the exact full commit, the requested revision string, or
+  a commit prefix of at least seven characters.
+- `refs` reports a synthetic `main` branch pointing at the locked commit. Tags
+  and pull requests are empty.
+- `tree` without `recursive=true` returns immediate files and directories.
+- `paths-info` accepts either a JSON body such as `{"paths":["config.json"]}` or
+  a form-encoded body such as `paths=config.json`.
+- `resolve` supports Range requests and returns `X-Repo-Commit` and the file
+  ETag.
+- No Hugging Face account or Hugging Face token is needed to read from Arca.
+  If Arca's runner token is enabled, send that token instead.
+
+### Client example
+
+```powershell
+$env:HF_ENDPOINT = "http://127.0.0.1:8080"
+# Enable only when Arca has a runner token:
+# $env:HF_TOKEN = "<arca-public-token>"
+
+hf download org/model-name --local-dir C:\models\model-name
+```
+
+```python
+from huggingface_hub import snapshot_download
+
+snapshot_download(
+    "org/model-name",
+    endpoint="http://127.0.0.1:8080",
+    local_dir=r"C:\models\model-name",
+)
+```
+
+The compatible surface covers the operations used by common clients:
+`model_info`, `list_repo_refs`, `list_repo_tree`, `get_paths_info`,
+`hf_hub_download`, `snapshot_download`, and `hf download`. Clients may create a
+`.cache\huggingface` directory inside `--local-dir`; that is normal.
+
+## Admin endpoints
+
+All admin routes are under `/api/admin` and use the admin authentication rules
+described above. They are not reachable through the public read-only surface.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/status` | Archive, provider, job, proposal, and documentation status. |
+| `GET` | `/control` | Current control document with secrets masked. |
+| `PUT` | `/control` | Replace the control document. Secrets sent as `***` are preserved. |
+| `POST` | `/providers/models` | List models from a configured provider. |
+| `POST` | `/providers/test` | Test a provider connection and model. |
+| `POST` | `/tasks/test` | Test a task (`docs`, `tags`, or `curator`) and JSON output. |
+| `GET` | `/jobs` | List jobs and a queue summary. |
+| `POST` | `/jobs` | Enqueue a job. |
+| `GET` | `/jobs/{id}` | Job detail. |
+| `POST` | `/jobs/{id}/{action}` | `pause`, `resume`, `cancel`, or `retry`. |
+| `GET` | `/jobs/{id}/log` | Job log tail; `?tail=400`, capped at 5000 lines. |
+| `GET` | `/docs` | Documentation status for indexed items. |
+| `POST` | `/docs/generate` | Enqueue documentation generation. |
+| `GET` | `/manifest` | Manifest, current `sha256`, summary, and lock annotations. `?volume=` selects a volume. |
+| `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. |
+| `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
+| `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. |
+| `GET` | `/proposals` | List staged documentation proposals. |
+| `GET` | `/proposals/{id}` | One proposal with staleness information. |
+| `POST` | `/proposals/{id}/approve` | Approve and publish a proposal. |
+| `POST` | `/proposals/{id}/reject` | Reject a proposal. |
+| `POST` | `/index` | Rebuild the index immediately. |
+| `POST` | `/sources/scan` | Enqueue a read-only local source scan. |
+| `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
+| `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
+| `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
+
+### Admin job bodies
+
+`POST /jobs` accepts a kind, item IDs, optional parameters, and an optional
+title:
+
+```json
+{
+  "kind": "download",
+  "item_ids": ["my-model"],
+  "params": {
+    "volume": "archivio",
+    "force": false
+  },
+  "title": "Download my-model"
+}
+```
+
+Supported kinds:
+
+| Kind | Inputs |
+|---|---|
+| `download` | `item_ids`; optional `params.volume` and `params.force`. All items must belong to one volume, and it must be writable. |
+| `verify` | `item_ids`; optional `params.volume`. Items must be complete. |
+| `index` | No item IDs. |
+| `docs` | `item_ids`; the docs task must be enabled. |
+| `import_scan` | `params.path`; optional `params.depth` (default 4) and `params.max_entries` (default 200000). |
+| `import` | `params.source`, `params.id`, `params.mode`; for `copy`, `move`, and `hardlink` also `params.target`. Optional `params.volume`, `params.kind`, `params.tier`, `params.repo`, `params.force`. |
+
+Example: rebuild the index.
+
+```powershell
+curl.exe -X POST `
+  -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" `
+  -H "Content-Type: application/json" `
+  -d '{"kind":"index"}' `
+  http://127.0.0.1:8080/api/admin/jobs
+```
+
+### Manifest editing
+
+`POST /manifest/preview` and `POST /manifest/apply` share the same body. The
+default action is inferred, but explicit is clearer:
+
+```json
+{
+  "volume": "archivio",
+  "action": "upsert",
+  "item": {
+    "id": "example-model",
+    "kind": "model",
+    "repo": "org/example-model",
+    "tier": "core",
+    "target": "01_modelli/example-model",
+    "size_gb": 12.5
+  }
+}
+```
+
+Actions:
+
+| Action | Body |
+|---|---|
+| `upsert` | `item` object; adds or replaces one ID. |
+| `remove` | `id` string. A remaining lock keeps the item visible until files and lock are removed manually. |
+| `import` | `items` array; optional `replace: true`. |
+
+`preview` returns `ok`, `base_sha256`, `diff`, `errors`, `warnings`,
+`selections`, and a summary. `apply` requires the `base_sha256` from the
+preview. If the manifest changed in the meantime, it returns `409` and the
+preview must be repeated. A successful apply writes a backup under
+`00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
+
+```powershell
+curl.exe -X POST `
+  -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" `
+  -H "Content-Type: application/json" `
+  -d '{"volume":"archivio","action":"remove","id":"example-model"}' `
+  http://127.0.0.1:8080/api/admin/manifest/preview
+```
+
+### Import endpoints
+
+`POST /import/preview` enqueues a dry-run import job.
+`POST /import/apply` enqueues the real import and requires `"confirm": true`.
+
+```json
+{
+  "source": "E:\\downloads\\example-model",
+  "id": "example-model",
+  "mode": "copy",
+  "target": "01_modelli/example-model",
+  "volume": "archivio",
+  "kind": "manual",
+  "tier": "core",
+  "confirm": true
+}
+```
+
+The same validation applies as the CLI: writable volume, safe target, no
+incomplete downloads, SHA-256 verification, deduplication, and lock-last
+ordering. See [CLI.md](CLI.md#import) for the full rules.
+
+### Other admin bodies
+
+| Endpoint | Body |
+|---|---|
+| `/providers/models` | `{"provider":"ollama"}` |
+| `/providers/test` | `{"provider":"ollama","model":"optional-model"}` |
+| `/tasks/test` | `{"task":"docs"}`; task is `docs`, `tags`, or `curator`. |
+| `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. |
+| `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
+| `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
+| `/fs/list` | `{"path":""}` returns roots; `{"path":"E:\\"}` lists one directory. |
+| `/sources/scan` | `{"path":"E:\\downloads","depth":4,"max_entries":200000}` |
+| `/manifest/inspect` | A draft item plus an optional `volume`. |
+
+## Status codes
+
+| Status | Meaning |
+|---|---|
+| `200` | Success. |
+| `206` | Partial file response to a Range request. |
+| `400` | Invalid JSON, unsafe path, invalid target, or a rejected operation. |
+| `401` | Missing or invalid token. |
+| `403` | Admin disabled, loopback-only violation, origin mismatch, or path outside a volume. |
+| `404` | Item, repository, file, document, job, or proposal not found. |
+| `409` | Item not complete, or the manifest base hash is stale. |
+| `500` | Server-side failure; details may be in the server log. |
+
+Error responses use JSON with an `error` string. Validation failures may also
+include a `details` array.
+
+## Operational limits
+
+- Public routes are read-only.
+- There is no built-in TLS; use a reverse proxy for untrusted networks.
+- Admin and runner tokens are independent; both may be required.
+- Admin endpoints should not be exposed by a public reverse proxy.
+- Query-string tokens are supported but are not the recommended form for
+  scripts.
