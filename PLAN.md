@@ -204,8 +204,9 @@ locations for the same SHA-256.
 they can be adopted or imported without downloading anything again.
 
 Status: adoption, single-folder import, folder browser, metadata-only folder
-size, destination suggestions, and read-only scanning are implemented. Bulk
-archive import, Ollama bundle import, and multi-location deduplication are not.
+size, destination suggestions, read-only scanning, and live hash/copy progress
+with a queue view are implemented. Bulk archive import, Ollama bundle import,
+and multi-location deduplication are not.
 
 ### Phase 5 — Single package and service (partial)
 

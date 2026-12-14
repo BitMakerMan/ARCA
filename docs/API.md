@@ -295,6 +295,31 @@ flags. Each row has `id`, `kind`, `tier`, `target`, `expected_bytes`, `status`
 The admin UI uses this response to queue downloads for planned rows and
 verifications for complete rows, without duplicating selection logic.
 
+### Job progress
+
+`GET /jobs` and `GET /jobs/{id}` return each job with `status`, `stage`,
+`message`, `progress`, timestamps, and `result` or `error`. `progress` can be
+`null` before the engine reports anything.
+
+```json
+{
+  "done": 2,
+  "total": 3,
+  "unit": "files",
+  "bytes_done": 1224736811,
+  "bytes_total": 3221225515
+}
+```
+
+- `done` / `total` count files or items and are always present.
+- `bytes_done` / `bytes_total` are overall bytes when the job knows them.
+  Local import uses them; older state files without these fields load as 0.
+- Import jobs reset the bar at each phase and use these stages: `hashing`,
+  `checking existing files`, `copying`, `linking`, `moving`, `registering`,
+  `finalizing`, then `complete`.
+- Clients should prefer bytes when `bytes_total > 0`, otherwise files, and
+  show an indeterminate bar while a running job has no totals.
+
 ### Admin job bodies
 
 `POST /jobs` accepts a kind, item IDs, optional parameters, and an optional

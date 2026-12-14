@@ -3,6 +3,26 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## Unreleased
+
+Live progress for local imports and a visible queue.
+
+### Added
+
+- **Import progress**: import jobs report the current phase (`hashing`,
+  `checking`, `copying`, `linking`, `moving`, `registering`, `finalizing`),
+  bytes, and files while they run. SHA-256 and copy report every 8 MiB; the
+  admin **Import** tab shows the bar and the **Jobs** tab shows a live queue
+  that refreshes every 1.5 seconds while work is active. Jobs without totals
+  show an indeterminate bar instead of a stalled 0%.
+- **Import job logs**: import jobs now create their log file and record phase
+  transitions, sampled files, and the final summary.
+
+### Changed
+
+- **Job progress payload**: `progress` adds `bytes_done` and `bytes_total`.
+  Older `jobs.json` files remain compatible because both fields default to 0.
+
 ## 0.2.0 - 2026-12-14
 
 Admin console, native engine foundations, and the empty archive.

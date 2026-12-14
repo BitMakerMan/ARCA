@@ -240,6 +240,11 @@ and format); the destination remains editable. The **Sources** tab scans a
 folder read-only and suggests draft IDs and targets; nothing is written until
 the import is confirmed.
 
+Import jobs report live progress with bytes and file counts, first while
+hashing and then while copying, linking, moving, or adopting. The **Import**
+tab shows the active bar and the **Jobs** tab keeps a live queue that refreshes
+while work is running, so a long verification no longer looks stalled.
+
 ### Adopt an existing archive
 
 An existing Arca archive can become a volume without copying weights:
@@ -269,8 +274,9 @@ section adds:
   verification are available before queueing.
 - **Import**: preview and apply a local import with a folder browser.
 - **Engines**: LLM providers, task models, and admin download settings.
-- **Jobs**: download, verify, index, documentation, and import jobs with pause,
-  resume, cancel, retry, and logs.
+- **Jobs**: a live queue with byte and file progress for download, verify,
+  index, documentation, and import jobs, plus pause, resume, cancel, retry, and
+  logs.
 - **Proposals**: staged documentation proposals; approve or reject.
 - **Documentation**: per-item documentation status and generation.
 - **Sources**: read-only scans of local folders with draft import suggestions.
