@@ -33,15 +33,15 @@ Arca is designed for a trusted local network and a single administrator.
   access. When no admin token is configured, admin routes are available only
   from loopback.
 - **Tokens.** The runner token is optional. It is accepted as
-  `Authorization: Bearer ...` or `?token=...`. Tokens are compared in constant
-  time and are never logged.
+  `Authorization: Bearer ...` or `?token=...`. Tokens are compared exactly and
+  are never logged.
 - **No telemetry.** Arca does not call home. The UI loads no external assets.
 - **Downloads.** Remote content is fetched from the configured Hugging Face
   endpoint over TLS, verified by SHA256 and published atomically. Partial files
   are never served.
 - **Local content.** Import verifies every file before writing a lock. Move
-  removes the source only after verification. Adoption never writes to the
-  adopted root.
+  removes the source only after verification. Adoption registers files in place
+  and does not move or modify the content files.
 
 ## Deployment guidance
 
