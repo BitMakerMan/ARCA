@@ -388,6 +388,19 @@ Done when: add a runner, press **Connect/Refresh**, pick a model for docs,
 tags, and curator from a dropdown, see its capabilities, save, and never type
 a model ID by hand.
 
+### Test environment for tomorrow
+
+- The server at `192.168.1.213` will stay on with Ollama running.
+- OpenAI-compatible base URL: `http://192.168.1.213:11434/v1`; native Ollama
+  API for capabilities: `http://192.168.1.213:11434`.
+- Use it to validate connection, automatic `/models` discovery, the model
+  picker, capabilities from `/api/tags` and `/api/show`, refresh/error states,
+  and persistence after restarting Arca.
+- Read-only tests only: list and show models. Do not pull, delete, or modify
+  models on the runner without explicit confirmation.
+- Keep Arca bound to `127.0.0.1:8080`; do not expose the admin plane to the
+  LAN for these tests.
+
 ## Open decisions
 
 - Configuration next to the executable (portable) or in `%APPDATA%`? Current
