@@ -1,6 +1,7 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/BitMakerMan/ARCA)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -53,6 +54,11 @@ runner 3 ─┘              ├── catalog and files from locks
 ## Quick start
 
 ### Windows: double-click
+
+Download `arcad.exe` from the
+[latest release](https://github.com/BitMakerMan/ARCA/releases/latest) and
+verify it against the published `arcad.exe.sha256`. The executable is
+self-contained.
 
 Double-click `arcad.exe`. On first run it creates `config\arca.toml`,
 `config\state\`, and an empty `archivio\` next to the executable, then starts
