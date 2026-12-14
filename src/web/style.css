@@ -1998,6 +1998,8 @@ select:focus {
 .provider-actions .btn { margin: 0; }
 .provider-foot { display: flex; align-items: center; gap: 16px; margin-top: 10px; flex-wrap: wrap; }
 .admin-test-result { margin-left: auto; color: var(--dim); font-size: 10.5px; }
+.task-test { display: flex; align-items: center; gap: 8px; }
+.task-test .admin-test-result { margin-left: 0; white-space: nowrap; }
 .provider-models { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .provider-models-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; }
 .model-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }

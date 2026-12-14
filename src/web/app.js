@@ -1544,6 +1544,12 @@
       connectProvider(connectBtn);
       return;
     }
+    const testTaskBtn = target.closest("[data-task-test]");
+    if (testTaskBtn) {
+      event.preventDefault();
+      testTask(testTaskBtn);
+      return;
+    }
     const refresh = target.closest("#adminRefresh");
     if (refresh) {
       event.preventDefault();
@@ -2433,7 +2439,7 @@
         '<div class="model-caps" data-task-caps="' + name + '">' + taskModelCapsHTML(task.provider, task.model) + "</div></td>" +
         '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider"></td>' +
         '<td><input class="form-input small" type="number" min="64" max="32000" data-task="' + name + '" data-task-field="max_tokens" value="' + esc(task.max_tokens || 1400) + '"></td>' +
-        '<td><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button></td></tr>';
+        '<td><div class="task-test"><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button><span class="admin-test-result" data-task-result="' + name + '"></span></div></td></tr>';
     };
     return '<form id="enginesForm" autocomplete="off">' +
       '<section class="panel"><div class="panel-head"><h2>OpenAI-compatible providers</h2><button class="btn btn-ghost btn-sm" type="button" data-provider-add>Add provider</button></div>' +
@@ -2445,7 +2451,7 @@
       taskRow("tags", "tags", tasks.tags, "fast classification") +
       taskRow("curator", "curator", tasks.curator, "plan proposals, coming soon") +
       "</tbody></table></div>" +
-      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider.</p></section>' +
+      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider. Test saves the task map and runs a real completion: the first call can take time while the runner loads the model.</p></section>' +
       '<section class="panel"><div class="panel-head"><h2>Storage engine</h2><span class="panel-note">built-in (Rust)</span></div>' +
       '<div class="admin-form-grid">' +
       '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
@@ -3958,6 +3964,27 @@
     return result.control;
   }
 
+  function providerTestModel(provider, control) {
+    const tasks = (control && control.tasks) || {};
+    const names = ["docs", "tags", "curator"];
+    for (const enabledOnly of [true, false]) {
+      for (const name of names) {
+        const task = tasks[name];
+        if (!task || task.provider !== provider.id || !task.model) continue;
+        if (enabledOnly && task.enabled === false) continue;
+        return task.model;
+      }
+    }
+    const catalog = Array.isArray(provider.model_catalog) ? provider.model_catalog.filter(function (m) { return m && m.id; }) : [];
+    const sized = catalog.filter(function (m) { return Number(m.size_bytes) > 0; });
+    if (sized.length) {
+      sized.sort(function (a, b) { return Number(a.size_bytes) - Number(b.size_bytes); });
+      return sized[0].id;
+    }
+    if (catalog.length) return catalog[0].id;
+    return (provider.models && provider.models[0]) || "";
+  }
+
   async function testProvider(button) {
     if (admin.providerBusy) {
       showToast("A provider operation is still running");
@@ -3979,10 +4006,9 @@
     try {
       savedControl = await saveProviderForm();
       const provider = (savedControl.providers || []).find(function (p) { return p.id === name; }) || {};
-      const catalog = Array.isArray(provider.model_catalog) ? provider.model_catalog : [];
-      const model = catalog.length ? catalog[0].id : (provider.models && provider.models[0]) || "";
+      const model = providerTestModel(provider, savedControl);
       const data = await adminApi("/api/admin/providers/test", { method: "POST", body: { provider: name, model: model } });
-      if (result) result.textContent = "OK · " + data.latency_ms + " ms";
+      if (result) result.textContent = "OK · " + (data.model || model) + " · " + data.latency_ms + " ms";
       showToast("Provider reachable");
     } catch (err) {
       const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
@@ -3993,6 +4019,35 @@
         return;
       }
       if (result) result.textContent = "error";
+      showToast(message);
+    } finally {
+      admin.providerBusy = false;
+      button.disabled = false;
+    }
+  }
+
+  async function testTask(button) {
+    if (admin.providerBusy) {
+      showToast("A provider operation is still running");
+      return;
+    }
+    const name = button.dataset.taskTest || "";
+    if (!name) return;
+    const result = document.querySelector('[data-task-result="' + name + '"]');
+    if (result) result.textContent = "testing…";
+    button.disabled = true;
+    admin.providerBusy = true;
+    try {
+      const savedControl = await saveProviderForm();
+      const task = (savedControl.tasks || {})[name] || {};
+      if (!task.provider) throw new Error("choose a provider for the " + name + " task");
+      const data = await adminApi("/api/admin/tasks/test", { method: "POST", body: { task: name } });
+      if (result) result.textContent = "OK · " + data.model + " · " + data.latency_ms + " ms";
+      showToast(name + " task reachable");
+    } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
+      const message = details.length ? details[0] : ((err && err.message) || "Task test failed");
+      if (result) result.textContent = "error: " + message;
       showToast(message);
     } finally {
       admin.providerBusy = false;

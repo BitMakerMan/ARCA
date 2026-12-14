@@ -3,6 +3,30 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.2.2 - 2026-12-14
+
+Task-level model tests and clearer provider tests.
+
+### Added
+
+- **Task Test in Engines**: the Test button in each task row now saves the task
+  map, runs the configured task model through `/api/admin/tasks/test`, and shows
+  the model and latency next to the button. The first call can take time while
+  the runner loads the model.
+
+### Changed
+
+- **Provider Test chooses the model Arca uses**: it prefers an enabled task
+  model assigned to that provider, then any configured task model, then the
+  smallest catalog model. The result names the model that was tested instead of
+  only showing the latency.
+
+### Fixed
+
+- The task Test button was rendered without a click handler and did nothing.
+- The embedded manual now documents `/api/catalog?full=true`; the previous
+  `?full=1` example was rejected by the server.
+
 ## 0.2.1 - 2026-12-14
 
 Provider model discovery and selectable task models.
