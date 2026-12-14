@@ -1747,15 +1747,16 @@
     if (adminRefreshTimer) window.clearInterval(adminRefreshTimer);
     adminRefreshTimer = window.setInterval(function () {
       if (state.view !== "admin" || !admin.ready) return;
+      if (document.hidden) return;
       if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import") return;
       if (admin.tab === "import" && !admin.importJobId) return;
       const active = document.activeElement;
       if (active && $("#adminContent") && $("#adminContent").contains(active) &&
-          /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(active.tagName)) {
+          /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
         return;
       }
       refreshAdminData(true);
-    }, 5000);
+    }, 1500);
   }
 
   async function refreshAdminData(silent) {
@@ -1891,12 +1892,11 @@
       : '<p class="panel-caption">No providers configured. Open <strong>Engines</strong> to add one.</p>';
     const activeHTML = running.length
       ? running.map(function (job) {
-          const progress = job.progress || {};
-          const pct = progress.total ? Math.round((Number(progress.done) || 0) / progress.total * 100) : 0;
+          const pct = jobProgressPct(job);
           return '<div class="admin-active">' +
             '<div class="admin-line"><strong>' + esc(job.title || job.kind) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
-            '<div class="progress"><span style="width:' + pct + '%"></span></div>' +
-            '<p class="panel-caption">' + esc(job.kind) + " · " + pct + "%</p>" +
+            jobProgressBarHTML(job) +
+            '<p class="panel-caption">' + esc(job.kind) + " · " + esc(jobProgressDetail(job) || pct + "%") + "</p>" +
             "</div>";
         }).join("")
       : '<div class="empty-files"><strong>No active jobs</strong><p>The queue is empty.</p></div>';
@@ -2825,6 +2825,13 @@
 
   function adminJobsHTML() {
     const jobs = admin.jobs || [];
+    const active = jobs.filter(isJobActive);
+    const running = active.filter(function (job) { return job.status === "running"; });
+    const queued = active.filter(function (job) { return job.status === "queued"; });
+    const paused = active.filter(function (job) { return job.status === "paused"; });
+    const activeRows = active.length
+      ? active.map(activeJobHTML).join("")
+      : '<div class="empty-files"><strong>Queue empty</strong><p>Downloads, imports, verifications and documentation appear here while they run.</p></div>';
     const planned = (state.items || []).filter(function (item) { return !item.complete; });
     const selected = admin.selectedDownloads || new Set();
     const rows = jobs.length
@@ -2834,7 +2841,7 @@
             "<td>" + jobProgressHTML(job) + "</td>" +
             "<td>" + jobActionsHTML(job) + "</td></tr>";
         }).join("")
-      : '<tr><td colspan="4"><div class="empty-files"><strong>No jobs</strong><p>Queue a download or a scan.</p></div></td></tr>';
+      : '<tr><td colspan="4"><div class="empty-files"><strong>No jobs</strong><p>Queue a download, an import or a scan.</p></div></td></tr>';
     const downloadRows = planned.length
       ? planned.map(function (item) {
           const checked = selected.has(item.id) ? " checked" : "";
@@ -2844,7 +2851,11 @@
             '<span class="download-meta">' + fmtBytes(item.size_bytes) + " · " + esc(item.volume) + " · " + esc(item.tier || "—") + "</span></label>";
         }).join("")
       : '<div class="empty-files"><strong>No planned items</strong><p>Everything planned is already complete.</p></div>';
-    return '<div class="admin-grid">' +
+    return '<section class="panel admin-queue-panel"><div class="panel-head"><h2>Live queue</h2><span class="panel-note">' +
+      fmtNum(running.length) + " running · " + fmtNum(queued.length) + " queued" + (paused.length ? " · " + fmtNum(paused.length) + " paused" : "") + "</span></div>" +
+      '<div class="queue-list">' + activeRows + "</div>" +
+      '<p class="panel-caption">Progress is refreshed every 1.5 seconds while the admin is open. Jobs run one at a time; queued work starts when the current job finishes.</p></section>' +
+      '<div class="admin-grid">' +
       '<section class="panel"><div class="panel-head"><h2>New download</h2><span class="panel-note">' + fmtNum(planned.length) + " planned</span></div>" +
       '<p class="panel-caption">Select items from the same volume. Arca downloads, resumes and verifies with the built-in engine; pause and resume continue from partial files. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
       '<div class="admin-inline"><input class="form-input" id="adminDownloadFilter" value="' + esc(admin.downloadFilter || "") + '" placeholder="Filter by id, repo, tag">' +
@@ -2852,8 +2863,21 @@
       '<div class="download-list">' + downloadRows + "</div>" +
       '<div class="admin-inline spread"><span class="panel-caption" id="downloadSelected">0 selected</span>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-job-verify-all>Verify all complete</button></div></section>' +
-      '<section class="panel admin-jobs-panel"><div class="panel-head"><h2>Queue</h2><span class="panel-note">' + fmtNum(jobs.length) + " jobs</span></div>" +
+      '<section class="panel admin-jobs-panel"><div class="panel-head"><h2>All jobs</h2><span class="panel-note">' + fmtNum(jobs.length) + " jobs</span></div>" +
       '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Status</th><th>Job</th><th>Progress</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
+      "</div>";
+  }
+
+  function isJobActive(job) {
+    return job && (job.status === "running" || job.status === "queued" || job.status === "paused");
+  }
+
+  function activeJobHTML(job) {
+    return '<div class="queue-item">' +
+      '<div class="admin-line"><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span>" +
+      "<strong>" + esc(job.title || job.kind) + '</strong><span class="admin-muted">' + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
+      jobProgressHTML(job) +
+      jobActionsHTML(job) +
       "</div>";
   }
 
@@ -2866,13 +2890,53 @@
   }
 
   function jobProgressHTML(job) {
+    const measured = jobProgressMeasured(job);
+    const indeterminate = job.status === "running" && !measured;
+    const detail = jobProgressDetail(job);
+    const line = [job.stage || "", detail].filter(function (part) { return !!part; }).join(" · ");
+    return '<div class="job-progress">' + jobProgressBarHTML(job, indeterminate) +
+      '<div class="admin-muted">' + esc(line) + "</div>" +
+      (job.message ? '<div class="job-message">' + esc(job.message) + "</div>" : "") + "</div>";
+  }
+
+  function jobProgressBarHTML(job, indeterminate) {
+    const pct = jobProgressPct(job);
+    return '<div class="progress' + (indeterminate ? " indeterminate" : "") + '"><span style="width:' + pct + '%"></span></div>';
+  }
+
+  function jobProgressMeasured(job) {
     const progress = job.progress || {};
+    return (Number(progress.bytes_total) || 0) > 0 || (Number(progress.total) || 0) > 0;
+  }
+
+  function jobProgressPct(job) {
+    const progress = job.progress || {};
+    const bytesTotal = Number(progress.bytes_total) || 0;
+    const bytesDone = Number(progress.bytes_done) || 0;
+    if (bytesTotal > 0) {
+      return Math.max(0, Math.min(100, Math.round(bytesDone / bytesTotal * 100)));
+    }
     const total = Number(progress.total) || 0;
     const done = Number(progress.done) || 0;
-    const pct = total ? Math.min(100, Math.round(done / total * 100)) : (job.status === "done" ? 100 : 0);
-    return '<div class="job-progress"><div class="progress"><span style="width:' + pct + '%"></span></div>' +
-      '<div class="admin-muted">' + esc(job.stage || "") + (total ? " · " + done + "/" + total : "") + "</div>" +
-      (job.message ? '<div class="job-message">' + esc(job.message) + "</div>" : "") + "</div>";
+    if (total > 0) {
+      return Math.max(0, Math.min(100, Math.round(done / total * 100)));
+    }
+    return job.status === "done" ? 100 : 0;
+  }
+
+  function jobProgressDetail(job) {
+    const progress = job.progress || {};
+    const parts = [];
+    const bytesTotal = Number(progress.bytes_total) || 0;
+    if (bytesTotal > 0) {
+      parts.push(fmtBytes(Number(progress.bytes_done) || 0) + " / " + fmtBytes(bytesTotal));
+    }
+    const total = Number(progress.total) || 0;
+    if (total > 0) {
+      parts.push(fmtNum(Number(progress.done) || 0) + " / " + fmtNum(total) + " " + (progress.unit || "items"));
+    }
+    if (!parts.length && job.status === "queued") parts.push("waiting for a free slot");
+    return parts.join(" · ");
   }
 
   function jobActionsHTML(job) {
@@ -3212,8 +3276,9 @@
     const applied = result.result || null;
     const busy = job && (job.status === "queued" || job.status === "running");
     const statusHTML = job
-      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(job.stage || "") + "</strong>" +
-        '<span class="admin-muted">' + esc(job.message || "") + "</span></div>"
+      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(job.title || "Local import") + "</strong>" +
+        '<span class="admin-muted">' + esc(job.kind || "import") + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
+        ((busy || job.status === "failed") ? jobProgressHTML(job) : "")
       : "";
     let resultHTML = '<p class="panel-caption">No import in this session. The preview computes SHA256 and writes nothing.</p>';
     if (plan) {
@@ -3244,7 +3309,9 @@
     } else if (job && job.status === "failed") {
       resultHTML = statusHTML + '<p class="panel-caption">The import was not run. Check the message and try again.</p>';
     } else if (job) {
-      resultHTML = statusHTML + '<p class="panel-caption">Job queued: the result appears here when it finishes. You can also follow it in <strong>Jobs</strong>.</p>';
+      resultHTML = statusHTML + '<p class="panel-caption">' +
+        (job.status === "queued" ? "Waiting in the queue." : "Import in progress; the bar advances while hashing and copying.") +
+        " You can also follow it in <strong>Jobs</strong>.</p>";
     }
     return '<div class="admin-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Import from local archives</h2><span class="panel-note">no download</span></div>' +

@@ -2014,6 +2014,16 @@ select:focus {
 .job-message { color: var(--muted); font-size: 10px; margin-top: 3px; max-width: 440px; overflow-wrap: anywhere; }
 .job-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .job-actions .link-btn { margin: 0; }
+.admin-queue-panel { margin-bottom: 14px; }
+.queue-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.queue-item { border: 1px solid var(--border-soft); border-radius: 12px; padding: 11px 12px; background: rgba(8, 13, 18, 0.35); }
+.queue-item .admin-line { margin-bottom: 2px; }
+.queue-item .job-actions { margin-top: 8px; }
+.progress.indeterminate > span { width: 40% !important; animation: progress-slide 1.4s ease-in-out infinite; }
+@keyframes progress-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
 .tag-cloud { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
 .tag-cloud .tag { font-size: 10.5px; padding: 3px 8px; color: var(--text-soft); background: rgba(45, 212, 191, 0.07); border: 1px solid rgba(45, 212, 191, 0.16); }
 .log-view, .markdown-view {

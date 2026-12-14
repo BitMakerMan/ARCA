@@ -538,17 +538,33 @@ pub async fn hash_file(path: &Path) -> Result<String> {
 }
 
 pub fn hash_file_sync(path: &Path) -> Result<String> {
+    hash_file_sync_with_progress(path, |_| {})
+}
+
+/// Like `hash_file_sync`, but reports the bytes hashed so far about every
+/// 8 MiB. Import jobs use it to show progress on files of many gigabytes.
+pub fn hash_file_sync_with_progress<F>(path: &Path, mut progress: F) -> Result<String>
+where
+    F: FnMut(u64),
+{
     use std::io::Read as _;
     let mut file =
         std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1024 * 1024];
+    let mut done = 0u64;
+    let mut next_report = PROGRESS_STEP;
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        done = done.saturating_add(read as u64);
+        if done >= next_report {
+            progress(done);
+            next_report = done.saturating_add(PROGRESS_STEP);
+        }
     }
     Ok(hex(&hasher.finalize()))
 }

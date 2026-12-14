@@ -103,6 +103,19 @@ pub struct ImportResult {
     pub backup: Option<String>,
 }
 
+/// Progress for one import phase. It stays internal: jobs convert it into the
+/// JSON `Progress` exposed by the admin API.
+#[derive(Debug, Clone, Default)]
+pub struct ImportProgress {
+    /// `hash`, `check`, `copy`, `link`, `move`, `adopt`, `finalize`.
+    pub phase: &'static str,
+    pub path: String,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
 /// Prepares an import: reads the source, computes the SHA256 of each file and
 /// compares the content with existing locks. Writes nothing.
 pub fn plan_import(
@@ -119,6 +132,17 @@ pub fn plan_import_with(
     config_path: &Path,
     options: &ImportOptions,
     cancelled: &dyn Fn() -> bool,
+) -> Result<ImportPlan> {
+    plan_import_with_progress(config, config_path, options, cancelled, &|_| {})
+}
+
+/// Like `plan_import_with`, with progress reports while hashing.
+pub fn plan_import_with_progress(
+    config: &Config,
+    config_path: &Path,
+    options: &ImportOptions,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(ImportProgress),
 ) -> Result<ImportPlan> {
     let id = options.id.trim();
     if id.is_empty() {
@@ -244,6 +268,22 @@ pub fn plan_import_with(
     let mut entries = Vec::with_capacity(files.len());
     let mut fingerprints = std::collections::HashMap::new();
     let mut total_bytes = 0u64;
+    let mut expected_sizes = Vec::with_capacity(files.len());
+    for file in &files {
+        let meta = fs::metadata(&file.path)
+            .with_context(|| format!("cannot read {}", file.path.display()))?;
+        expected_sizes.push(meta.len());
+        total_bytes = total_bytes.saturating_add(meta.len());
+    }
+    progress(ImportProgress {
+        phase: "hash",
+        path: String::new(),
+        files_done: 0,
+        files_total: files.len(),
+        bytes_done: 0,
+        bytes_total: total_bytes,
+    });
+    let mut bytes_hashed = 0u64;
     for (index, file) in files.iter().enumerate() {
         if cancelled() {
             bail!("import cancelled before completing file hashing");
@@ -257,7 +297,16 @@ pub fn plan_import_with(
             file.relative,
             crate::index::human_bytes(before.len())
         );
-        let sha256 = crate::hf::hash_file_sync(&file.path)?;
+        let sha256 = crate::hf::hash_file_sync_with_progress(&file.path, |current| {
+            progress(ImportProgress {
+                phase: "hash",
+                path: file.relative.clone(),
+                files_done: index,
+                files_total: files.len(),
+                bytes_done: bytes_hashed.saturating_add(current.min(before.len())),
+                bytes_total: total_bytes,
+            });
+        })?;
         let after = fs::metadata(&file.path)
             .with_context(|| format!("cannot re-read {}", file.path.display()))?;
         if before.len() != after.len() {
@@ -266,12 +315,23 @@ pub fn plan_import_with(
                 file.path.display()
             );
         }
-        total_bytes += after.len();
+        bytes_hashed = bytes_hashed.saturating_add(after.len());
+        total_bytes = total_bytes
+            .saturating_sub(expected_sizes[index])
+            .saturating_add(after.len());
         fingerprints.insert(file.relative.clone(), (after.len(), modified_ms(&after)));
         entries.push(FileEntry {
             path: file.relative.clone(),
             size: after.len(),
             sha256,
+        });
+        progress(ImportProgress {
+            phase: "hash",
+            path: file.relative.clone(),
+            files_done: index + 1,
+            files_total: files.len(),
+            bytes_done: bytes_hashed,
+            bytes_total: total_bytes,
         });
     }
 
@@ -379,12 +439,37 @@ pub fn apply_import_with(
     force: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ImportResult> {
+    apply_import_with_progress(config, plan, force, cancelled, &|_| {})
+}
+
+/// Like `apply_import_with`, with progress reports while copying and moving.
+pub fn apply_import_with_progress(
+    config: &Config,
+    plan: &ImportPlan,
+    force: bool,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(ImportProgress),
+) -> Result<ImportResult> {
     let volume = config
         .volume(&plan.volume)
         .with_context(|| format!("volume {} not configured", plan.volume))?;
     if volume.read_only {
         bail!("volume {} is read-only", volume.id);
     }
+    let phase = match plan.mode {
+        ImportMode::Adopt => "adopt",
+        ImportMode::Copy => "copy",
+        ImportMode::Hardlink => "link",
+        ImportMode::Move => "move",
+    };
+    progress(ImportProgress {
+        phase,
+        path: String::new(),
+        files_done: 0,
+        files_total: plan.files.len(),
+        bytes_done: 0,
+        bytes_total: plan.total_bytes,
+    });
     if let Some(other) = &plan.duplicate_of {
         if !force {
             return Ok(ImportResult {
@@ -418,14 +503,41 @@ pub fn apply_import_with(
     let mut reused = 0usize;
     let mut moved = 0usize;
     let mut quarantined = Vec::new();
-    for entry in &plan.files {
+    let mut done_bytes = 0u64;
+    for (index, entry) in plan.files.iter().enumerate() {
         if cancelled() {
             bail!(
                 "import cancelled: already moved files remain in place, the lock was not written"
             );
         }
+        let phase = match plan.mode {
+            ImportMode::Adopt => "adopt",
+            ImportMode::Copy => "copy",
+            ImportMode::Hardlink => "link",
+            ImportMode::Move => "move",
+        };
+        let report_done = |done_bytes: u64, phase: &'static str| {
+            progress(ImportProgress {
+                phase,
+                path: entry.path.clone(),
+                files_done: index + 1,
+                files_total: plan.files.len(),
+                bytes_done: done_bytes,
+                bytes_total: plan.total_bytes,
+            });
+        };
         let source_path = resolve_entry_source(plan, entry)?;
         let destination = crate::engine::safe_join(&target_root, &entry.path)?;
+        let mut on_bytes = |current: u64| {
+            progress(ImportProgress {
+                phase,
+                path: entry.path.clone(),
+                files_done: index,
+                files_total: plan.files.len(),
+                bytes_done: done_bytes.saturating_add(current.min(entry.size)),
+                bytes_total: plan.total_bytes,
+            });
+        };
         if plan.mode == ImportMode::Adopt {
             // Files are already in place: only check they have not
             // changed since the preview, without re-reading them.
@@ -434,6 +546,8 @@ pub fn apply_import_with(
             if meta.len() != entry.size {
                 bail!("{} changed after the preview: retry", source_path.display());
             }
+            done_bytes = done_bytes.saturating_add(entry.size);
+            report_done(done_bytes, phase);
             continue;
         }
         if let Some(parent) = destination.parent() {
@@ -443,8 +557,24 @@ pub fn apply_import_with(
         let mut destination_ready = false;
         if destination.exists() {
             let meta = fs::metadata(&destination)?;
-            if meta.len() == entry.size && crate::hf::hash_file_sync(&destination)? == entry.sha256
-            {
+            let matches = if meta.len() == entry.size {
+                let current = done_bytes;
+                let mut check_bytes = |value: u64| {
+                    progress(ImportProgress {
+                        phase: "check",
+                        path: entry.path.clone(),
+                        files_done: index,
+                        files_total: plan.files.len(),
+                        bytes_done: current.saturating_add(value.min(entry.size)),
+                        bytes_total: plan.total_bytes,
+                    });
+                };
+                crate::hf::hash_file_sync_with_progress(&destination, &mut check_bytes)?
+                    == entry.sha256
+            } else {
+                false
+            };
+            if matches {
                 reused += 1;
                 destination_ready = true;
             } else {
@@ -468,13 +598,15 @@ pub fn apply_import_with(
                     .with_context(|| format!("removal of {}", source_path.display()))?;
                 moved += 1;
             }
+            done_bytes = done_bytes.saturating_add(entry.size);
+            report_done(done_bytes, phase);
             continue;
         }
         match plan.mode {
             ImportMode::Adopt => unreachable!(),
             ImportMode::Copy => {
                 verify_fingerprint(plan, &source_path, entry)?;
-                copy_verified(&source_path, &destination, entry)?;
+                copy_verified_with(&source_path, &destination, entry, &mut on_bytes)?;
                 copied += 1;
             }
             ImportMode::Hardlink => {
@@ -499,14 +631,24 @@ pub fn apply_import_with(
             }
             ImportMode::Move => {
                 verify_fingerprint(plan, &source_path, entry)?;
-                move_verified(&source_path, &destination, entry)?;
+                move_verified_with(&source_path, &destination, entry, &mut on_bytes)?;
                 moved += 1;
             }
         }
+        done_bytes = done_bytes.saturating_add(entry.size);
+        report_done(done_bytes, phase);
     }
     if plan.mode == ImportMode::Move && moved > 0 {
         prune_empty_dirs(&plan.source_path);
     }
+    progress(ImportProgress {
+        phase: "finalize",
+        path: String::new(),
+        files_done: plan.files.len(),
+        files_total: plan.files.len(),
+        bytes_done: plan.total_bytes,
+        bytes_total: plan.total_bytes,
+    });
 
     let mut lock = Lock {
         id: plan.id.clone(),
@@ -708,7 +850,12 @@ fn verify_fingerprint(plan: &ImportPlan, source: &Path, entry: &FileEntry) -> Re
 /// Moves a file inside the volume. Same disk: rename, without rewriting
 /// bytes. Different disks: verified copy and source removal only after
 /// the target is complete.
-fn move_verified(source: &Path, destination: &Path, entry: &FileEntry) -> Result<()> {
+fn move_verified_with(
+    source: &Path,
+    destination: &Path,
+    entry: &FileEntry,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
     let before = fs::metadata(source).with_context(|| format!("reading {}", source.display()))?;
     let temp = temp_path(destination);
     let _ = fs::remove_file(&temp);
@@ -740,7 +887,7 @@ fn move_verified(source: &Path, destination: &Path, entry: &FileEntry) -> Result
             Ok(())
         }
         Err(err) if is_cross_device(&err) => {
-            copy_verified(source, destination, entry).with_context(|| {
+            copy_verified_with(source, destination, entry, progress).with_context(|| {
                 format!(
                     "cross-disk copy of {} to {}",
                     source.display(),
@@ -797,7 +944,13 @@ fn enclosing_archive(source: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn copy_verified(source: &Path, destination: &Path, entry: &FileEntry) -> Result<()> {
+fn copy_verified_with(
+    source: &Path,
+    destination: &Path,
+    entry: &FileEntry,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
+    const REPORT_STEP: u64 = 8 * 1024 * 1024;
     let temp = temp_path(destination);
     let result = (|| -> Result<()> {
         let mut reader =
@@ -807,6 +960,7 @@ fn copy_verified(source: &Path, destination: &Path, entry: &FileEntry) -> Result
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 1024 * 1024];
         let mut written = 0u64;
+        let mut next_report = REPORT_STEP;
         loop {
             let read = reader
                 .read(&mut buffer)
@@ -819,6 +973,10 @@ fn copy_verified(source: &Path, destination: &Path, entry: &FileEntry) -> Result
                 .write_all(&buffer[..read])
                 .with_context(|| format!("writing {}", temp.display()))?;
             written += read as u64;
+            if written >= next_report {
+                progress(written);
+                next_report = written.saturating_add(REPORT_STEP);
+            }
         }
         writer.flush().context("copy flush")?;
         drop(writer);
@@ -1117,6 +1275,42 @@ mod tests {
         let result = apply_import(&config, &plan, false).unwrap();
         assert_eq!(result.copied, 0);
         assert_eq!(result.reused, 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_reports_byte_progress() {
+        let base = unique_dir("progress");
+        let config = demo_config(&base, false);
+        let source = base.join("external/progress");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("model.gguf"), vec![6u8; 9 * 1024 * 1024]).unwrap();
+        let opts = options(ImportMode::Copy, &source, Some("01_modelli/progress"));
+        let reports = std::sync::Mutex::new(Vec::new());
+        let plan = plan_import_with_progress(
+            &config,
+            &base.join("arca.toml"),
+            &opts,
+            &|| false,
+            &|update| reports.lock().unwrap().push(update),
+        )
+        .unwrap();
+        let result = apply_import_with_progress(&config, &plan, false, &|| false, &|update| {
+            reports.lock().unwrap().push(update)
+        })
+        .unwrap();
+        assert_eq!(result.copied, 1);
+        let reports = reports.into_inner().unwrap();
+        assert!(reports.iter().any(|entry| entry.phase == "hash"));
+        assert!(reports
+            .iter()
+            .any(|entry| entry.phase == "copy" && entry.bytes_done > 8 * 1024 * 1024));
+        let last = reports.last().unwrap();
+        assert_eq!(last.phase, "finalize");
+        assert_eq!(last.files_done, 1);
+        assert_eq!(last.files_total, 1);
+        assert_eq!(last.bytes_done, plan.total_bytes);
+        assert_eq!(last.bytes_total, plan.total_bytes);
         let _ = fs::remove_dir_all(&base);
     }
 

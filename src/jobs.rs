@@ -34,6 +34,11 @@ pub struct Progress {
     pub done: usize,
     pub total: usize,
     pub unit: String,
+    /// Overall bytes for phases that know them (local import).
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(default)]
+    pub bytes_total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +243,18 @@ impl JobManager {
             "index" => "Index rebuild".to_string(),
             "docs" => format!("Documentation for {} items", item_ids.len()),
             "import_scan" => "Local source scan".to_string(),
+            "import" => {
+                let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                let mode = params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("import");
+                if id.is_empty() {
+                    format!("Local import ({mode})")
+                } else {
+                    format!("Import {id} ({mode})")
+                }
+            }
             _ => kind.to_string(),
         };
         let job = Job {
@@ -540,6 +557,8 @@ impl JobManager {
                 done: 0,
                 total: total_items.max(1),
                 unit: "items".to_string(),
+                bytes_done: 0,
+                bytes_total: 0,
             });
         });
         let options = DownloadOptions {
@@ -610,6 +629,8 @@ impl JobManager {
                     done: update.files_done,
                     total: update.files_total.max(1),
                     unit: "file".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
                 });
             });
         });
@@ -636,6 +657,8 @@ impl JobManager {
                 done: total_items,
                 total: total_items.max(1),
                 unit: "items".to_string(),
+                bytes_done: 0,
+                bytes_total: 0,
             });
         });
         if report.failed > 0 {
@@ -676,6 +699,8 @@ impl JobManager {
                 done: 0,
                 total: total_items.max(1),
                 unit: "items".to_string(),
+                bytes_done: 0,
+                bytes_total: 0,
             });
         });
         let manager = self.clone();
@@ -712,6 +737,8 @@ impl JobManager {
                     done: current,
                     total: total_items.max(1),
                     unit: "items".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
                 });
             });
         });
@@ -785,6 +812,8 @@ impl JobManager {
                     done: index,
                     total,
                     unit: "items".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
                 });
             });
             let control = self.control.read().await.clone();
@@ -804,6 +833,8 @@ impl JobManager {
                 done: total,
                 total,
                 unit: "items".to_string(),
+                bytes_done: 0,
+                bytes_total: 0,
             });
         });
         if proposals.is_empty() && !errors.is_empty() {
@@ -859,7 +890,7 @@ impl JobManager {
         }
     }
 
-    async fn run_import(&self, job: &Job) -> Outcome {
+    async fn run_import(self: &Arc<Self>, job: &Job) -> Outcome {
         let source = job
             .params
             .get("source")
@@ -917,6 +948,21 @@ impl JobManager {
         };
         let dry_run = param_bool(&job.params, "dry_run");
         let force = param_bool(&job.params, "force");
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "\n=== Arca import ===\n{}\nkind: {}\nmode: {}\nsource: {}\ntarget: {}\n\n",
+                now_rfc(),
+                options.kind.as_deref().unwrap_or("manual"),
+                mode.label(),
+                source,
+                options.target.as_deref().unwrap_or("(adopt)"),
+            ),
+        );
         let token = Arc::new(AtomicBool::new(false));
         self.cancellations
             .lock()
@@ -928,18 +974,107 @@ impl JobManager {
         }
         self.update(&job.id, |entry| {
             entry.stage = if dry_run {
-                "import preview".to_string()
+                "preview".to_string()
             } else {
-                "import".to_string()
+                "hashing".to_string()
             };
             entry.message = format!("{} · {}", mode.label(), source);
+            entry.progress = Some(Progress {
+                done: 0,
+                total: 0,
+                unit: "files".to_string(),
+                bytes_done: 0,
+                bytes_total: 0,
+            });
         });
         let config = self.config.clone();
         let config_path = self.config_path.clone();
         let cancel = token.clone();
+        let manager = self.clone();
+        let job_id = job.id.clone();
+        let log_progress = log_path.clone();
+        let log = log_path.clone();
+        let state = Arc::new(Mutex::new(ImportLogState::new()));
+        let progress: Arc<dyn Fn(import::ImportProgress) + Send + Sync> = Arc::new(move |update| {
+            let pct = update
+                .bytes_done
+                .min(update.bytes_total)
+                .saturating_mul(100)
+                .checked_div(update.bytes_total)
+                .or_else(|| {
+                    update
+                        .files_done
+                        .min(update.files_total)
+                        .saturating_mul(100)
+                        .checked_div(update.files_total)
+                        .map(|value| value as u64)
+                })
+                .unwrap_or(0) as i32;
+            let should_update = {
+                let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
+                let phase_changed = state.phase != update.phase;
+                let file_completed = update.files_done > state.files_done;
+                let finished = update.bytes_total > 0
+                    && update.bytes_done >= update.bytes_total
+                    && update.files_done >= update.files_total;
+                let due = phase_changed
+                    || file_completed
+                    || finished
+                    || state.last_update.elapsed() >= Duration::from_secs(1);
+                if due {
+                    state.phase = update.phase;
+                    state.files_done = update.files_done;
+                    state.last_update = Instant::now();
+                    if (phase_changed || file_completed)
+                        && !update.path.is_empty()
+                        && update.files_done > 0
+                    {
+                        append_log(
+                            &log_progress,
+                            &format!(
+                                "  [{} {}/{}] {} ({}%)\n",
+                                update.phase,
+                                update.files_done,
+                                update.files_total,
+                                update.path,
+                                pct
+                            ),
+                        );
+                    }
+                }
+                due
+            };
+            if !should_update {
+                return;
+            }
+            manager.update(&job_id, |entry| {
+                if entry.status != JobStatus::Running {
+                    return;
+                }
+                entry.stage = import_stage(update.phase).to_string();
+                entry.message = if update.path.is_empty() {
+                    format!("{} / {} files", update.files_done, update.files_total)
+                } else {
+                    crate::llm::truncate(&format!("{} ({}%)", update.path, pct), 180)
+                };
+                entry.progress = Some(Progress {
+                    done: update.files_done,
+                    total: update.files_total.max(1),
+                    unit: "files".to_string(),
+                    bytes_done: update.bytes_done,
+                    bytes_total: update.bytes_total,
+                });
+            });
+        });
         let planned = tokio::task::spawn_blocking(move || -> Result<Value> {
             let check = || cancel.load(Ordering::SeqCst);
-            let plan = import::plan_import_with(&config, &config_path, &options, &check)?;
+            let plan = import::plan_import_with_progress(
+                &config,
+                &config_path,
+                &options,
+                &check,
+                progress.as_ref(),
+            )?;
             let sample: Vec<Value> = plan
                 .files
                 .iter()
@@ -963,15 +1098,46 @@ impl JobManager {
                 "file_sample": sample,
             });
             if dry_run {
+                append_log(
+                    &log,
+                    &format!(
+                        "Preview: {} files, {}\n",
+                        plan.files.len(),
+                        crate::index::human_bytes(plan.total_bytes)
+                    ),
+                );
                 return Ok(json!({ "dry_run": true, "plan": summary }));
             }
             let result = if plan.mode == ImportMode::Move {
                 // After the first rename, move is no longer atomic: canceling it
                 // would leave the source half-finished. Once started, it runs to completion.
-                import::apply_import(&config, &plan, force)?
+                import::apply_import_with_progress(
+                    &config,
+                    &plan,
+                    force,
+                    &|| false,
+                    progress.as_ref(),
+                )?
             } else {
-                import::apply_import_with(&config, &plan, force, &check)?
+                import::apply_import_with_progress(
+                    &config,
+                    &plan,
+                    force,
+                    &check,
+                    progress.as_ref(),
+                )?
             };
+            append_log(
+                &log,
+                &format!(
+                    "\nImport complete: {} files, {} copied, {} moved, {} reused, {}.\n",
+                    result.files,
+                    result.copied,
+                    result.moved,
+                    result.reused,
+                    crate::index::human_bytes(result.bytes)
+                ),
+            );
             Ok(json!({ "dry_run": false, "plan": summary, "result": result }))
         })
         .await;
@@ -982,13 +1148,17 @@ impl JobManager {
                 if let Some(outcome) = self.interrupted_outcome(&job.id) {
                     return outcome;
                 }
-                return Outcome::Failed(format!("{err:#}"));
+                let message = format!("{err:#}");
+                append_log(&log_path, &format!("ERROR: {message}\n"));
+                return Outcome::Failed(message);
             }
             Err(err) => {
                 if let Some(outcome) = self.interrupted_outcome(&job.id) {
                     return outcome;
                 }
-                return Outcome::Failed(format!("import interrupted: {err}"));
+                let message = format!("import interrupted: {err}");
+                append_log(&log_path, &format!("ERROR: {message}\n"));
+                return Outcome::Failed(message);
             }
         };
         if !dry_run {
@@ -1136,6 +1306,35 @@ impl ProgressLogState {
             pct: -1,
             last_update: Instant::now(),
         }
+    }
+}
+
+struct ImportLogState {
+    phase: &'static str,
+    files_done: usize,
+    last_update: Instant,
+}
+
+impl ImportLogState {
+    fn new() -> Self {
+        Self {
+            phase: "",
+            files_done: 0,
+            last_update: Instant::now(),
+        }
+    }
+}
+
+fn import_stage(phase: &str) -> &'static str {
+    match phase {
+        "hash" => "hashing",
+        "check" => "checking existing files",
+        "copy" => "copying",
+        "link" => "linking",
+        "move" => "moving",
+        "adopt" => "registering",
+        "finalize" => "finalizing",
+        _ => "import",
     }
 }
 
