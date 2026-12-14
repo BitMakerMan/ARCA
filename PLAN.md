@@ -262,7 +262,7 @@ Status: not implemented. The lock format already reserves `piece_size` and
 
 ## Next milestone — 0.3.0: bilingual interface and documentation (planned)
 
-This milestone is **not part of 0.2.0**. In 0.2.0 the web interface is
+This milestone is **not part of 0.2.x**. In 0.2.x the web interface is
 English-only and generated documentation is English by default. There is no
 language switch and no second published variant. The 0.3.0 release milestone is
 independent of the phase order: Phase 6 remains the final phase.
@@ -324,9 +324,9 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.0** is the current release. It is a portable, empty-start server with
-  the native engine, admin console, job queue, documentation pipeline, and
-  folder browser.
+- **0.2.1** is the current release. It is a portable, empty-start server with
+  the native engine, admin console, job queue, documentation pipeline, model
+  discovery, and folder browser.
 - **Phase 0 complete:** manifest and lock contracts in Rust, `config` / `state` /
   `archivio` layout, `init`, and first start with an empty manifest.
 - **Phase 1 complete:** native `plan` and `verify`; native Hugging Face
@@ -347,55 +347,55 @@ independent of the phase order: Phase 6 remains the final phase.
   single-writer protection. Service and container packaging are pending.
 - **Phase 6 not started.**
 - **0.3.0 planned:** Italian/English interface switch and bilingual generated
-  documentation, with per-language review. Not available in 0.2.0.
+  documentation, with per-language review. Not available in 0.2.x.
 
-## Next session - Engines model picker
+## Engines model picker (implemented in 0.2.1)
 
-Today a provider stores a free-text `models` field. The **Models** button fills
-it with a comma-separated list, and the **Task → model** rows are free-text
-inputs. This is error-prone and hides what each model can do.
+A provider used to store only a free-text `models` field and the task model
+rows were free-text inputs. That is error-prone and hides what each model can
+do. The 0.2.1 implementation:
 
-Goal: connect to a runner/provider once and choose models from a list.
+- **Discovery:** saving, testing, or connecting a provider fetches its model
+  list automatically; **Refresh models** is always available.
+- **Model picker:** the provider card shows a readable list with badges.
+  **Task → model** is a select populated from the chosen provider. A configured
+  model missing from the current list stays visible as
+  `(not in current list)`; there is no custom-ID field in the normal flow.
+- **Capabilities:** per-model context window, max output, text/vision/audio,
+  tools, reasoning, JSON, embeddings, parameter size, quantization, family, and
+  size when exposed.
+- **Sources:** OpenAI-compatible `/v1/models` metadata; for Ollama
+  `/api/tags` plus `/api/show` (`capabilities`, `model_info`, context length,
+  parameter size, quantization); OpenRouter-style `context_length`,
+  `architecture`, and `supported_parameters`.
+- **Cache:** per-provider `model_catalog` and `models_fetched_at` in
+  `control.json`. The catalog is metadata only, survives restarts, and is
+  preserved across form saves while the base URL is unchanged.
+- **Efficiency:** one request per provider per refresh, probes run in
+  parallel, `/api/show` failures are bounded, and the catalog is capped at 200
+  entries. No fetch on render or keystroke.
+- **API:** `/api/admin/providers/models` returns structured `catalog` entries
+  alongside the compatible `models: string[]`, plus `source`, `fetched_at`,
+  and `warnings`.
 
-- **Discovery:** when a provider is saved, tested, or connected, fetch its
-  model list automatically. Keep an explicit **Refresh models** action.
-- **Model picker:** replace the comma-separated field with a readable list or
-  select. In **Task → model**, use a select populated from the selected
-  provider; remove free-text typing from the normal flow, with a custom-ID
-  escape hatch only if a provider needs it.
-- **Capabilities:** show per-model badges/details: context window, max output,
-  text/vision/audio input, tool calling, reasoning, JSON/schema output,
-  embeddings, parameter size, quantization, and family when the provider
-  exposes them.
-- **Sources:** parse OpenAI-compatible `/v1/models` metadata when present;
-  for Ollama read `/api/tags` plus `/api/show` (`capabilities`, `model_info`,
-  context length, parameter size, quantization); accept OpenRouter-style
-  `context_length`, `architecture`, and `supported_parameters`.
-- **Cache:** store discovered metadata per provider with `fetched_at` in
-  `control.json`, so it survives restarts and feeds all three tasks from one
-  fetch. Refresh on demand; never store prompts, responses, or secrets.
-- **Efficiency:** one request per provider per refresh, no fetch on every
-  render or keystroke, no blocking page load, bounded list size, and clear
-  loading/empty/error states.
-- **API:** extend `/api/admin/providers/models` with structured objects
-  (`id`, `capabilities`, `context_length`, `metadata`) while keeping the
-  existing `models: string[]` field for compatibility.
-- **Tests:** response parsing and capability normalization for OpenAI and
-  Ollama shapes; UI smoke test that the task dropdown is populated and
-  persists the selected model; CI green on Ubuntu and Windows.
+Validation so far: local Ollama discovery returned 29 models in about one
+second with `source=ollama+openai` and no warnings; the catalog persisted
+across save, reload, restart, and a direct `PUT` without cache fields. A
+headless Chrome test verified the model list, capability badges for
+`qwen3.8:27b` (`text`, `vision`, `tools`, `reasoning`), 30 task options,
+saving and reloading all three task models, provider-switch reset, a failed
+refresh against an unreachable URL, recovery, and no JavaScript errors or
+horizontal overflow.
 
-Done when: add a runner, press **Connect/Refresh**, pick a model for docs,
-tags, and curator from a dropdown, see its capabilities, save, and never type
-a model ID by hand.
+### Remote runner check (pending)
 
-### Test environment for tomorrow
-
-- The server at `192.168.1.213` will stay on with Ollama running.
+- The server at `192.168.1.213` was unreachable during this session
+  (ICMP and TCP 11434 failed). When it is back, use the same read-only checks.
 - OpenAI-compatible base URL: `http://192.168.1.213:11434/v1`; native Ollama
   API for capabilities: `http://192.168.1.213:11434`.
-- Use it to validate connection, automatic `/models` discovery, the model
-  picker, capabilities from `/api/tags` and `/api/show`, refresh/error states,
-  and persistence after restarting Arca.
+- Validate connection, automatic `/models` discovery, the model picker,
+  capabilities from `/api/tags` and `/api/show`, refresh/error states, and
+  persistence after restarting Arca.
 - Read-only tests only: list and show models. Do not pull, delete, or modify
   models on the runner without explicit confirmation.
 - Keep Arca bound to `127.0.0.1:8080`; do not expose the admin plane to the

@@ -60,7 +60,7 @@ against the `Host` header. Arca does not enable permissive CORS.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -264,6 +264,62 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
+
+### Provider model discovery
+
+`POST /providers/models` fetches the catalog exposed by a configured provider
+and caches it in `control.json` with a `fetched_at` timestamp. It reads only
+model metadata; it never sends prompts or starts a download.
+
+```json
+{"provider": "ollama"}
+```
+
+The response keeps `models` as a string array for compatibility and adds
+structured entries in `catalog`:
+
+```json
+{
+  "ok": true,
+  "provider": "ollama",
+  "source": "ollama+openai",
+  "fetched_at": "2026-12-14T08:16:48Z",
+  "count": 29,
+  "models": ["qwen3.8:27b"],
+  "catalog": [
+    {
+      "id": "qwen3.8:27b",
+      "name": "qwen3.8:27b",
+      "family": "qwen35",
+      "parameter_size": "27.3B",
+      "quantization": "Q4_K_M",
+      "context_length": 262144,
+      "max_output": 32768,
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "capabilities": ["text", "vision", "tools", "reasoning"],
+      "size_bytes": 17700000000,
+      "source": "ollama"
+    }
+  ],
+  "warnings": [],
+  "control": {}
+}
+```
+
+- Discovery probes the OpenAI-compatible `/models` endpoint and, for local or
+  Ollama hosts, the native `/api/tags` plus `/api/show` endpoints in parallel.
+  `source` reports which probes answered, for example `ollama+openai`,
+  `openai`, or `ollama`.
+- Fields the provider does not expose are omitted. `warnings` lists partial
+  failures such as a per-model `/api/show` error while the list itself
+  succeeded.
+- The cached catalog is stored per provider as `model_catalog` and
+  `models_fetched_at`. A normal `PUT /control` that omits these fields keeps
+  the previous cache while the provider ID and base URL are unchanged; a
+  changed base URL invalidates it.
+- Discovery is on demand or on **Connect/Refresh models** in the admin UI. It
+  is not run on page render or on every control save.
 
 ### Plan preview
 

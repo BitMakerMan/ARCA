@@ -294,6 +294,7 @@ async fn put_control(State(state): State<AppState>, Json(body): Json<Value>) -> 
         Err(err) => return bad(format!("invalid configuration: {err}")),
     };
     next.merge_secrets(&previous);
+    next.merge_discovery(&previous);
     next.normalize_paths(&state.config);
     let errors = next.validate();
     if !errors.is_empty() {
@@ -327,13 +328,38 @@ async fn provider_models(State(state): State<AppState>, Json(body): Json<Value>)
     let Some((provider, key)) = provider_by_id(&state, id).await else {
         return bad(format!("provider {id} not found"));
     };
-    match llm::list_models(&provider, key.as_deref()).await {
-        Ok(models) => ok(json!({
-            "ok": true,
-            "provider": provider.id,
-            "models": models,
-            "count": models.len(),
-        })),
+    match llm::discover_models(&provider, key.as_deref()).await {
+        Ok(catalog) => {
+            let fetched_at = catalog.fetched_at.clone();
+            let mut next = state.control.read().await.clone();
+            let Some(current) = next.provider(&provider.id) else {
+                return bad(format!("provider {id} was removed during discovery"));
+            };
+            if current.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/') {
+                return bad("provider changed during discovery; retry");
+            }
+            next.set_model_catalog(&provider.id, catalog.models.clone(), fetched_at.clone());
+            if let Err(err) = next.save(&state.config) {
+                return internal(format!("failed to save model catalog: {err:#}"));
+            }
+            *state.control.write().await = next.clone();
+            let models: Vec<String> = catalog
+                .models
+                .iter()
+                .map(|model| model.id.clone())
+                .collect();
+            ok(json!({
+                "ok": true,
+                "provider": provider.id,
+                "source": catalog.source,
+                "fetched_at": fetched_at,
+                "models": models,
+                "count": catalog.models.len(),
+                "catalog": catalog.models,
+                "warnings": catalog.warnings,
+                "control": next.masked(),
+            }))
+        }
         Err(err) => bad(format!("{err:#}")),
     }
 }

@@ -43,10 +43,44 @@ pub struct Provider {
     pub api_key_env: String,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_catalog: Vec<ModelInfo>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub models_fetched_at: String,
     #[serde(default)]
     pub allow_private: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+/// Normalized model metadata discovered from a provider. The catalog is
+/// cached in `control.json` so the task picker can populate without hitting
+/// the provider on every render.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parameter_size: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quantization: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 fn default_provider_kind() -> String {
@@ -55,6 +89,17 @@ fn default_provider_kind() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn normalize_labels(values: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in values {
+        let value = value.trim().to_lowercase();
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +309,8 @@ impl Control {
                 api_key: String::new(),
                 api_key_env: String::new(),
                 models: Vec::new(),
+                model_catalog: Vec::new(),
+                models_fetched_at: String::new(),
                 allow_private: true,
                 enabled: true,
             });
@@ -297,13 +344,46 @@ impl Control {
             if provider.name.trim().is_empty() {
                 provider.name = provider.id.clone();
             }
-            provider.models = provider
-                .models
-                .iter()
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty())
+            provider.models = {
+                let mut seen = HashSet::new();
+                provider
+                    .models
+                    .iter()
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty() && seen.insert(m.clone()))
+                    .collect()
+            };
+            provider.model_catalog = provider
+                .model_catalog
+                .iter_mut()
+                .filter_map(|model| {
+                    model.id = model.id.trim().to_string();
+                    if model.id.is_empty() {
+                        return None;
+                    }
+                    model.name = model.name.trim().to_string();
+                    model.family = model.family.trim().to_string();
+                    model.parameter_size = model.parameter_size.trim().to_string();
+                    model.quantization = model.quantization.trim().to_string();
+                    model.source = model.source.trim().to_string();
+                    model.capabilities = normalize_labels(&model.capabilities);
+                    model.input_modalities = normalize_labels(&model.input_modalities);
+                    model.output_modalities = normalize_labels(&model.output_modalities);
+                    Some(model.clone())
+                })
                 .collect();
-            provider.models.dedup();
+            provider
+                .model_catalog
+                .sort_by_key(|a| a.id.trim().to_lowercase());
+            provider.model_catalog.dedup_by(|a, b| a.id == b.id);
+            provider.model_catalog.truncate(200);
+            if !provider.model_catalog.is_empty() {
+                provider.models = provider
+                    .model_catalog
+                    .iter()
+                    .map(|model| model.id.clone())
+                    .collect();
+            }
         }
         for task in [
             &mut self.tasks.docs,
@@ -444,6 +524,46 @@ impl Control {
         }
     }
 
+    /// Preserve a discovered catalog when the browser saves the Engines form
+    /// without sending the cache fields. A changed base URL invalidates it.
+    pub fn merge_discovery(&mut self, previous: &Control) {
+        for provider in &mut self.providers {
+            if !provider.model_catalog.is_empty() {
+                continue;
+            }
+            let Some(old) = previous.provider(&provider.id) else {
+                continue;
+            };
+            if old.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/') {
+                continue;
+            }
+            provider.model_catalog = old.model_catalog.clone();
+            provider.models_fetched_at = old.models_fetched_at.clone();
+            if provider.models.is_empty() {
+                provider.models = old.models.clone();
+            }
+        }
+    }
+
+    /// Replace the cached catalog after a successful provider discovery.
+    pub fn set_model_catalog(
+        &mut self,
+        provider_id: &str,
+        catalog: Vec<ModelInfo>,
+        fetched_at: String,
+    ) {
+        let Some(provider) = self
+            .providers
+            .iter_mut()
+            .find(|provider| provider.id == provider_id)
+        else {
+            return;
+        };
+        provider.models = catalog.iter().map(|model| model.id.clone()).collect();
+        provider.model_catalog = catalog;
+        provider.models_fetched_at = fetched_at;
+    }
+
     pub fn key_for(&self, provider: &Provider) -> Option<String> {
         if !provider.api_key.trim().is_empty() {
             return Some(provider.api_key.trim().to_string());
@@ -471,4 +591,102 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     }
     std::fs::rename(&tmp, path).with_context(|| format!("cannot rename {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn control(value: Value) -> Control {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn preserves_discovered_catalog_when_base_is_unchanged() {
+        let previous = control(json!({
+            "providers": [{
+                "id": "ollama",
+                "base_url": "http://192.168.1.213:11434/v1",
+                "models": ["qwen3:8b"],
+                "models_fetched_at": "2026-12-14T08:00:00Z",
+                "model_catalog": [{
+                    "id": "qwen3:8b",
+                    "family": "qwen3",
+                    "parameter_size": "8.2B",
+                    "capabilities": ["text", "tools"]
+                }]
+            }]
+        }));
+        let mut next = control(json!({
+            "providers": [{
+                "id": "ollama",
+                "base_url": "http://192.168.1.213:11434/v1/"
+            }]
+        }));
+
+        next.merge_discovery(&previous);
+
+        assert_eq!(next.providers[0].models, vec!["qwen3:8b"]);
+        assert_eq!(next.providers[0].model_catalog.len(), 1);
+        assert_eq!(
+            next.providers[0].model_catalog[0].capabilities,
+            vec!["text", "tools"]
+        );
+        assert_eq!(next.providers[0].models_fetched_at, "2026-12-14T08:00:00Z");
+    }
+
+    #[test]
+    fn drops_stale_catalog_when_base_url_changes() {
+        let previous = control(json!({
+            "providers": [{
+                "id": "ollama",
+                "base_url": "http://192.168.1.213:11434/v1",
+                "models": ["qwen3:8b"],
+                "models_fetched_at": "2026-12-14T08:00:00Z",
+                "model_catalog": [{ "id": "qwen3:8b" }]
+            }]
+        }));
+        let mut next = control(json!({
+            "providers": [{
+                "id": "ollama",
+                "base_url": "http://192.168.1.214:11434/v1"
+            }]
+        }));
+
+        next.merge_discovery(&previous);
+
+        assert!(next.providers[0].models.is_empty());
+        assert!(next.providers[0].model_catalog.is_empty());
+        assert!(next.providers[0].models_fetched_at.is_empty());
+    }
+
+    #[test]
+    fn set_model_catalog_updates_models_and_timestamp() {
+        let mut control = control(json!({
+            "providers": [{ "id": "runner", "base_url": "http://127.0.0.1:11434/v1" }]
+        }));
+        let catalog = vec![
+            ModelInfo {
+                id: "b:latest".to_string(),
+                capabilities: vec!["text".to_string()],
+                ..ModelInfo::default()
+            },
+            ModelInfo {
+                id: "a:latest".to_string(),
+                ..ModelInfo::default()
+            },
+        ];
+
+        control.set_model_catalog("runner", catalog, "2026-12-14T09:00:00Z".to_string());
+
+        assert_eq!(control.providers[0].models, vec!["b:latest", "a:latest"]);
+        assert_eq!(control.providers[0].model_catalog.len(), 2);
+        assert_eq!(
+            control.providers[0].models_fetched_at,
+            "2026-12-14T09:00:00Z"
+        );
+        control.set_model_catalog("missing", Vec::new(), String::new());
+        assert_eq!(control.providers[0].model_catalog.len(), 2);
+    }
 }

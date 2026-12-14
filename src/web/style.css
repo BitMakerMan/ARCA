@@ -1998,6 +1998,21 @@ select:focus {
 .provider-actions .btn { margin: 0; }
 .provider-foot { display: flex; align-items: center; gap: 16px; margin-top: 10px; flex-wrap: wrap; }
 .admin-test-result { margin-left: auto; color: var(--dim); font-size: 10.5px; }
+.provider-models { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.provider-models-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; }
+.model-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.model-row { border: 1px solid var(--border-soft); border-radius: 9px; padding: 8px 10px; background: rgba(255, 255, 255, 0.015); }
+.model-row-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.model-row-head strong { overflow-wrap: anywhere; }
+.model-meta { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
+.model-caps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+.model-badge { display: inline-block; border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; color: var(--text-soft); font-size: 9px; line-height: 16px; letter-spacing: 0.05em; text-transform: uppercase; }
+.model-badge.vision { color: var(--blue); border-color: var(--blue-soft); background: var(--blue-soft); }
+.model-badge.tools { color: var(--accent-2); border-color: var(--accent-line); background: var(--accent-soft); }
+.model-badge.reasoning { color: var(--violet); border-color: var(--violet-soft); background: var(--violet-soft); }
+.model-badge.json { color: var(--amber); border-color: var(--amber-soft); background: var(--amber-soft); }
+.model-badge.embedding { color: var(--green); border-color: rgba(74, 222, 128, 0.22); background: rgba(74, 222, 128, 0.08); }
+.model-badge.audio { color: var(--text-soft); border-color: var(--border); background: var(--panel-2); }
 .admin-savebar { position: sticky; bottom: 10px; display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px; background: rgba(11, 17, 24, 0.94); backdrop-filter: blur(10px); z-index: 5; }
 .admin-savebar .btn { margin: 0; }
 

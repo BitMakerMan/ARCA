@@ -762,10 +762,17 @@ const INDEX_HTML: &str = include_str!("web/index.html");
 const INDEX_CSS: &str = include_str!("web/style.css");
 const INDEX_JS: &str = include_str!("web/app.js");
 
-async fn index_page() -> Html<String> {
-    Html(
+async fn index_page() -> Response {
+    let mut response = Html(
         INDEX_HTML
             .replace("/*{{CSS}}*/", INDEX_CSS)
             .replace("/*{{JS}}*/", INDEX_JS),
     )
+    .into_response();
+    // The HTML carries the whole UI. Do not let a browser keep an older build
+    // in its heuristic cache after the executable is upgraded.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }

@@ -377,6 +377,27 @@ and should be protected and backed up as sensitive configuration. The admin
 `GET /api/admin/control` response masks keys; a `PUT` with `***` preserves the
 stored value.
 
+Each provider entry also stores the last discovered model catalog:
+
+```json
+{
+  "id": "ollama",
+  "base_url": "http://127.0.0.1:11434/v1",
+  "models": ["qwen3.8:27b"],
+  "model_catalog": [
+    {"id": "qwen3.8:27b", "context_length": 262144, "capabilities": ["text", "vision", "tools"]}
+  ],
+  "models_fetched_at": "2026-12-14T08:16:48Z"
+}
+```
+
+`model_catalog` holds the structured metadata shown in the Engines model list
+and in the task model dropdowns. `models` remains a plain ID list for older
+clients and job code. Both are metadata only: no prompts, responses, or
+secrets. The cache survives restarts, is replaced by **Refresh models**
+(`POST /api/admin/providers/models`), and is preserved when the Engines form is
+saved without the cache fields as long as the base URL does not change.
+
 The state directory is not required to serve existing content, but jobs,
 providers, proposals, published docs, and curation are lost if it is deleted.
 Manifest and locks are enough to reconstruct the catalog itself.

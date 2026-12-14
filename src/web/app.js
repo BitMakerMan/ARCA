@@ -62,6 +62,7 @@
     tab: "overview",
     status: null,
     control: null,
+    providerBusy: false,
     jobs: [],
     summary: null,
     proposals: [],
@@ -1537,10 +1538,10 @@
       testProvider(testProviderBtn);
       return;
     }
-    const modelsBtn = target.closest("[data-provider-models]");
-    if (modelsBtn) {
+    const connectBtn = target.closest("[data-provider-connect]");
+    if (connectBtn) {
       event.preventDefault();
-      listProviderModels(modelsBtn);
+      connectProvider(connectBtn);
       return;
     }
     const refresh = target.closest("#adminRefresh");
@@ -1624,6 +1625,14 @@
     if (event.target.id === "manifestVolume") {
       loadManifestVolume(event.target.value);
       return;
+    }
+    const taskField = event.target.closest("[data-task][data-task-field]");
+    if (taskField) {
+      if (taskField.dataset.taskField === "provider") {
+        updateTaskModelRow(taskField);
+      } else if (taskField.dataset.taskField === "model") {
+        updateTaskModelCaps(taskField.dataset.task);
+      }
     }
     if (event.target.id === "manifestImportReplace") {
       admin.planImportReplace = !!event.target.checked;
@@ -2419,7 +2428,9 @@
         (note ? '<div class="admin-muted">' + esc(note) + "</div>" : "") + "</td>" +
         '<td><select class="form-input" data-task="' + name + '" data-task-field="provider">' +
         '<option value="">—</option>' + options + "</select></td>" +
-        '<td><input class="form-input" data-task="' + name + '" data-task-field="model" value="' + esc(task.model || "") + '" placeholder="model name"></td>' +
+        '<td><select class="form-input" data-task="' + name + '" data-task-field="model">' +
+        taskModelOptionsHTML(task.provider, task.model) + "</select>" +
+        '<div class="model-caps" data-task-caps="' + name + '">' + taskModelCapsHTML(task.provider, task.model) + "</div></td>" +
         '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider"></td>' +
         '<td><input class="form-input small" type="number" min="64" max="32000" data-task="' + name + '" data-task-field="max_tokens" value="' + esc(task.max_tokens || 1400) + '"></td>' +
         '<td><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button></td></tr>';
@@ -2458,21 +2469,130 @@
     const isNew = !p.id;
     return '<div class="provider-card" data-provider-card>' +
       '<div class="provider-head"><div><strong>' + esc(p.name || p.id || "New provider") + '</strong><span class="admin-muted">' + esc(p.base_url || "base_url to configure") + "</span></div>" +
-      '<div class="provider-actions"><button class="btn btn-ghost btn-sm" type="button" data-provider-models>Models</button><button class="btn btn-ghost btn-sm" type="button" data-provider-test>Test</button><button class="link-btn danger" type="button" data-provider-remove>Remove</button></div></div>' +
+      '<div class="provider-actions"><button class="btn btn-ghost btn-sm" type="button" data-provider-connect>' + (Array.isArray(p.model_catalog) && p.model_catalog.length ? "Refresh models" : "Connect") + '</button><button class="btn btn-ghost btn-sm" type="button" data-provider-test>Test</button><button class="link-btn danger" type="button" data-provider-remove>Remove</button></div></div>' +
       '<div class="admin-form-grid">' +
       '<label class="field"><span>ID</span><input class="form-input" data-provider-field="id" value="' + esc(p.id || "") + '" ' + (isNew ? 'placeholder="e.g. ollama"' : "readonly") + "></label>" +
       '<label class="field"><span>Name</span><input class="form-input" data-provider-field="name" value="' + esc(p.name || "") + '" placeholder="Local Ollama"></label>' +
       '<label class="field wide"><span>Base URL</span><input class="form-input" data-provider-field="base_url" value="' + esc(p.base_url || "") + '" placeholder="http://127.0.0.1:11434/v1"></label>' +
       '<label class="field"><span>API key</span><input class="form-input" type="password" data-provider-field="api_key" value="" placeholder="' + (p.api_key_set ? "•••••• saved" : "optional") + '" autocomplete="new-password"></label>' +
       '<label class="field"><span>Key variable</span><input class="form-input" data-provider-field="api_key_env" value="' + esc(p.api_key_env || "") + '" placeholder="OPENROUTER_API_KEY"></label>' +
-      '<label class="field wide"><span>Models (comma-separated)</span><input class="form-input" data-provider-field="models" value="' + esc((p.models || []).join(", ")) + '" placeholder="qwen3.8-27b, qwen3.8-8b"></label>' +
       "</div>" +
+      '<div class="provider-models">' + providerModelsHTML(p) + "</div>" +
       '<div class="provider-foot">' +
       '<label class="checkline"><input type="checkbox" data-provider-field="enabled"' + (p.enabled !== false ? " checked" : "") + "> Enabled</label>" +
       '<label class="checkline"><input type="checkbox" data-provider-field="allow_private"' + (p.allow_private ? " checked" : "") + "> Allowed for gated/private items</label>" +
       (p.api_key_set ? '<label class="checkline"><input type="checkbox" data-provider-field="api_key_clear"> Remove saved key</label>' : "") +
       '<span class="admin-test-result" data-provider-result></span>' +
       "</div></div>";
+  }
+
+  function providerModelsHTML(provider) {
+    const catalog = Array.isArray(provider.model_catalog) ? provider.model_catalog : [];
+    const fallback = Array.isArray(provider.models)
+      ? provider.models.map(function (id) { return { id: id }; })
+      : [];
+    const models = catalog.length ? catalog : fallback;
+    const fetched = provider.models_fetched_at ? " · updated " + fmtDate(provider.models_fetched_at) : "";
+    if (!models.length) {
+      return '<div class="provider-models-head"><span>Models</span><span class="admin-muted">not connected</span></div>' +
+        '<p class="panel-caption">Press <strong>Connect</strong> to save this provider and read its model list and capabilities.</p>';
+    }
+    const rows = models.map(function (model) {
+      return '<div class="model-row"><div class="model-row-head"><strong>' + esc(model.name || model.id) + '</strong>' +
+        (model.name && model.name !== model.id ? '<span class="admin-muted">' + esc(model.id) + "</span>" : "") +
+        "</div>" + modelMetaHTML(model) + "</div>";
+    }).join("");
+    return '<div class="provider-models-head"><span>Models</span><span class="admin-muted">' +
+      fmtNum(models.length) + fetched + "</span></div>" +
+      '<div class="model-list">' + rows + "</div>";
+  }
+
+  function modelMetaHTML(model) {
+    const parts = [];
+    if (model.parameter_size) parts.push(esc(model.parameter_size));
+    if (model.quantization) parts.push(esc(model.quantization));
+    if (model.family) parts.push(esc(model.family));
+    if (model.context_length) parts.push(fmtContext(model.context_length) + " ctx");
+    if (model.size_bytes) parts.push(fmtBytes(model.size_bytes));
+    const caps = modelCapBadgesHTML(model);
+    return (parts.length ? '<div class="model-meta">' + parts.join(" · ") + "</div>" : "") +
+      (caps ? '<div class="model-caps">' + caps + "</div>" : "");
+  }
+
+  function modelCapBadgesHTML(model) {
+    const capabilities = Array.isArray(model.capabilities) ? model.capabilities : [];
+    const labels = { text: "text", vision: "vision", audio: "audio", tools: "tools", reasoning: "reasoning", json: "JSON", embedding: "embedding" };
+    return capabilities.map(function (capability) {
+      return '<span class="model-badge ' + esc(capability) + '">' + esc(labels[capability] || capability) + "</span>";
+    }).join("");
+  }
+
+  function fmtContext(tokens) {
+    const value = Number(tokens) || 0;
+    if (value >= 1024 * 1024) return Math.round(value / (1024 * 1024)) + "M";
+    if (value >= 1024) return Math.round(value / 1024) + "k";
+    return String(value);
+  }
+
+  function providerModels(providerId) {
+    const providers = (admin.control && Array.isArray(admin.control.providers)) ? admin.control.providers : [];
+    const provider = providers.find(function (candidate) { return candidate.id === providerId; });
+    if (!provider) return [];
+    if (Array.isArray(provider.model_catalog) && provider.model_catalog.length) return provider.model_catalog;
+    return Array.isArray(provider.models) ? provider.models.map(function (id) { return { id: id }; }) : [];
+  }
+
+  function taskModelOptionsHTML(providerId, selected) {
+    const models = providerModels(providerId);
+    if (!models.length) {
+      const placeholder = providerId ? "connect the provider first" : "select a provider first";
+      if (selected) {
+        return '<option value="">auto (first model)</option>' +
+          '<option value="' + esc(selected) + '" selected>' + esc(selected) + " (not in current list)</option>";
+      }
+      return '<option value="">' + placeholder + "</option>";
+    }
+    let html = '<option value="">auto (first model)</option>';
+    let found = false;
+    models.forEach(function (model) {
+      const isSelected = model.id === selected;
+      if (isSelected) found = true;
+      html += '<option value="' + esc(model.id) + '"' + (isSelected ? " selected" : "") + ">" + esc(model.id) + "</option>";
+    });
+    if (selected && !found) {
+      html += '<option value="' + esc(selected) + '" selected>' + esc(selected) + " (not in current list)</option>";
+    }
+    return html;
+  }
+
+  function taskModelCapsHTML(providerId, modelId) {
+    if (!modelId) return "";
+    const model = providerModels(providerId).find(function (candidate) { return candidate.id === modelId; });
+    if (!model) return "";
+    const badges = modelCapBadgesHTML(model);
+    const meta = [];
+    if (model.parameter_size) meta.push(esc(model.parameter_size));
+    if (model.quantization) meta.push(esc(model.quantization));
+    if (model.context_length) meta.push(fmtContext(model.context_length) + " ctx");
+    return (meta.length ? '<span class="model-meta">' + meta.join(" · ") + "</span>" : "") + badges;
+  }
+
+  function updateTaskModelRow(providerSelect) {
+    const row = providerSelect.closest("tr");
+    if (!row) return;
+    const name = providerSelect.dataset.task;
+    const modelSelect = row.querySelector('[data-task-field="model"]');
+    if (!modelSelect) return;
+    modelSelect.innerHTML = taskModelOptionsHTML(providerSelect.value, "");
+    updateTaskModelCaps(name);
+  }
+
+  function updateTaskModelCaps(name) {
+    const modelSelect = document.querySelector('[data-task="' + name + '"][data-task-field="model"]');
+    const providerSelect = document.querySelector('[data-task="' + name + '"][data-task-field="provider"]');
+    const caps = document.querySelector('[data-task-caps="' + name + '"]');
+    if (!caps || !modelSelect || !providerSelect) return;
+    caps.innerHTML = taskModelCapsHTML(providerSelect.value, modelSelect.value);
   }
 
   function collectControlFromForm() {
@@ -2487,14 +2607,16 @@
       if (clear && clear.checked) apiKey = "";
       else if (keyInput && keyInput.value.trim()) apiKey = keyInput.value.trim();
       else if (original.api_key === "***") apiKey = "***";
+      const baseUrl = get("base_url") ? get("base_url").value.trim() : "";
+      const sameBase = baseUrl.replace(/\/+$/, "") === String(original.base_url || "").replace(/\/+$/, "");
       return {
         id: id,
         name: get("name") ? get("name").value.trim() : "",
-        kind: "openai",
-        base_url: get("base_url") ? get("base_url").value.trim() : "",
+        kind: original.kind || "openai",
+        base_url: baseUrl,
         api_key: apiKey,
         api_key_env: get("api_key_env") ? get("api_key_env").value.trim() : "",
-        models: get("models") ? get("models").value.split(",").map(function (m) { return m.trim(); }).filter(Boolean) : [],
+        models: sameBase && Array.isArray(original.models) ? original.models : [],
         allow_private: !!(get("allow_private") && get("allow_private").checked),
         enabled: !!(get("enabled") && get("enabled").checked),
       };
@@ -3829,50 +3951,103 @@
     }
   }
 
+  async function saveProviderForm() {
+    const control = collectControlFromForm();
+    const result = await adminApi("/api/admin/control", { method: "PUT", body: control });
+    admin.control = result.control;
+    return result.control;
+  }
+
   async function testProvider(button) {
+    if (admin.providerBusy) {
+      showToast("A provider operation is still running");
+      return;
+    }
     const card = button.closest("[data-provider-card]");
     if (!card) return;
     const idInput = card.querySelector('[data-provider-field="id"]');
-    const modelInput = card.querySelector('[data-provider-field="models"]');
     const result = card.querySelector("[data-provider-result]");
     const name = idInput ? idInput.value.trim() : "";
     if (!name) {
       showToast("Save a provider ID first");
       return;
     }
-    const models = modelInput ? modelInput.value.split(",").map(function (v) { return v.trim(); }).filter(Boolean) : [];
     if (result) result.textContent = "testing…";
+    button.disabled = true;
+    admin.providerBusy = true;
+    let savedControl = null;
     try {
-      const data = await adminApi("/api/admin/providers/test", { method: "POST", body: { provider: name, model: models[0] || "" } });
+      savedControl = await saveProviderForm();
+      const provider = (savedControl.providers || []).find(function (p) { return p.id === name; }) || {};
+      const catalog = Array.isArray(provider.model_catalog) ? provider.model_catalog : [];
+      const model = catalog.length ? catalog[0].id : (provider.models && provider.models[0]) || "";
+      const data = await adminApi("/api/admin/providers/test", { method: "POST", body: { provider: name, model: model } });
       if (result) result.textContent = "OK · " + data.latency_ms + " ms";
       showToast("Provider reachable");
     } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
+      const message = details.length ? details[0] : ((err && err.message) || "Provider unreachable");
+      if (savedControl) {
+        renderAdmin();
+        showToast(message);
+        return;
+      }
       if (result) result.textContent = "error";
-      showToast((err && err.message) || "Provider unreachable");
+      showToast(message);
+    } finally {
+      admin.providerBusy = false;
+      button.disabled = false;
     }
   }
 
-  async function listProviderModels(button) {
+  async function connectProvider(button) {
+    if (admin.providerBusy) {
+      showToast("A provider operation is still running");
+      return;
+    }
     const card = button.closest("[data-provider-card]");
     if (!card) return;
     const idInput = card.querySelector('[data-provider-field="id"]');
-    const modelsInput = card.querySelector('[data-provider-field="models"]');
+    const baseInput = card.querySelector('[data-provider-field="base_url"]');
     const result = card.querySelector("[data-provider-result]");
     const name = idInput ? idInput.value.trim() : "";
+    const baseUrl = baseInput ? baseInput.value.trim() : "";
     if (!name) {
       showToast("Save a provider ID first");
       return;
     }
-    if (result) result.textContent = "reading…";
+    if (!baseUrl) {
+      showToast("Set the provider base URL first");
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Connecting…";
+    if (result) result.textContent = "connecting…";
+    admin.providerBusy = true;
+    let savedControl = null;
     try {
+      savedControl = await saveProviderForm();
+      const provider = (savedControl.providers || []).find(function (p) { return p.id === name; });
+      if (!provider) throw new Error("provider was not saved");
       const data = await adminApi("/api/admin/providers/models", { method: "POST", body: { provider: name } });
-      const models = Array.isArray(data.models) ? data.models : [];
-      if (modelsInput) modelsInput.value = models.join(", ");
-      if (result) result.textContent = models.length + " models";
-      showToast(models.length ? "Models updated in the field" : "No models exposed");
+      admin.control = data.control || admin.control;
+      renderAdmin();
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      showToast(fmtNum(data.count) + " models from " + (data.source || "provider") + (warnings.length ? " · " + warnings[0] : ""));
     } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
+      const message = details.length ? details[0] : ((err && err.message) || "Model list failed");
+      if (savedControl) {
+        renderAdmin();
+        showToast(message);
+        return;
+      }
       if (result) result.textContent = "error";
-      showToast((err && err.message) || "Model list failed");
+      showToast(message);
+      button.disabled = false;
+      button.textContent = "Connect";
+    } finally {
+      admin.providerBusy = false;
     }
   }
 

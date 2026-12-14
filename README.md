@@ -279,7 +279,13 @@ section adds:
   or verification for exactly those items. Force, git update, and SHA256
   verification are available before queueing.
 - **Import**: preview and apply a local import with a folder browser.
-- **Engines**: LLM providers, task models, and admin download settings.
+- **Engines**: connect an LLM provider once and pick models from the list it
+  exposes. Arca reads OpenAI-compatible `/v1/models` metadata and, on Ollama
+  hosts, the native `/api/tags` and `/api/show` endpoints. The normalized
+  catalog (context window, modalities, tools, reasoning, JSON, embeddings,
+  parameter size, quantization) is cached in `state\control.json`. Task model
+  rows are dropdowns with capability badges, and **Refresh models** updates the
+  cache on demand. Connecting or testing a provider saves its form first.
 - **Jobs**: a live queue with byte and file progress for download, verify,
   index, documentation, and import jobs, plus pause, resume, cancel, retry, and
   logs.
@@ -359,7 +365,7 @@ Docker and Linux packaging are on the roadmap, not part of the current release.
 
 ## Status and roadmap
 
-The current release is **0.2.0**. It includes the empty-start portable layout,
+The current release is **0.2.1**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
 archive adoption, multi-volume serving, the Hugging Face-compatible API, the
 read-only public server, the admin console, job queue, documentation pipeline,
@@ -377,7 +383,7 @@ Not implemented yet:
    per-item sharing flags, only complete and verified items, and piece hashes
    compatible with existing locks.
 
-The next milestone, **0.3.0**, is planned, not available in 0.2.0: a full
+The next milestone, **0.3.0**, is planned, not available in 0.2.x: a full
 Italian/English interface switch and bilingual generated documentation, with
 per-language review in the admin console.
 

@@ -3,6 +3,43 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.2.1 - 2026-12-14
+
+Provider model discovery and selectable task models.
+
+### Added
+
+- **Provider model discovery**: saving, testing, or connecting a provider now
+  fetches its model list. An explicit **Refresh models** action is always
+  available. Arca reads OpenAI-compatible `/v1/models` metadata and, on local or
+  Ollama hosts, the native `/api/tags` and `/api/show` endpoints in parallel.
+- **Structured model catalog**: per-model context window, max output, input and
+  output modalities, tools, reasoning, JSON, embeddings, parameter size,
+  quantization, family, and size when the provider exposes them. The catalog is
+  cached in `control.json` with `models_fetched_at` and survives restarts.
+- **Model picker in Engines**: task model rows are dropdowns populated from the
+  selected provider, with capability badges and metadata under each row.
+  Connecting or testing a provider saves the form first. A configured model
+  that is missing from the current list stays visible as
+  `(not in current list)`.
+- `/api/admin/providers/models` returns structured `catalog` entries alongside
+  the compatible `models` string array, plus `source`, `fetched_at`, and
+  `warnings`.
+
+### Changed
+
+- The Engines form no longer requires typing model IDs by hand for docs, tags,
+  or curator. An empty model still means the first model exposed by the
+  provider.
+- The embedded UI is served with `Cache-Control: no-store` so an upgraded
+  executable is not masked by a stale browser cache.
+
+### Fixed
+
+- A failed model refresh leaves the saved configuration and the editor
+  consistent, keeps the previous list visible until a successful refresh, and
+  restores the Connect button without requiring a reload.
+
 ## 0.2.0 - 2026-12-14
 
 Admin console, native engine foundations, and the empty archive.
