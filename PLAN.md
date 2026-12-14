@@ -204,9 +204,10 @@ locations for the same SHA-256.
 they can be adopted or imported without downloading anything again.
 
 Status: adoption, single-folder import, folder browser, metadata-only folder
-size, destination suggestions, read-only scanning, and live hash/copy progress
-with a queue view are implemented. Bulk archive import, Ollama bundle import,
-and multi-location deduplication are not.
+size, destination suggestions, read-only scanning, bulk archive import with
+select-all and one job per item, inherited provenance, and live hash/copy
+progress with a queue view are implemented. Ollama bundle import and
+multi-location deduplication are not.
 
 ### Phase 5 — Single package and service (partial)
 
@@ -324,9 +325,10 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.3** is the current release. It is a portable, empty-start server with
+- **0.2.4** is the current release. It is a portable, empty-start server with
   the native engine, admin console, job queue, documentation pipeline, model
-  discovery, task-level model tests with live progress, and folder browser.
+  discovery, task-level model tests with live progress, folder browser, and
+  bulk import from a read-only source scan.
 - **Phase 0 complete:** manifest and lock contracts in Rust, `config` / `state` /
   `archivio` layout, `init`, and first start with an empty manifest.
 - **Phase 1 complete:** native `plan` and `verify`; native Hugging Face
@@ -342,7 +344,8 @@ independent of the phase order: Phase 6 remains the final phase.
   the **Plan & operations** tab previews `arcad plan` and queues downloads or
   verifications for the resulting rows.
 - **Phase 4 in progress:** adoption, single-folder import, local folder browser,
-  and read-only source scanning are available.
+  read-only source scanning, and bulk archive import with inherited provenance
+  are available.
 - **Phase 5 partial:** single executable, static CRT, manifest backups, and
   single-writer protection. Service and container packaging are pending.
 - **Phase 6 not started.**

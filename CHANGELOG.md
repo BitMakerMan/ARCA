@@ -3,6 +3,31 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.2.4 - 2026-12-15
+
+Bulk import from a read-only folder scan, with inherited provenance.
+
+### Added
+
+- **Bulk import from Sources**: a scan now lists every item in an Arca archive
+  (kind, repository, target, revision, lock, folder present) and every model,
+  dataset, or git folder found on disk. Checkboxes, select all, volume, and mode
+  queue one verified import job per item instead of importing one folder at a
+  time. Items without a repository are imported as manual drafts.
+- **Provenance inheritance**: importing a folder that sits inside another Arca
+  archive reads that archive's manifest and lock. The new lock inherits `repo`
+  when no explicit repository is given, plus `commit` and `revision`; the
+  preview, CLI, and UI show the inherited values.
+
+### Fixed
+
+- The admin console did not poll the Sources tab, so a finished scan never
+  appeared until another tab was opened.
+- Windows extended paths (`\\?\C:\...`) are shown without the prefix and no
+  longer break same-volume detection, so hardlink is suggested correctly.
+- On a same-volume scan the mode now defaults to `hardlink`; `move` remains the
+  fallback for another volume.
+
 ## 0.2.3 - 2026-12-14
 
 Live progress for model tests.

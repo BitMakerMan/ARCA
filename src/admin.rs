@@ -875,7 +875,7 @@ async fn source_scan(State(state): State<AppState>, Json(body): Json<Value>) -> 
     }
     let params = json!({
         "path": path,
-        "depth": body.get("depth").cloned().unwrap_or(json!(4)),
+        "depth": body.get("depth").cloned().unwrap_or(json!(12)),
         "max_entries": body.get("max_entries").cloned().unwrap_or(json!(200000)),
     });
     match state.jobs.enqueue(

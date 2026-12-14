@@ -359,6 +359,12 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
         }
     );
     println!("  tier: {} · kind: {}", plan.tier, plan.kind);
+    if !plan.repo.is_empty() {
+        println!("  repo: {} · revision: {}", plan.repo, plan.revision);
+    }
+    if !plan.commit.is_empty() {
+        println!("  commit: {}", plan.commit);
+    }
     if let Some(other) = &plan.duplicate_of {
         println!("  content already present in lock {other}: no copy needed");
     }

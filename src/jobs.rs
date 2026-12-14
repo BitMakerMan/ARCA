@@ -1089,6 +1089,8 @@ impl JobManager {
                 "mode": plan.mode,
                 "kind": plan.kind,
                 "repo": plan.repo,
+                "commit": plan.commit,
+                "revision": plan.revision,
                 "tier": plan.tier,
                 "files": plan.files.len(),
                 "bytes": plan.total_bytes,

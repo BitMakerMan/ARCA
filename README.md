@@ -243,8 +243,13 @@ metadata-only total size for the open folder, so an empty or unfinished source
 is obvious before hashing. Selecting a source proposes an ID and a destination
 from its layout (`01_modelli/...`, `02_dataset/...`, or the last model folder
 and format); the destination remains editable. The **Sources** tab scans a
-folder read-only and suggests draft IDs and targets; nothing is written until
-the import is confirmed.
+folder read-only: for an Arca archive it lists every manifest item with its
+repository, target, revision, and lock; for a plain folder it lists the model,
+dataset, and git folders it recognizes. You can select all or only some items,
+choose the volume and hardlink/move, and queue one verified import job per item.
+Nothing is written until the import is confirmed. When the source is another
+Arca archive, its manifest and locks provide the repository, revision, and
+commit for the imported items.
 
 Import jobs report live progress with bytes and file counts, first while
 hashing and then while copying, linking, moving, or adopting. The **Import**
@@ -291,7 +296,8 @@ section adds:
   logs.
 - **Proposals**: staged documentation proposals; approve or reject.
 - **Documentation**: per-item documentation status and generation.
-- **Sources**: read-only scans of local folders with draft import suggestions.
+- **Sources**: read-only scans of local folders and Arca archives, with
+  selectable archive items and draft suggestions for bulk import.
 
 ## Hugging Face compatibility
 
@@ -365,21 +371,19 @@ Docker and Linux packaging are on the roadmap, not part of the current release.
 
 ## Status and roadmap
 
-The current release is **0.2.3**. It includes the empty-start portable layout,
+The current release is **0.2.4**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
-archive adoption, multi-volume serving, the Hugging Face-compatible API, the
-read-only public server, the admin console, job queue, documentation pipeline,
-and the folder browser.
+archive adoption, bulk import from a read-only source scan, multi-volume
+serving, the Hugging Face-compatible API, the read-only public server, the admin
+console, job queue, documentation pipeline, and the folder browser.
 
 Not implemented yet:
 
-1. Bulk archive import, beyond adopting a volume or importing one folder at a
-   time.
-2. Ollama bundle import from local blobs and manifests.
-3. Multi-location deduplication by SHA-256, with one catalog entry and several
+1. Ollama bundle import from local blobs and manifests.
+2. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-4. Windows service installation and Docker/Linux packaging.
-5. Opt-in LAN torrent sharing between Arca instances, as the final phase:
+3. Windows service installation and Docker/Linux packaging.
+4. Opt-in LAN torrent sharing between Arca instances, as the final phase:
    per-item sharing flags, only complete and verified items, and piece hashes
    compatible with existing locks.
 

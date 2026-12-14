@@ -22,7 +22,7 @@ pub fn scan(path: &Path, max_depth: usize, max_entries: usize) -> Result<Value> 
 
     while let Some((dir, depth)) = stack.pop() {
         if depth > max_depth {
-            truncated = true;
+            // Too deep: skip this branch, but keep scanning its siblings.
             continue;
         }
         let entries = match std::fs::read_dir(&dir) {
@@ -42,7 +42,18 @@ pub fn scan(path: &Path, max_depth: usize, max_entries: usize) -> Result<Value> 
             if meta.file_type().is_symlink() {
                 continue;
             }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             if meta.is_dir() {
+                if name == ".git" {
+                    if let Some(parent) = path.parent() {
+                        dirs.entry(parent.to_path_buf()).or_default().has_git = true;
+                    }
+                    continue;
+                }
                 stack.push((path, depth + 1));
                 continue;
             }
@@ -51,18 +62,21 @@ pub fn scan(path: &Path, max_depth: usize, max_entries: usize) -> Result<Value> 
             }
             total_bytes += meta.len();
             total_files += 1;
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !is_model_file(&name) {
+            let weights = is_model_weight(&name);
+            let dataset = is_dataset_file(&name);
+            if !weights && !dataset && !is_model_aux(&name) {
                 continue;
             }
             let candidate_dir = path.parent().unwrap_or(&root).to_path_buf();
             let stat = dirs.entry(candidate_dir).or_default();
             stat.bytes += meta.len();
             stat.files += 1;
+            if weights {
+                stat.has_weights = true;
+            }
+            if dataset {
+                stat.has_dataset = true;
+            }
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 *stat.formats.entry(ext.to_ascii_lowercase()).or_insert(0) += 1;
             }
@@ -78,6 +92,7 @@ pub fn scan(path: &Path, max_depth: usize, max_entries: usize) -> Result<Value> 
         }
     }
 
+    dirs.retain(|_, stat| stat.has_weights || stat.has_dataset || stat.has_git);
     let mut candidates: Vec<Value> = dirs
         .into_iter()
         .map(|(dir, stat)| {
@@ -86,73 +101,120 @@ pub fn scan(path: &Path, max_depth: usize, max_entries: usize) -> Result<Value> 
                 .map(|p| p.display().to_string().replace('\\', "/"))
                 .unwrap_or_default();
             json!({
-                "path": dir.display().to_string(),
+                "path": display_path(&dir),
                 "relative": relative,
                 "bytes": stat.bytes,
                 "files": stat.files,
                 "formats": stat.formats,
                 "has_readme": stat.has_readme,
                 "has_config": stat.has_config,
+                "has_weights": stat.has_weights,
+                "has_dataset": stat.has_dataset,
+                "has_git": stat.has_git,
             })
         })
         .collect();
     candidates.sort_by_key(|value| {
         std::cmp::Reverse(value.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0))
     });
+    let candidates_total = candidates.len();
     candidates.truncate(120);
+    let candidates_truncated = candidates.len() < candidates_total;
     add_proposals(&root, &mut candidates);
 
-    let archive = describe_archive(&root);
+    let (archive, archive_items) = describe_archive(&root);
 
     Ok(json!({
-        "root": root.display().to_string(),
+        "root": display_path(&root),
         "read_only": true,
         "max_depth": max_depth,
         "total_bytes": total_bytes,
         "total_files": total_files,
         "truncated": truncated,
         "archive": archive,
+        "archive_items": archive_items,
         "candidates": candidates,
+        "candidates_truncated": candidates_truncated,
     }))
 }
 
 /// Recognizes a ready Arca archive: manifest and locks are only read.
-fn describe_archive(root: &Path) -> Option<Value> {
+fn describe_archive(root: &Path) -> (Option<Value>, Vec<Value>) {
     if !Manifest::path(root).is_file() {
-        return None;
+        return (None, Vec::new());
     }
     let manifest = match Manifest::load(root) {
         Ok(manifest) => manifest,
         Err(err) => {
-            return Some(json!({
-                "manifest": true,
-                "valid": false,
-                "adoptable": false,
-                "errors": [format!("{err:#}")],
-            }))
+            return (
+                Some(json!({
+                    "manifest": true,
+                    "valid": false,
+                    "adoptable": false,
+                    "errors": [format!("{err:#}")],
+                })),
+                Vec::new(),
+            )
         }
     };
     let errors = manifest.validate();
     let locks = Lock::load_all(root);
-    let (locks_count, lock_bytes, lock_error) = match locks {
+    let (locks_count, lock_bytes, lock_error, lock_map) = match locks {
         Ok(locks) => (
             locks.len(),
             locks.values().map(Lock::source_bytes).sum::<u64>(),
             Value::Null,
+            locks,
         ),
-        Err(err) => (0, 0, json!(format!("{err:#}"))),
+        Err(err) => (0, 0, json!(format!("{err:#}")), BTreeMap::new()),
     };
-    Some(json!({
-        "manifest": true,
-        "name": manifest.archive.name,
-        "items": manifest.items.len(),
-        "locks": locks_count,
-        "lock_bytes": lock_bytes,
-        "lock_error": lock_error,
-        "valid": errors.is_empty(),
-        "errors": errors,
-        "adoptable": errors.is_empty(),
-    }))
+    let mut items: Vec<Value> = Vec::new();
+    if errors.is_empty() {
+        for item in &manifest.items {
+            let source = root.join(&item.target);
+            let exists = source.is_dir();
+            let lock = lock_map.get(&item.id);
+            let bytes = lock
+                .map(Lock::source_bytes)
+                .unwrap_or_else(|| item.expected_bytes());
+            let files = lock.map(|lock| lock.files.len()).unwrap_or(0);
+            items.push(json!({
+                "id": item.id,
+                "kind": item.kind,
+                "repo": item.repo,
+                "target": item.target,
+                "revision": item.revision(),
+                "tier": item.tier,
+                "size_gb": item.size_gb,
+                "bytes": bytes,
+                "files": files,
+                "source": display_path(&source),
+                "exists": exists,
+                "has_lock": lock.is_some(),
+                "importable": exists,
+                "selected": exists && lock.is_some(),
+            }));
+        }
+        items.sort_by(|left, right| {
+            left.get("target")
+                .and_then(Value::as_str)
+                .cmp(&right.get("target").and_then(Value::as_str))
+        });
+    }
+    (
+        Some(json!({
+            "manifest": true,
+            "name": manifest.archive.name,
+            "items": manifest.items.len(),
+            "locks": locks_count,
+            "lock_bytes": lock_bytes,
+            "lock_error": lock_error,
+            "valid": errors.is_empty(),
+            "errors": errors,
+            "adoptable": errors.is_empty(),
+        })),
+        items,
+    )
 }
 
 #[derive(Default)]
@@ -162,6 +224,9 @@ struct DirStat {
     formats: BTreeMap<String, usize>,
     has_readme: bool,
     has_config: bool,
+    has_weights: bool,
+    has_dataset: bool,
+    has_git: bool,
 }
 
 /// Adds a draft item to each candidate: id and target derived from the
@@ -192,15 +257,17 @@ fn add_proposals(root: &Path, candidates: &mut [Value]) {
             id = format!("{base_id}-{counter}");
             counter += 1;
         }
-        let target = suggest_target(&relative, &root_name);
+        let kind = infer_kind(candidate, &relative, &root_name);
+        let target = suggest_target(&relative, &root_name, kind);
         let bytes = candidate
             .get("bytes")
             .and_then(|value| value.as_u64())
             .unwrap_or(0);
         let size_gb = (bytes as f64 / 1_000_000_000.0 * 1000.0).round() / 1000.0;
+        candidate["kind"] = json!(kind);
         candidate["proposal"] = json!({
             "id": id,
-            "kind": "manual",
+            "kind": kind,
             "repo": "",
             "tier": "optional",
             "target": target,
@@ -208,6 +275,101 @@ fn add_proposals(root: &Path, candidates: &mut [Value]) {
             "notes": "Draft from local scan: verify target, tier and provenance.",
         });
     }
+}
+
+fn infer_kind(candidate: &Value, relative: &str, root_name: &str) -> &'static str {
+    for part in [root_name, relative.split('/').next().unwrap_or("")] {
+        match part {
+            "01_modelli" => return "model",
+            "02_dataset" => return "dataset",
+            "03_software" => return "git",
+            _ => {}
+        }
+    }
+    let has_weights = candidate
+        .get("has_weights")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_dataset = candidate
+        .get("has_dataset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_git = candidate
+        .get("has_git")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if has_dataset && !has_weights {
+        "dataset"
+    } else if has_git && !has_weights {
+        "git"
+    } else {
+        "model"
+    }
+}
+
+fn suggest_target(relative: &str, root_name: &str, kind: &str) -> String {
+    let normalized = relative.replace('\\', "/");
+    let normalized = normalized.trim_matches('/');
+    let base = if normalized.is_empty() {
+        root_name.to_string()
+    } else {
+        normalized.to_string()
+    };
+    let top = base.split('/').next().unwrap_or("");
+    if matches!(top, "01_modelli" | "02_dataset" | "03_software") {
+        base
+    } else if kind == "dataset" {
+        format!("02_dataset/{base}")
+    } else if kind == "git" {
+        format!("03_software/{base}")
+    } else {
+        format!("01_modelli/{base}")
+    }
+}
+
+/// Windows canonical paths carry a `\\?\` prefix that confuses users and
+/// string comparisons: show the plain path while keeping the same target.
+fn display_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text
+    }
+}
+
+fn is_model_weight(name: &str) -> bool {
+    name.ends_with(".safetensors")
+        || name.ends_with(".gguf")
+        || name.ends_with(".bin")
+        || name.ends_with(".pt")
+        || name.ends_with(".pth")
+        || name.ends_with(".onnx")
+        || name.ends_with(".h5")
+        || name.ends_with(".msgpack")
+        || name.ends_with(".tflite")
+        || name.ends_with(".mlmodel")
+        || name.ends_with(".model")
+}
+
+fn is_model_aux(name: &str) -> bool {
+    name == "config.json"
+        || name.starts_with("readme")
+        || name == "tokenizer.json"
+        || name == "tokenizer_config.json"
+}
+
+fn is_dataset_file(name: &str) -> bool {
+    name.ends_with(".parquet")
+        || name.ends_with(".arrow")
+        || name.ends_with(".jsonl")
+        || name.ends_with(".csv")
+        || name.ends_with(".tsv")
+        || name.ends_with(".tar")
+        || name.ends_with(".gz")
+        || name.ends_with(".zip")
 }
 
 fn suggest_id(value: &str) -> String {
@@ -227,40 +389,20 @@ fn suggest_id(value: &str) -> String {
     }
 }
 
-fn suggest_target(relative: &str, root_name: &str) -> String {
-    let normalized = relative.replace('\\', "/");
-    let normalized = normalized.trim_matches('/');
-    let base = if normalized.is_empty() {
-        root_name.to_string()
-    } else {
-        normalized.to_string()
-    };
-    let top = base.split('/').next().unwrap_or("");
-    if matches!(top, "01_modelli" | "02_dataset" | "03_software") {
-        base
-    } else {
-        format!("01_modelli/{base}")
-    }
-}
-
-fn is_model_file(name: &str) -> bool {
-    name.ends_with(".safetensors")
-        || name.ends_with(".gguf")
-        || name.ends_with(".bin")
-        || name.ends_with(".pt")
-        || name.ends_with(".pth")
-        || name.ends_with(".onnx")
-        || name.ends_with(".h5")
-        || name.ends_with(".msgpack")
-        || name == "config.json"
-        || name.starts_with("readme")
-        || name == "tokenizer.json"
-        || name == "tokenizer_config.json"
-        || name.ends_with(".model")
-}
-
 #[cfg(test)]
 mod tests {
+    use super::display_path;
+    use std::path::Path;
+
+    #[test]
+    fn strips_windows_extended_prefix_for_display() {
+        assert_eq!(display_path(Path::new(r"\\?\C:\models")), r"C:\models");
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\server\share")),
+            r"\\server\share"
+        );
+        assert_eq!(display_path(Path::new("/models")), "/models");
+    }
     use super::*;
 
     fn unique_dir(name: &str) -> PathBuf {
@@ -317,7 +459,7 @@ mod tests {
             standard_candidate["proposal"]["id"],
             json!("01_modelli-vendor-model")
         );
-        assert_eq!(standard_candidate["proposal"]["kind"], json!("manual"));
+        assert_eq!(standard_candidate["proposal"]["kind"], json!("model"));
         assert_eq!(standard_candidate["proposal"]["tier"], json!("optional"));
         let external_candidate = candidates
             .iter()
@@ -327,6 +469,74 @@ mod tests {
             external_candidate["proposal"]["target"],
             json!("01_modelli/external/model")
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deep_folders_do_not_stop_the_whole_scan() {
+        let base = unique_dir("deep");
+        std::fs::create_dir_all(base.join("a/b/c/d/e")).unwrap();
+        std::fs::write(base.join("a/b/c/d/e/too-deep.gguf"), b"x").unwrap();
+        std::fs::create_dir_all(base.join("shallow/model")).unwrap();
+        std::fs::write(base.join("shallow/model/model.gguf"), b"x").unwrap();
+        let result = scan(&base, 2, 1000).unwrap();
+        assert_eq!(result["truncated"], json!(false));
+        let candidates = result["candidates"].as_array().unwrap();
+        assert!(candidates
+            .iter()
+            .any(|value| value["relative"] == json!("shallow/model")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_datasets_and_git_folders() {
+        let base = unique_dir("kinds");
+        std::fs::create_dir_all(base.join("data/set")).unwrap();
+        std::fs::write(base.join("data/set/train.parquet"), vec![1u8; 128]).unwrap();
+        std::fs::create_dir_all(base.join("code/repo/.git")).unwrap();
+        std::fs::write(base.join("code/repo/README.md"), b"repo").unwrap();
+        let result = scan(&base, 5, 1000).unwrap();
+        let candidates = result["candidates"].as_array().unwrap();
+        let dataset = candidates
+            .iter()
+            .find(|value| value["relative"] == json!("data/set"))
+            .unwrap();
+        assert_eq!(dataset["proposal"]["kind"], json!("dataset"));
+        assert_eq!(dataset["proposal"]["target"], json!("02_dataset/data/set"));
+        let git = candidates
+            .iter()
+            .find(|value| value["relative"] == json!("code/repo"))
+            .unwrap();
+        assert_eq!(git["proposal"]["kind"], json!("git"));
+        assert_eq!(git["proposal"]["target"], json!("03_software/code/repo"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn archive_scan_lists_items_with_provenance() {
+        let base = unique_dir("archive-items");
+        std::fs::create_dir_all(base.join("01_modelli/vendor/model")).unwrap();
+        std::fs::write(base.join("01_modelli/vendor/model/model.gguf"), b"x").unwrap();
+        let mut manifest = Manifest::empty(&base, "Legacy");
+        manifest.items.push(
+            serde_json::from_value(json!({
+                "id": "legacy-model",
+                "kind": "model",
+                "repo": "acme/model",
+                "target": "01_modelli/vendor/model",
+                "revision": "v2",
+            }))
+            .unwrap(),
+        );
+        manifest.save(&base).unwrap();
+        let result = scan(&base, 3, 100).unwrap();
+        let items = result["archive_items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], json!("legacy-model"));
+        assert_eq!(items[0]["repo"], json!("acme/model"));
+        assert_eq!(items[0]["revision"], json!("v2"));
+        assert_eq!(items[0]["exists"], json!(true));
+        assert_eq!(items[0]["has_lock"], json!(false));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

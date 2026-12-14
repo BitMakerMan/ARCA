@@ -259,7 +259,7 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/proposals/{id}/approve` | Approve and publish a proposal. |
 | `POST` | `/proposals/{id}/reject` | Reject a proposal. |
 | `POST` | `/index` | Rebuild the index immediately. |
-| `POST` | `/sources/scan` | Enqueue a read-only local source scan. |
+| `POST` | `/sources/scan` | Enqueue a read-only local source scan (default depth 12); an Arca archive also returns its manifest items. |
 | `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
@@ -478,6 +478,12 @@ The same validation applies as the CLI: writable volume, safe target, no
 incomplete downloads, SHA-256 verification, deduplication, and lock-last
 ordering. See [CLI.md](CLI.md#import) for the full rules.
 
+When the source folder is inside another Arca archive, the manifest and lock of
+that archive provide provenance: an explicit `repo` wins, otherwise the source
+repository is used, and the imported lock inherits `commit` and `revision`.
+Batch import in the admin console sends one `/import/apply` request per selected
+item, so each item remains a separate verified job.
+
 `POST /fs/usage` computes a metadata-only recursive total for a folder before
 an import. It never opens or hashes files: it walks directory entries, skips
 symlinks and system folders, and stops at 150,000 entries or about six seconds.
@@ -501,7 +507,7 @@ indeterminate progress bar, the model, and the elapsed time instead.
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
 | `/fs/list` | `{"path":""}` returns roots; `{"path":"E:\\"}` lists one directory. |
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
-| `/sources/scan` | `{"path":"E:\\downloads","depth":4,"max_entries":200000}` |
+| `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items`. |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
 
 ## Status codes

@@ -183,7 +183,10 @@ explicit `--target` for `copy`, `move`, and `hardlink`.
 8. The index and cache are rebuilt after a manifest change.
 
 If the source is inside another Arca archive, Arca warns that a `move` would
-leave the old archive's locks pointing at missing files.
+leave the old archive's locks pointing at missing files. The import also reads
+that archive's manifest and lock: an explicit `--repo` wins, otherwise the
+source repository is used, and the new lock inherits `commit` and `revision`.
+The preview shows the inherited values before anything is written.
 
 `--kind model`, `dataset`, and `git` require `--repo`. Imported `manual` items
 are catalog entries; `plan` marks them as manual and `download` does not fetch

@@ -69,6 +69,11 @@
     docs: [],
     scanJobId: null,
     scanResult: null,
+    scanSelected: {},
+    scanSelectionFor: "",
+    scanMode: "",
+    scanVolume: "",
+    scanBusy: false,
     importJobId: null,
     importJob: null,
     importResult: null,
@@ -1521,6 +1526,11 @@
       importFromScan(Number(scanImport.dataset.scanImport));
       return;
     }
+    if (target.closest("[data-scan-import-selected]")) {
+      event.preventDefault();
+      importSelectedFromScan();
+      return;
+    }
     if (target.closest("[data-provider-add]")) {
       event.preventDefault();
       addProviderCard();
@@ -1664,6 +1674,35 @@
     if (event.target.id === "importKind") {
       suggestImportTarget();
     }
+    if (event.target.matches("[data-scan-select]")) {
+      if (!admin.scanSelected) admin.scanSelected = {};
+      const key = event.target.dataset.scanSelect;
+      if (event.target.checked) admin.scanSelected[key] = true;
+      else delete admin.scanSelected[key];
+      updateScanSelectionUI();
+      return;
+    }
+    if (event.target.matches("[data-scan-select-all]")) {
+      if (!admin.scanSelected) admin.scanSelected = {};
+      const checked = !!event.target.checked;
+      document.querySelectorAll("[data-scan-select]").forEach(function (box) {
+        if (box.disabled) return;
+        box.checked = checked;
+        const key = box.dataset.scanSelect;
+        if (checked) admin.scanSelected[key] = true;
+        else delete admin.scanSelected[key];
+      });
+      updateScanSelectionUI();
+      return;
+    }
+    if (event.target.id === "scanImportMode") {
+      admin.scanMode = event.target.value || "";
+      return;
+    }
+    if (event.target.id === "scanImportVolume") {
+      admin.scanVolume = event.target.value || "";
+      return;
+    }
     if (isOpsField(event.target)) {
       rememberOpsField(event.target);
       if (event.target.id === "opsForce") renderAdmin();
@@ -1763,10 +1802,11 @@
     adminRefreshTimer = window.setInterval(function () {
       if (state.view !== "admin" || !admin.ready) return;
       if (document.hidden) return;
-      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import") return;
+      const monitorScan = admin.tab === "sources" && !!admin.scanJobId;
+      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan) return;
       if (admin.tab === "import" && !admin.importJobId) return;
       const active = document.activeElement;
-      if (active && $("#adminContent") && $("#adminContent").contains(active) &&
+      if (!admin.scanJobId && active && $("#adminContent") && $("#adminContent").contains(active) &&
           /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
         return;
       }
@@ -1812,7 +1852,19 @@
       calls.push(adminApi("/api/admin/jobs/" + encodeURIComponent(admin.scanJobId)).then(function (value) {
         const job = value.job;
         if (job && (job.status === "done" || job.status === "failed")) {
-          admin.scanResult = job.result || null;
+          if (job.status === "failed") {
+            showToast("Scan failed: " + (job.message || "unknown error"));
+          }
+          const result = job.result || null;
+          if (result && admin.scanSelectionFor !== job.id) {
+            admin.scanSelected = {};
+            scanRows(result).forEach(function (row) {
+              if (row.defaultSelected) admin.scanSelected[row.key] = true;
+            });
+            admin.scanSelectionFor = job.id;
+          }
+          admin.scanResult = result;
+          admin.scanJobId = null;
         }
       }).catch(function () {}));
     }
@@ -1849,6 +1901,10 @@
       }
     }
     admin.lastRefresh = new Date().toISOString();
+    if (admin.tab === "sources" && admin.scanJobId) {
+      // Keep the form stable while the scan runs; the next poll renders the result.
+      return;
+    }
     renderAdmin();
   }
 
@@ -1890,6 +1946,7 @@
     else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
     else if (admin.tab === "sources") content.innerHTML = adminSourcesHTML();
     updateDownloadSelection();
+    updateScanSelectionUI();
     filterDownloadRows();
   }
 
@@ -3433,6 +3490,7 @@
         '<div class="admin-line"><strong>' + esc(plan.id) + "</strong><span>" + esc(plan.mode) + "</span>" +
         '<span class="admin-muted">' + fmtNum(plan.files) + " files · " + fmtBytes(plan.bytes) + "</span></div>" +
         '<p class="panel-caption"><code>' + esc(plan.source) + "</code> → <code>" + esc(plan.target) + "</code> · volume " + esc(plan.volume) + " · " + esc(plan.kind) + " / " + esc(plan.tier) + "</p>" +
+        ((plan.repo || plan.commit) ? '<p class="panel-caption">Repo <code>' + esc(plan.repo || "—") + "</code> · revision <code>" + esc(plan.revision || "main") + "</code>" + (plan.commit ? " · commit <code>" + esc(plan.commit) + "</code>" : "") + "</p>" : "") +
         duplicate + sourceArchive + appliedHTML;
     } else if (job && job.status === "failed") {
       resultHTML = statusHTML + '<p class="panel-caption">The import was not run. Check the message and try again.</p>';
@@ -3820,6 +3878,197 @@
     return name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   }
 
+  function scanIsSelected(key) {
+    return !!(admin.scanSelected && admin.scanSelected[key]);
+  }
+
+  function scanRows(result) {
+    const archiveItems = Array.isArray(result.archive_items) ? result.archive_items : [];
+    if (archiveItems.length) {
+      return archiveItems.map(function (item) {
+        return {
+          key: "archive:" + item.id,
+          title: item.id,
+          subtitle: item.repo || "no repository",
+          kind: item.kind || "manual",
+          bytes: item.bytes || 0,
+          target: item.target || "",
+          meta: "revision " + (item.revision || "main") + " · " + (item.has_lock ? "lock" : "no lock") + (item.exists ? "" : " · folder missing"),
+          importable: !!item.importable,
+          selectable: !!item.importable,
+          defaultSelected: !!item.importable && !!item.has_lock,
+          source: item.source || "",
+          id: item.id,
+          repo: item.repo || "",
+          tier: item.tier || "optional",
+          candidateIndex: null,
+        };
+      });
+    }
+    const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+    return candidates.map(function (candidate, index) {
+      const proposal = candidate.proposal || {};
+      return {
+        key: "candidate:" + index,
+        title: candidate.relative || candidate.path || "folder",
+        subtitle: Object.keys(candidate.formats || {}).join(", ") || "no known format",
+        kind: proposal.kind || "manual",
+        bytes: candidate.bytes || 0,
+        target: proposal.target || "",
+        meta: proposal.id ? "draft " + proposal.id : "draft",
+        importable: true,
+        selectable: true,
+        defaultSelected: false,
+        source: candidate.path || "",
+        id: proposal.id || "",
+        repo: proposal.repo || "",
+        tier: proposal.tier || "optional",
+        candidateIndex: index,
+      };
+    });
+  }
+
+  function scanSameDrive(left, right) {
+    const norm = function (value) {
+      return String(value || "").replace(/\\/g, "/").replace(/^\/\/\?\/?/, "").toLowerCase();
+    };
+    const a = norm(left);
+    const b = norm(right);
+    if (!a || !b) return false;
+    const driveA = a.match(/^([a-z]:)\//);
+    const driveB = b.match(/^([a-z]:)\//);
+    if (driveA || driveB) return !!driveA && !!driveB && driveA[1] === driveB[1];
+    return a.charAt(0) === "/" && b.charAt(0) === "/";
+  }
+
+  function scanBatchHTML(result, archiveItems, candidates) {
+    if (!archiveItems.length && !candidates.length) {
+      return '<div class="empty-files"><strong>No items found</strong><p>The folder contains no recognizable models, datasets or git repositories.</p></div>';
+    }
+    const rows = scanRows(result);
+    const keys = rows.filter(function (row) { return row.selectable; }).map(function (row) { return row.key; });
+    const selected = keys.filter(scanIsSelected).length;
+    const allSelected = keys.length > 0 && selected === keys.length;
+    const volumes = (state.volumes || []).filter(function (volume) { return !volume.read_only; });
+    const preferred = admin.scanVolume || (admin.importForm && admin.importForm.volume) || "";
+    const volume = volumes.find(function (entry) { return entry.id === preferred; }) || volumes[0] || null;
+    const mode = admin.scanMode || (volume && scanSameDrive(result.root, volume.root) ? "hardlink" : "move");
+    const volumeOptions = volumes.length
+      ? volumes.map(function (entry) {
+          return '<option value="' + esc(entry.id) + '"' + (volume && entry.id === volume.id ? " selected" : "") + ">" + esc(entry.id) + " · " + esc(entry.root) + "</option>";
+        }).join("")
+      : '<option value="">no writable volume</option>';
+    const modeOptions = '<option value="hardlink"' + (mode === "hardlink" ? " selected" : "") + ">Hardlink · zero copy, source remains</option>" +
+      '<option value="move"' + (mode === "move" ? " selected" : "") + ">Move · source removed after verification</option>";
+    const table = '<div class="table-scroll"><table class="api-table admin-table"><thead><tr>' +
+      '<th><input type="checkbox" data-scan-select-all' + (allSelected ? " checked" : "") + (keys.length ? "" : " disabled") + ' aria-label="Select all"></th>' +
+      "<th>Item / folder</th><th>Kind</th><th>Size</th><th>Target</th><th></th></tr></thead><tbody>" +
+      rows.map(function (row) {
+        const checked = row.selectable && scanIsSelected(row.key);
+        return "<tr><td><input type=\"checkbox\" data-scan-select=\"" + esc(row.key) + "\"" + (checked ? " checked" : "") + (row.selectable ? "" : " disabled") + "></td>" +
+          "<td><strong>" + esc(row.title) + '</strong><div class="admin-muted">' + esc(row.subtitle) + "</div></td>" +
+          "<td>" + esc(row.kind) + "</td><td>" + fmtBytes(row.bytes) + "</td>" +
+          "<td><code>" + esc(row.target || "—") + '</code><div class="admin-muted">' + esc(row.meta) + "</div></td>" +
+          "<td>" + (row.candidateIndex == null
+            ? (row.selectable ? (row.defaultSelected ? "ready" : "no lock") : "missing")
+            : '<button class="link-btn" type="button" data-scan-import="' + row.candidateIndex + '">Review</button>') +
+          "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+    const busy = admin.scanBusy;
+    return table +
+      '<div class="admin-inline scan-import-controls">' +
+      '<label class="field inline"><span>Mode</span><select class="form-input" id="scanImportMode"' + (busy ? " disabled" : "") + ">" + modeOptions + "</select></label>" +
+      '<label class="field inline"><span>Volume</span><select class="form-input" id="scanImportVolume"' + (busy || !volumes.length ? " disabled" : "") + ">" + volumeOptions + "</select></label>" +
+      '<button class="btn btn-primary btn-sm" type="button" data-scan-import-selected' + (busy || !volumes.length ? " disabled" : "") + ">Import selected</button>" +
+      '<span class="admin-muted" id="scanSelectedCount">' + fmtNum(selected) + " selected</span></div>" +
+      '<p class="panel-caption">Each selected item becomes a verified import job. <strong>Hardlink</strong> creates no copies and leaves the source in place; <strong>move</strong> removes the source only after size and SHA-256 checks. Folders without a repository are imported as manual drafts to review later. Select all or only the items you want.</p>';
+  }
+
+  function updateScanSelectionUI() {
+    const boxes = Array.prototype.slice.call(document.querySelectorAll("[data-scan-select]"));
+    const active = boxes.filter(function (box) { return !box.disabled; });
+    const checked = active.filter(function (box) { return box.checked; });
+    const count = document.getElementById("scanSelectedCount");
+    if (count) count.textContent = fmtNum(checked.length) + " selected";
+    const all = document.querySelector("[data-scan-select-all]");
+    if (all) {
+      all.checked = active.length > 0 && checked.length === active.length;
+      all.indeterminate = checked.length > 0 && checked.length < active.length;
+    }
+  }
+
+  function scanImportEntries(result) {
+    return scanRows(result).filter(function (row) {
+      return row.selectable && scanIsSelected(row.key);
+    }).map(function (row) {
+      const typed = !!row.repo || row.candidateIndex == null;
+      return {
+        source: row.source,
+        id: row.id,
+        target: row.target,
+        kind: typed ? row.kind : "manual",
+        tier: typed ? row.tier : "optional",
+        repo: row.repo,
+      };
+    });
+  }
+
+  async function importSelectedFromScan() {
+    if (admin.scanBusy) return;
+    const result = admin.scanResult || {};
+    const entries = scanImportEntries(result);
+    if (!entries.length) {
+      showToast("Select at least one item");
+      return;
+    }
+    const mode = ($("#scanImportMode") || {}).value || admin.scanMode || "move";
+    const volume = ($("#scanImportVolume") || {}).value || admin.scanVolume || "";
+    if (!volume) {
+      showToast("No writable volume");
+      return;
+    }
+    const question = "Import " + entries.length + " selected items into " + volume + " with mode " + mode + "?\n" +
+      (mode === "hardlink"
+        ? "Hardlink creates no copies and leaves the source in place."
+        : "Move removes each source folder only after verification.") +
+      "\nEach item is hashed and queued as a separate job.";
+    if (!window.confirm(question)) return;
+    admin.scanBusy = true;
+    const button = document.querySelector("[data-scan-import-selected]");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Queueing…";
+    }
+    let queued = 0;
+    const errors = [];
+    for (const entry of entries) {
+      try {
+        await adminApi("/api/admin/import/apply", {
+          method: "POST",
+          body: Object.assign({}, entry, { confirm: true, mode: mode, volume: volume, force: false }),
+        });
+        queued += 1;
+      } catch (err) {
+        if (err && err.status === 401) {
+          handleUnauthorized();
+          break;
+        }
+        errors.push((entry.id || entry.source) + ": " + ((err && err.message) || "not queued"));
+      }
+    }
+    admin.scanBusy = false;
+    admin.scanSelected = {};
+    if (button) button.textContent = "Import selected";
+    if (queued) {
+      showToast(queued + " import" + (queued === 1 ? "" : "s") + " queued" + (errors.length ? " · " + errors.length + " failed" : ""));
+      await refreshAdminData(true);
+      switchAdminTab("jobs");
+    } else {
+      showToast(errors[0] || "No import queued");
+      await refreshAdminData(true);
+    }
+  }
+
   function adminSourcesHTML() {
     const control = admin.control || {};
     const sources = Array.isArray(control.sources) ? control.sources : [];
@@ -3837,33 +4086,21 @@
       : '<p class="panel-caption">No additional sources. Configured volumes remain the primary source.</p>';
     const result = admin.scanResult || {};
     const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+    const archiveItems = Array.isArray(result.archive_items) ? result.archive_items : [];
     const archive = result.archive || null;
     const archiveHTML = archive
       ? '<div class="admin-line"><strong>Arca archive</strong><span>' +
         (archive.valid
           ? esc(archive.name || "unnamed") + " · " + fmtNum(archive.items) + " items · " + fmtNum(archive.locks) + " locks · " + fmtBytes(archive.lock_bytes) + " already present"
           : "manifest present but invalid: " + esc((archive.errors || []).join(" · "))) +
-        "</span></div>" +
-        (archive.valid
-          ? '<p class="panel-caption">Ready for read-only adoption: <code>arcad.exe adopt --config &lt;config&gt; --id &lt;id&gt; --root "' + esc(result.root) + '"</code> · no copy performed.</p>'
-          : "")
+        "</span></div>"
       : "";
     const scanHTML = result.root
       ? '<div class="panel-head"><h3>Result</h3><span class="panel-note">' + esc(result.root) + "</span></div>" +
-        '<p class="panel-caption">' + fmtBytes(result.total_bytes) + " · " + fmtNum(result.total_files) + " files" + (result.truncated ? " · partial scan" : "") + " · no copy performed</p>" +
+        '<p class="panel-caption">' + fmtBytes(result.total_bytes) + " · " + fmtNum(result.total_files) + " files" + (result.truncated ? " · partial scan" : "") + (result.candidates_truncated ? " · largest 120 folders shown" : "") + " · no copy performed</p>" +
         archiveHTML +
-        (candidates.length
-          ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Folder</th><th>Size</th><th>Files</th><th>Formats</th><th>README</th><th>Config</th><th>Draft</th><th></th></tr></thead><tbody>' +
-            candidates.map(function (candidate, index) {
-              const proposal = candidate.proposal || {};
-              return "<tr><td><code>" + esc(candidate.relative || candidate.path) + "</code></td><td>" + fmtBytes(candidate.bytes) + "</td><td>" + fmtNum(candidate.files) + "</td>" +
-                "<td>" + esc(Object.keys(candidate.formats || {}).join(", ")) + "</td><td>" + (candidate.has_readme ? "yes" : "—") + "</td><td>" + (candidate.has_config ? "yes" : "—") + "</td>" +
-                "<td>" + (proposal.id ? "<code>" + esc(proposal.id) + "</code><br><span class=\"admin-muted\">" + esc(proposal.target || "") + "</span>" : "—") + "</td>" +
-                '<td><button class="link-btn" type="button" data-scan-import="' + index + '">Import</button></td></tr>';
-            }).join("") + "</tbody></table></div>" +
-            '<p class="panel-caption">Drafts are only suggestions: id, target and tier must be verified in the <strong>Import</strong> tab, where you choose copy, move or adopt.</p>'
-          : '<div class="empty-files"><strong>No candidates</strong><p>The folder contains no recognizable model weights or configs.</p></div>')
-      : '<p class="panel-caption">The scan is read-only and queues a job. The result appears here when it finishes.</p>';
+        scanBatchHTML(result, archiveItems, candidates)
+      : '<p class="panel-caption">' + (admin.scanJobId ? "Scanning… the result appears here when the job finishes." : "The scan is read-only and queues a job. The result appears here when it finishes.") + "</p>";
     return '<div class="admin-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Volumes</h2><span class="panel-note">' + fmtNum(volumes.length) + "</span></div>" + volumesHTML +
       '<p class="panel-caption">An item lives entirely on one volume. No JBOD, no spanning.</p></section>' +
@@ -3878,7 +4115,7 @@
       "</div>" +
       '<section class="panel"><div class="panel-head"><h2>Local scan</h2><span class="panel-note">read-only</span></div>' +
       '<form id="scanForm" class="admin-inline" autocomplete="off"><input class="form-input" id="scanPath" placeholder="E:\\models" required>' +
-      '<label class="field inline"><span>Depth</span><input class="form-input small" type="number" min="1" max="12" id="scanDepth" value="4"></label>' +
+      '<label class="field inline"><span>Depth</span><input class="form-input small" type="number" min="1" max="12" id="scanDepth" value="12"></label>' +
       '<button class="btn btn-primary btn-sm" type="submit">Scan</button></form>' +
       '<div class="scan-result">' + scanHTML + "</div></section>";
   }
@@ -3940,6 +4177,10 @@
       });
       admin.scanJobId = result.job && result.job.id;
       admin.scanResult = null;
+      admin.scanSelected = {};
+      admin.scanSelectionFor = "";
+      admin.scanMode = "";
+      admin.scanVolume = "";
       showToast("Scan queued");
       await refreshAdminData(true);
     } catch (err) {

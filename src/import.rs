@@ -65,6 +65,8 @@ pub struct ImportPlan {
     pub id: String,
     pub kind: String,
     pub repo: String,
+    pub commit: String,
+    pub revision: String,
     pub tier: String,
     pub mode: ImportMode,
     pub files: Vec<FileEntry>,
@@ -361,7 +363,8 @@ pub fn plan_import_with_progress(
     }
 
     let existing_item = manifest.items.iter().any(|item| item.id == id);
-    if let Some(item) = manifest.items.iter().find(|item| item.id == id) {
+    let destination_item = manifest.items.iter().find(|item| item.id == id);
+    if let Some(item) = destination_item {
         if item.target != target {
             bail!(
                 "the manifest already has item {id} with target {}: use another id or update the target from the Plan",
@@ -369,40 +372,61 @@ pub fn plan_import_with_progress(
             );
         }
     }
+    let existing_lock = locks.get(id);
     let tier = options
         .tier
         .clone()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
-        .or_else(|| {
-            manifest
-                .items
-                .iter()
-                .find(|item| item.id == id)
-                .map(|item| item.tier.clone())
-        })
+        .or_else(|| destination_item.map(|item| item.tier.clone()))
         .unwrap_or_else(|| "core".to_string());
     if !matches!(tier.as_str(), "core" | "extended" | "optional") {
         bail!("unsupported tier: {tier} (core, extended, optional)");
     }
+
+    let archive_root = enclosing_archive(&source);
+    let inherited = archive_root
+        .as_deref()
+        .map(|archive| source_provenance(archive, &source))
+        .unwrap_or_default();
     let repo = options
         .repo
         .clone()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .or_else(|| {
-            manifest
-                .items
-                .iter()
-                .find(|item| item.id == id)
-                .map(|item| item.repo.clone())
-        })
+        .or_else(|| non_empty(&inherited.repo))
+        .or_else(|| destination_item.map(|item| item.repo.clone()))
         .unwrap_or_default();
     if kind != "manual" && repo.is_empty() {
         bail!("repo required for kind {kind}: pass --repo or use kind manual");
     }
+    let revision = non_empty(&inherited.revision)
+        .or_else(|| {
+            destination_item.and_then(|item| {
+                item.revision
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
+        })
+        .or_else(|| {
+            existing_lock
+                .map(|lock| lock.revision_requested.trim())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "main".to_string());
+    let commit = non_empty(&inherited.commit)
+        .or_else(|| {
+            existing_lock
+                .map(|lock| lock.commit.trim())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
 
-    let source_archive = enclosing_archive(&source).map(|path| path.display().to_string());
+    let source_archive = archive_root.map(|path| path.display().to_string());
     Ok(ImportPlan {
         volume: volume.id.clone(),
         root: root.display().to_string(),
@@ -411,6 +435,8 @@ pub fn plan_import_with_progress(
         id: id.to_string(),
         kind,
         repo,
+        commit,
+        revision,
         tier,
         mode: options.mode,
         files: entries,
@@ -659,8 +685,8 @@ pub fn apply_import_with_progress(
             "model"
         }
         .to_string(),
-        commit: String::new(),
-        revision_requested: String::new(),
+        commit: plan.commit.clone(),
+        revision_requested: plan.revision.clone(),
         downloaded_at: crate::archive::now_iso(),
         target: plan.target.clone(),
         total_bytes: plan.total_bytes,
@@ -681,17 +707,27 @@ pub fn apply_import_with_progress(
     let manifest_changed = match manifest.items.iter_mut().find(|item| item.id == plan.id) {
         Some(item) => {
             let size_gb = plan.total_bytes as f64 / 1_000_000_000.0;
+            let revision_missing = item
+                .revision
+                .as_deref()
+                .map(str::trim)
+                .map(str::is_empty)
+                .unwrap_or(true);
             let changed = (item.size_gb - size_gb).abs() > 1e-9
                 || item.target != plan.target
                 || item.tier != plan.tier
                 || item.kind != plan.kind
-                || item.repo != plan.repo;
+                || item.repo != plan.repo
+                || (revision_missing && !plan.revision.trim().is_empty());
             if changed {
                 item.size_gb = round_gb(size_gb);
                 item.target = plan.target.clone();
                 item.tier = plan.tier.clone();
                 item.kind = plan.kind.clone();
                 item.repo = plan.repo.clone();
+                if revision_missing && !plan.revision.trim().is_empty() {
+                    item.revision = Some(plan.revision.clone());
+                }
                 if item.notes.trim().is_empty() {
                     item.notes = format!("Imported with arcad import ({})", plan.mode.label());
                 }
@@ -712,7 +748,7 @@ pub fn apply_import_with_progress(
                 gated: serde_json::Value::Bool(false),
                 redistributable: serde_json::Value::Bool(true),
                 target: plan.target.clone(),
-                revision: Some("main".to_string()),
+                revision: Some(plan.revision.clone()),
                 role: String::new(),
                 notes: format!("Imported with arcad import ({})", plan.mode.label()),
                 tags: Vec::new(),
@@ -935,6 +971,80 @@ fn prune_empty_dirs(dir: &Path) -> bool {
         }
     }
     empty && fs::remove_dir(dir).is_ok()
+}
+
+#[derive(Debug, Default)]
+struct SourceProvenance {
+    repo: String,
+    commit: String,
+    revision: String,
+}
+
+/// Reads `repo`, `commit` and `revision` from the manifest and lock of the
+/// archive that contains the source folder. The source archive is only read:
+/// nothing is written there, and an unreadable or incomplete archive simply
+/// leaves the fields empty.
+fn source_provenance(archive: &Path, source: &Path) -> SourceProvenance {
+    let Ok(relative) = source.strip_prefix(archive) else {
+        return SourceProvenance::default();
+    };
+    let relative = normalize_str(&relative.to_string_lossy());
+    if relative.is_empty() {
+        return SourceProvenance::default();
+    }
+    let manifest = Manifest::load(archive).ok();
+    let item = manifest.as_ref().and_then(|manifest| {
+        manifest
+            .items
+            .iter()
+            .filter(|item| path_matches(&item.target, &relative))
+            .max_by_key(|item| normalize_str(&item.target).len())
+    });
+    let locks = Lock::load_all(archive).unwrap_or_default();
+    let lock = locks
+        .values()
+        .filter(|lock| {
+            path_matches(&lock.target, &relative) || item.is_some_and(|item| item.id == lock.id)
+        })
+        .max_by_key(|lock| normalize_str(&lock.target).len());
+
+    let repo = item
+        .and_then(|item| non_empty(&item.repo))
+        .or_else(|| lock.and_then(|lock| non_empty(&lock.repo)))
+        .unwrap_or_default();
+    let revision = item
+        .and_then(|item| item.revision.as_deref().and_then(non_empty))
+        .or_else(|| lock.and_then(|lock| non_empty(&lock.revision_requested)))
+        .unwrap_or_default();
+    let commit = lock
+        .and_then(|lock| non_empty(&lock.commit))
+        .unwrap_or_default();
+    SourceProvenance {
+        repo,
+        commit,
+        revision,
+    }
+}
+
+fn path_matches(target: &str, relative: &str) -> bool {
+    let target = normalize_str(target).to_ascii_lowercase();
+    let relative = normalize_str(relative).to_ascii_lowercase();
+    if target.is_empty() || relative.is_empty() {
+        return false;
+    }
+    relative == target
+        || relative
+            .strip_prefix(&target)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
 }
 
 fn enclosing_archive(source: &Path) -> Option<PathBuf> {
@@ -1361,6 +1471,76 @@ mod tests {
         .unwrap();
         let expected = legacy.display().to_string();
         assert_eq!(plan.source_archive.as_deref(), Some(expected.as_str()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inherits_provenance_from_the_source_archive() {
+        let base = unique_dir("provenance");
+        let config = demo_config(&base, false);
+        let legacy = base.join("legacy");
+        fs::create_dir_all(&legacy).unwrap();
+        let mut manifest = Manifest::empty(&legacy, "Legacy");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "legacy-model",
+                "kind": "model",
+                "repo": "acme/model",
+                "target": "01_modelli/vendor/model",
+                "revision": "v2",
+            }))
+            .unwrap(),
+        );
+        manifest.save(&legacy).unwrap();
+        let source = legacy.join("01_modelli/vendor/model");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("config.json"), b"{}").unwrap();
+        let mut lock = Lock {
+            id: "legacy-model".to_string(),
+            repo: "acme/model".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc123".to_string(),
+            revision_requested: "v2".to_string(),
+            downloaded_at: String::new(),
+            target: "01_modelli/vendor/model".to_string(),
+            total_bytes: 0,
+            files: Vec::new(),
+            selection: None,
+            piece_size: None,
+            pieces: None,
+        };
+        lock.write(&legacy).unwrap();
+
+        let opts = ImportOptions {
+            volume: None,
+            source: source.clone(),
+            target: Some("01_modelli/imported/model".to_string()),
+            id: "imported-model".to_string(),
+            kind: Some("model".to_string()),
+            repo: None,
+            tier: None,
+            mode: ImportMode::Copy,
+        };
+        let plan = plan_import(&config, &base.join("arca.toml"), &opts).unwrap();
+        assert_eq!(plan.repo, "acme/model");
+        assert_eq!(plan.commit, "abc123");
+        assert_eq!(plan.revision, "v2");
+        apply_import(&config, &plan, false).unwrap();
+
+        let manifest = Manifest::load(&config.volumes[0].root).unwrap();
+        let item = manifest
+            .items
+            .iter()
+            .find(|item| item.id == "imported-model")
+            .unwrap();
+        assert_eq!(item.repo, "acme/model");
+        assert_eq!(item.revision.as_deref(), Some("v2"));
+        let lock = Lock::load(&config.volumes[0].root, "imported-model")
+            .unwrap()
+            .unwrap();
+        assert_eq!(lock.repo, "acme/model");
+        assert_eq!(lock.commit, "abc123");
+        assert_eq!(lock.revision_requested, "v2");
         let _ = fs::remove_dir_all(&base);
     }
 
