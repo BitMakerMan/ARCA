@@ -371,7 +371,7 @@ Docker and Linux packaging are on the roadmap, not part of the current release.
 
 ## Status and roadmap
 
-The current release is **0.2.4**. It includes the empty-start portable layout,
+The current release is **0.2.5**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
 archive adoption, bulk import from a read-only source scan, multi-volume
 serving, the Hugging Face-compatible API, the read-only public server, the admin

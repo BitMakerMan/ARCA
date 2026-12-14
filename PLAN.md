@@ -325,7 +325,7 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.4** is the current release. It is a portable, empty-start server with
+- **0.2.5** is the current release. It is a portable, empty-start server with
   the native engine, admin console, job queue, documentation pipeline, model
   discovery, task-level model tests with live progress, folder browser, and
   bulk import from a read-only source scan.

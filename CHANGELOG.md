@@ -3,6 +3,15 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.2.5 - 2026-12-15
+
+### Fixed
+
+- A manifest item whose folder exists but contains no files is no longer
+  importable: the console shows it as `empty` instead of queueing a job that
+  fails during hashing. Items without a lock are still importable when the
+  folder has files.
+
 ## 0.2.4 - 2026-12-15
 
 Bulk import from a read-only folder scan, with inherited provenance.
@@ -27,6 +36,10 @@ Bulk import from a read-only folder scan, with inherited provenance.
   longer break same-volume detection, so hardlink is suggested correctly.
 - On a same-volume scan the mode now defaults to `hardlink`; `move` remains the
   fallback for another volume.
+- A folder deeper than the scan limit no longer aborts the whole scan: only that
+  branch is skipped and the siblings are still visited.
+- The scan defaults to depth 12, keeps polling the Sources tab while a job runs,
+  shows a failure toast, and states when only the largest 120 folders are shown.
 
 ## 0.2.3 - 2026-12-14
 

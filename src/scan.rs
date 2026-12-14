@@ -173,6 +173,7 @@ fn describe_archive(root: &Path) -> (Option<Value>, Vec<Value>) {
         for item in &manifest.items {
             let source = root.join(&item.target);
             let exists = source.is_dir();
+            let has_files = exists && has_any_file(&source);
             let lock = lock_map.get(&item.id);
             let bytes = lock
                 .map(Lock::source_bytes)
@@ -190,9 +191,10 @@ fn describe_archive(root: &Path) -> (Option<Value>, Vec<Value>) {
                 "files": files,
                 "source": display_path(&source),
                 "exists": exists,
+                "has_files": has_files,
                 "has_lock": lock.is_some(),
-                "importable": exists,
-                "selected": exists && lock.is_some(),
+                "importable": has_files,
+                "selected": has_files && lock.is_some(),
             }));
         }
         items.sort_by(|left, right| {
@@ -215,6 +217,33 @@ fn describe_archive(root: &Path) -> (Option<Value>, Vec<Value>) {
         })),
         items,
     )
+}
+
+/// True if the folder contains at least one regular file, recursively.
+/// Empty folders are not importable; the check stops at the first file.
+fn has_any_file(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                return true;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    false
 }
 
 #[derive(Default)]
@@ -536,7 +565,33 @@ mod tests {
         assert_eq!(items[0]["repo"], json!("acme/model"));
         assert_eq!(items[0]["revision"], json!("v2"));
         assert_eq!(items[0]["exists"], json!(true));
+        assert_eq!(items[0]["has_files"], json!(true));
         assert_eq!(items[0]["has_lock"], json!(false));
+        assert_eq!(items[0]["importable"], json!(true));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn empty_archive_item_is_not_importable() {
+        let base = unique_dir("archive-empty");
+        std::fs::create_dir_all(base.join("01_modelli/vendor/empty")).unwrap();
+        let mut manifest = Manifest::empty(&base, "Legacy");
+        manifest.items.push(
+            serde_json::from_value(json!({
+                "id": "empty-model",
+                "kind": "model",
+                "repo": "acme/empty",
+                "target": "01_modelli/vendor/empty",
+            }))
+            .unwrap(),
+        );
+        manifest.save(&base).unwrap();
+        let result = scan(&base, 3, 100).unwrap();
+        let items = result["archive_items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["exists"], json!(true));
+        assert_eq!(items[0]["has_files"], json!(false));
+        assert_eq!(items[0]["importable"], json!(false));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

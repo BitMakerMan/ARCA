@@ -3893,7 +3893,8 @@
           kind: item.kind || "manual",
           bytes: item.bytes || 0,
           target: item.target || "",
-          meta: "revision " + (item.revision || "main") + " · " + (item.has_lock ? "lock" : "no lock") + (item.exists ? "" : " · folder missing"),
+          meta: "revision " + (item.revision || "main") + " · " + (item.has_lock ? "lock" : "no lock") + (item.exists ? (item.has_files === false ? " · folder empty" : "") : " · folder missing"),
+          empty: !!item.exists && item.has_files === false,
           importable: !!item.importable,
           selectable: !!item.importable,
           defaultSelected: !!item.importable && !!item.has_lock,
@@ -3970,7 +3971,7 @@
           "<td>" + esc(row.kind) + "</td><td>" + fmtBytes(row.bytes) + "</td>" +
           "<td><code>" + esc(row.target || "—") + '</code><div class="admin-muted">' + esc(row.meta) + "</div></td>" +
           "<td>" + (row.candidateIndex == null
-            ? (row.selectable ? (row.defaultSelected ? "ready" : "no lock") : "missing")
+            ? (row.selectable ? (row.defaultSelected ? "ready" : "no lock") : (row.empty ? "empty" : "missing"))
             : '<button class="link-btn" type="button" data-scan-import="' + row.candidateIndex + '">Review</button>') +
           "</td></tr>";
       }).join("") + "</tbody></table></div>";

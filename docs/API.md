@@ -507,7 +507,7 @@ indeterminate progress bar, the model, and the elapsed time instead.
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
 | `/fs/list` | `{"path":""}` returns roots; `{"path":"E:\\"}` lists one directory. |
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
-| `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items`. |
+| `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items` (each with `exists`, `has_files`, `has_lock`, `importable`). |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
 
 ## Status codes
