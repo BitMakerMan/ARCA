@@ -387,19 +387,28 @@ saving and reloading all three task models, provider-switch reset, a failed
 refresh against an unreachable URL, recovery, and no JavaScript errors or
 horizontal overflow.
 
-### Remote runner check (pending)
+### Remote runner check (complete)
 
-- The server at `192.168.1.213` was unreachable during this session
-  (ICMP and TCP 11434 failed). When it is back, use the same read-only checks.
-- OpenAI-compatible base URL: `http://192.168.1.213:11434/v1`; native Ollama
-  API for capabilities: `http://192.168.1.213:11434`.
-- Validate connection, automatic `/models` discovery, the model picker,
-  capabilities from `/api/tags` and `/api/show`, refresh/error states, and
-  persistence after restarting Arca.
-- Read-only tests only: list and show models. Do not pull, delete, or modify
-  models on the runner without explicit confirmation.
-- Keep Arca bound to `127.0.0.1:8080`; do not expose the admin plane to the
-  LAN for these tests.
+Validated on 2026-12-14 against `192.168.1.213:11434` with Arca 0.2.1
+(`127.0.0.1:8080`), read-only on the runner:
+
+- `/api/tags` and `/v1/models` both expose 55 models.
+- Discovery through Arca: `source=ollama+openai`, 55 models in about 8 seconds,
+  with the expected warning that capabilities are loaded for the first 40.
+- `qwen3.8:27b` reports text, vision, tools, and reasoning; 262144 context,
+  27.3B parameters, Q4_K_M, 17.7 GB.
+- Headless Chrome: 55 model rows with badges and metadata, three task selects
+  populated (55 models plus the placeholder) with the saved `qwen3.8:27b`,
+  refresh shows the busy state and then `55 models from ollama+openai`, no
+  JavaScript errors, no horizontal overflow.
+- Persistence: the catalog and `models_fetched_at` survive a restart, and
+  reading the configuration does not rewrite `control.json`.
+- Error state, tested on a temporary instance with a bad path on the same host:
+  HTTP 400 listing both the `/models` and `/api/tags` failures, with no catalog
+  written.
+
+No pull, delete, or model change was run on the runner. Keep Arca bound to
+`127.0.0.1:8080`; do not expose the admin plane to the LAN for these tests.
 
 ## Open decisions
 
