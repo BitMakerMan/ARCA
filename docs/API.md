@@ -492,6 +492,10 @@ much more expensive SHA-256 preview.
 | `/providers/models` | `{"provider":"ollama"}` |
 | `/providers/test` | `{"provider":"ollama","model":"optional-model"}` |
 | `/tasks/test` | `{"task":"docs"}`; task is `docs`, `tags`, or `curator`. |
+
+`/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
+can finish. Ollama does not expose a load percentage; the admin console shows an
+indeterminate progress bar, the model, and the elapsed time instead.
 | `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. |
 | `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |

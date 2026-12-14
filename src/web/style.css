@@ -1997,9 +1997,25 @@ select:focus {
 .provider-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .provider-actions .btn { margin: 0; }
 .provider-foot { display: flex; align-items: center; gap: 16px; margin-top: 10px; flex-wrap: wrap; }
-.admin-test-result { margin-left: auto; color: var(--dim); font-size: 10.5px; }
-.task-test { display: flex; align-items: center; gap: 8px; }
-.task-test .admin-test-result { margin-left: 0; white-space: nowrap; }
+.admin-test-result { margin-left: auto; color: var(--dim); font-size: 10.5px; min-width: 0; }
+.admin-test-result.is-ok { color: var(--green); }
+.admin-test-result.is-error { color: var(--red); overflow-wrap: anywhere; }
+.task-test { display: flex; align-items: flex-start; gap: 8px; }
+.task-test .admin-test-result { margin-left: 0; flex: 1 1 auto; min-width: 180px; max-width: 260px; }
+.test-progress { display: flex; flex-direction: column; gap: 6px; min-width: 180px; max-width: 340px; margin-top: 2px; text-align: left; }
+.test-progress-head { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 10.5px; }
+.test-phase { min-width: 0; }
+.test-elapsed { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+.test-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; animation: test-pulse 1.2s ease-in-out infinite; }
+.test-bar { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.test-bar > span { display: block; height: 100%; width: 32%; border-radius: inherit; background: linear-gradient(90deg, var(--accent-strong), var(--accent)); animation: test-slide 1.5s ease-in-out infinite; }
+.test-note { color: var(--dim); font-size: 10px; line-height: 1.35; }
+@keyframes test-slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(340%); } }
+@keyframes test-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
+@media (prefers-reduced-motion: reduce) {
+  .test-dot, .test-bar > span { animation: none; }
+  .test-bar > span { width: 100%; opacity: 0.45; }
+}
 .provider-models { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .provider-models-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; }
 .model-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }

@@ -25,9 +25,11 @@ pub fn endpoint(base_url: &str, path: &str) -> String {
     format!("{}{}", normalize_base(base_url), path)
 }
 
-fn client() -> Result<reqwest::Client> {
+const DEFAULT_TIMEOUT_SECS: u64 = 180;
+
+fn client_with_timeout(timeout_secs: u64) -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
+        .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(12))
         .user_agent(format!("Arca/{}", env!("CARGO_PKG_VERSION")))
         .build()
@@ -588,6 +590,15 @@ fn value_u64(value: &Value) -> Option<u64> {
 }
 
 pub async fn chat(provider: &Provider, key: Option<&str>, request: &ChatRequest) -> Result<String> {
+    chat_with_timeout(provider, key, request, DEFAULT_TIMEOUT_SECS).await
+}
+
+pub async fn chat_with_timeout(
+    provider: &Provider,
+    key: Option<&str>,
+    request: &ChatRequest,
+    timeout_secs: u64,
+) -> Result<String> {
     let url = endpoint(&provider.base_url, "/chat/completions");
     let body = json!({
         "model": request.model,
@@ -599,14 +610,18 @@ pub async fn chat(provider: &Provider, key: Option<&str>, request: &ChatRequest)
         "max_tokens": request.max_tokens,
         "stream": false
     });
-    let mut http = client()?.post(&url).json(&body);
+    let mut http = client_with_timeout(timeout_secs)?.post(&url).json(&body);
     if let Some(key) = key {
         http = http.bearer_auth(key);
     }
     let response = http
         .send()
         .await
-        .with_context(|| format!("connection to {url} failed"))?;
+        .with_context(|| {
+            format!(
+                "connection to {url} failed or timed out after {timeout_secs}s; a cold model load can take minutes"
+            )
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {

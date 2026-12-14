@@ -3,6 +3,33 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.2.3 - 2026-12-14
+
+Live progress for model tests.
+
+### Added
+
+- **Live test progress**: the Test buttons in Engines now show the tested model,
+  an indeterminate progress bar, the elapsed time, and a phase line while the
+  runner loads the model or runs the completion. The hint explains that the
+  runner does not expose a load percentage and that a cold model appears in VRAM
+  only near the end.
+
+### Changed
+
+- Provider and task tests now wait up to 15 minutes for a cold model load
+  instead of timing out after 180 seconds.
+- Task tests request between 128 and 512 tokens, so reasoning models have room
+  to return the JSON probe.
+- Provider tests ignore embedding-only models when they pick a fallback model.
+
+### Fixed
+
+- A provider test that returned no text is reported as reachable with a "no
+  text reply" note instead of looking like a failure.
+- A task test that replies with invalid JSON is shown as a warning with the
+  reason, not as a success.
+
 ## 0.2.2 - 2026-12-14
 
 Task-level model tests and clearer provider tests.

@@ -324,9 +324,9 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.2** is the current release. It is a portable, empty-start server with
+- **0.2.3** is the current release. It is a portable, empty-start server with
   the native engine, admin console, job queue, documentation pipeline, model
-  discovery, task-level model tests, and folder browser.
+  discovery, task-level model tests with live progress, and folder browser.
 - **Phase 0 complete:** manifest and lock contracts in Rust, `config` / `state` /
   `archivio` layout, `init`, and first start with an empty manifest.
 - **Phase 1 complete:** native `plan` and `verify`; native Hugging Face

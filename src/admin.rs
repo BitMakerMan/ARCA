@@ -18,6 +18,10 @@ use serde_json::{json, Value};
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Instant;
 
+/// Provider and task tests may have to wait for a cold model load. The normal
+/// chat timeout stays short; the admin test buttons get a longer budget.
+const TEST_TIMEOUT_SECS: u64 = 900;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
@@ -385,17 +389,26 @@ async fn provider_test(State(state): State<AppState>, Json(body): Json<Value>) -
         model: model.clone(),
         system: "You are a test endpoint. Reply only with OK.".to_string(),
         user: "ping".to_string(),
-        max_tokens: 16,
+        max_tokens: 64,
         temperature: 0.0,
     };
-    match llm::chat(&provider, key.as_deref(), &request).await {
-        Ok(reply) => ok(json!({
-            "ok": true,
-            "provider": provider.id,
-            "model": model,
-            "latency_ms": started.elapsed().as_millis(),
-            "reply": llm::truncate(&reply, 200),
-        })),
+    match llm::chat_with_timeout(&provider, key.as_deref(), &request, TEST_TIMEOUT_SECS).await {
+        Ok(reply) => {
+            let reply = llm::truncate(&reply, 200);
+            let note = if reply.trim().is_empty() {
+                "the model returned no text; the tokens may have gone to reasoning"
+            } else {
+                ""
+            };
+            ok(json!({
+                "ok": true,
+                "provider": provider.id,
+                "model": model,
+                "latency_ms": started.elapsed().as_millis(),
+                "reply": reply,
+                "note": note,
+            }))
+        }
         Err(err) => bad(format!("{err:#}")),
     }
 }
@@ -425,20 +438,27 @@ async fn task_test(State(state): State<AppState>, Json(body): Json<Value>) -> Re
         model: model.clone(),
         system: "Reply ONLY with a valid JSON object.".to_string(),
         user: "Return exactly {\"ok\":true,\"task\":\"test\"} with no other text.".to_string(),
-        max_tokens: 60,
+        max_tokens: task.max_tokens.clamp(128, 512),
         temperature: 0.0,
     };
-    match llm::chat(provider, key.as_deref(), &request).await {
+    match llm::chat_with_timeout(provider, key.as_deref(), &request, TEST_TIMEOUT_SECS).await {
         Ok(reply) => {
             let parsed = llm::extract_json(&reply);
+            let json_valid = parsed.is_ok();
+            let error = parsed.err().map(|e| e.to_string()).unwrap_or_default();
+            let error = if error.is_empty() && reply.trim().is_empty() {
+                "the model returned no text; the tokens may have gone to reasoning".to_string()
+            } else {
+                error
+            };
             ok(json!({
-                "ok": parsed.is_ok(),
+                "ok": json_valid,
                 "provider": provider.id,
                 "model": model,
                 "latency_ms": started.elapsed().as_millis(),
-                "json_valid": parsed.is_ok(),
+                "json_valid": json_valid,
                 "reply": llm::truncate(&reply, 400),
-                "error": parsed.err().map(|e| e.to_string()).unwrap_or_default(),
+                "error": error,
             }))
         }
         Err(err) => bad(format!("{err:#}")),

@@ -2439,11 +2439,11 @@
         '<div class="model-caps" data-task-caps="' + name + '">' + taskModelCapsHTML(task.provider, task.model) + "</div></td>" +
         '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider"></td>' +
         '<td><input class="form-input small" type="number" min="64" max="32000" data-task="' + name + '" data-task-field="max_tokens" value="' + esc(task.max_tokens || 1400) + '"></td>' +
-        '<td><div class="task-test"><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button><span class="admin-test-result" data-task-result="' + name + '"></span></div></td></tr>';
+        '<td><div class="task-test"><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button><div class="admin-test-result" data-task-result="' + name + '"></div></div></td></tr>';
     };
     return '<form id="enginesForm" autocomplete="off">' +
       '<section class="panel"><div class="panel-head"><h2>OpenAI-compatible providers</h2><button class="btn btn-ghost btn-sm" type="button" data-provider-add>Add provider</button></div>' +
-      '<p class="panel-caption">Ollama, Strata, vLLM, llama.cpp, LM Studio, OpenRouter and cloud. The key stays on the server: the browser only receives <code>***</code>. If you fill in <code>api_key_env</code>, Arca reads the key from the environment.</p>' +
+      '<p class="panel-caption">Ollama, Strata, vLLM, llama.cpp, LM Studio, OpenRouter and cloud. The key stays on the server: the browser only receives <code>***</code>. If you fill in <code>api_key_env</code>, Arca reads the key from the environment. Test runs a real completion with the model Arca uses for its tasks: a cold load can take minutes.</p>' +
       '<div id="providerList">' + cards + "</div></section>" +
       '<section class="panel"><div class="panel-head"><h2>Task → model</h2><span class="panel-note">editable map</span></div>' +
       '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Task</th><th>Provider</th><th>Model</th><th>Fallback</th><th>Max tokens</th><th></th></tr></thead><tbody>' +
@@ -2451,7 +2451,7 @@
       taskRow("tags", "tags", tasks.tags, "fast classification") +
       taskRow("curator", "curator", tasks.curator, "plan proposals, coming soon") +
       "</tbody></table></div>" +
-      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider. Test saves the task map and runs a real completion: the first call can take time while the runner loads the model.</p></section>' +
+      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider. Test saves the task map and runs a real completion. The progress line shows the model and elapsed time; a cold load can take minutes and the test waits up to 15 minutes.</p></section>' +
       '<section class="panel"><div class="panel-head"><h2>Storage engine</h2><span class="panel-note">built-in (Rust)</span></div>' +
       '<div class="admin-form-grid">' +
       '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
@@ -2488,7 +2488,7 @@
       '<label class="checkline"><input type="checkbox" data-provider-field="enabled"' + (p.enabled !== false ? " checked" : "") + "> Enabled</label>" +
       '<label class="checkline"><input type="checkbox" data-provider-field="allow_private"' + (p.allow_private ? " checked" : "") + "> Allowed for gated/private items</label>" +
       (p.api_key_set ? '<label class="checkline"><input type="checkbox" data-provider-field="api_key_clear"> Remove saved key</label>' : "") +
-      '<span class="admin-test-result" data-provider-result></span>' +
+      '<div class="admin-test-result" data-provider-result></div>' +
       "</div></div>";
   }
 
@@ -3964,6 +3964,14 @@
     return result.control;
   }
 
+  function isChatModel(model) {
+    if (!model || !model.id) return false;
+    const caps = Array.isArray(model.capabilities) ? model.capabilities : [];
+    if (caps.some(function (cap) { return /embed/i.test(String(cap)); })) return false;
+    const name = String(model.family || "") + " " + String(model.id);
+    return !/embed|nomic-embed|bge|e5-/i.test(name);
+  }
+
   function providerTestModel(provider, control) {
     const tasks = (control && control.tasks) || {};
     const names = ["docs", "tags", "curator"];
@@ -3975,14 +3983,81 @@
         return task.model;
       }
     }
-    const catalog = Array.isArray(provider.model_catalog) ? provider.model_catalog.filter(function (m) { return m && m.id; }) : [];
+    const catalog = Array.isArray(provider.model_catalog)
+      ? provider.model_catalog.filter(function (m) { return m && m.id && isChatModel(m); })
+      : [];
     const sized = catalog.filter(function (m) { return Number(m.size_bytes) > 0; });
     if (sized.length) {
       sized.sort(function (a, b) { return Number(a.size_bytes) - Number(b.size_bytes); });
       return sized[0].id;
     }
     if (catalog.length) return catalog[0].id;
-    return (provider.models && provider.models[0]) || "";
+    const legacy = Array.isArray(provider.models) ? provider.models : [];
+    const chat = legacy.filter(function (id) { return !/embed/i.test(String(id)); });
+    return chat[0] || legacy[0] || "";
+  }
+
+  function fmtTestElapsed(seconds) {
+    if (seconds < 60) return seconds + "s";
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return minutes + ":" + (rest < 10 ? "0" : "") + rest;
+  }
+
+  function startTestProgress(el, label) {
+    const noop = { stop: function () {}, setModel: function () {} };
+    if (!el) return noop;
+    el.textContent = "";
+    el.classList.remove("is-ok", "is-error");
+    el.title = "";
+    const box = document.createElement("div");
+    box.className = "test-progress";
+    const head = document.createElement("div");
+    head.className = "test-progress-head";
+    const dot = document.createElement("span");
+    dot.className = "test-dot";
+    const phase = document.createElement("span");
+    phase.className = "test-phase";
+    phase.textContent = label || "testing…";
+    const clock = document.createElement("span");
+    clock.className = "test-elapsed";
+    clock.textContent = "0s";
+    head.appendChild(dot);
+    head.appendChild(phase);
+    head.appendChild(clock);
+    const bar = document.createElement("div");
+    bar.className = "test-bar";
+    bar.appendChild(document.createElement("span"));
+    const note = document.createElement("div");
+    note.className = "test-note";
+    note.textContent = "The runner does not report a load percentage. A cold model can take minutes and appears in VRAM only near the end.";
+    box.appendChild(head);
+    box.appendChild(bar);
+    box.appendChild(note);
+    el.appendChild(box);
+    const started = Date.now();
+    const timer = setInterval(function () {
+      if (!el.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      clock.textContent = fmtTestElapsed(seconds);
+      if (seconds >= 180) {
+        phase.textContent = "still waiting: the model may be large or the disk slow";
+      } else if (seconds >= 20) {
+        phase.textContent = "loading the model or running the completion…";
+      } else if (seconds >= 5) {
+        phase.textContent = "waiting for the runner…";
+      }
+    }, 500);
+    return {
+      stop: function () { clearInterval(timer); },
+      setModel: function (model) {
+        if (!model) return;
+        note.textContent = "Model " + model + " · the runner does not report a load percentage. A cold model can take minutes and appears in VRAM only near the end.";
+      },
+    };
   }
 
   async function testProvider(button) {
@@ -3999,26 +4074,31 @@
       showToast("Save a provider ID first");
       return;
     }
-    if (result) result.textContent = "testing…";
+    const progress = startTestProgress(result, "contacting the provider…");
     button.disabled = true;
     admin.providerBusy = true;
-    let savedControl = null;
     try {
-      savedControl = await saveProviderForm();
+      const savedControl = await saveProviderForm();
       const provider = (savedControl.providers || []).find(function (p) { return p.id === name; }) || {};
       const model = providerTestModel(provider, savedControl);
+      progress.setModel(model);
       const data = await adminApi("/api/admin/providers/test", { method: "POST", body: { provider: name, model: model } });
-      if (result) result.textContent = "OK · " + (data.model || model) + " · " + data.latency_ms + " ms";
+      progress.stop();
+      if (result) {
+        const tested = data.model || model;
+        result.classList.add("is-ok");
+        result.textContent = "OK · " + tested + " · " + data.latency_ms + " ms" + (data.reply ? "" : " · no text reply");
+        result.title = data.reply || data.note || "";
+      }
       showToast("Provider reachable");
     } catch (err) {
+      progress.stop();
       const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
       const message = details.length ? details[0] : ((err && err.message) || "Provider unreachable");
-      if (savedControl) {
-        renderAdmin();
-        showToast(message);
-        return;
+      if (result) {
+        result.classList.add("is-error");
+        result.textContent = "error: " + message;
       }
-      if (result) result.textContent = "error";
       showToast(message);
     } finally {
       admin.providerBusy = false;
@@ -4034,20 +4114,42 @@
     const name = button.dataset.taskTest || "";
     if (!name) return;
     const result = document.querySelector('[data-task-result="' + name + '"]');
-    if (result) result.textContent = "testing…";
+    const progress = startTestProgress(result, "contacting the " + name + " task…");
     button.disabled = true;
     admin.providerBusy = true;
     try {
       const savedControl = await saveProviderForm();
       const task = (savedControl.tasks || {})[name] || {};
       if (!task.provider) throw new Error("choose a provider for the " + name + " task");
+      const provider = (savedControl.providers || []).find(function (p) { return p.id === task.provider; }) || {};
+      const model = task.model || (provider.models && provider.models[0]) || "";
+      progress.setModel(model);
       const data = await adminApi("/api/admin/tasks/test", { method: "POST", body: { task: name } });
-      if (result) result.textContent = "OK · " + data.model + " · " + data.latency_ms + " ms";
+      progress.stop();
+      if (data.ok === false) {
+        const message = data.error || "the reply was not valid JSON";
+        if (result) {
+          result.classList.add("is-error");
+          result.textContent = "warning · " + (data.model || model) + " · " + message;
+          result.title = data.reply || "";
+        }
+        showToast("Task replied, but the JSON check failed");
+        return;
+      }
+      if (result) {
+        result.classList.add("is-ok");
+        result.textContent = "OK · " + (data.model || model) + " · " + data.latency_ms + " ms";
+        result.title = data.reply || "";
+      }
       showToast(name + " task reachable");
     } catch (err) {
+      progress.stop();
       const details = err && err.data && Array.isArray(err.data.details) ? err.data.details : [];
       const message = details.length ? details[0] : ((err && err.message) || "Task test failed");
-      if (result) result.textContent = "error: " + message;
+      if (result) {
+        result.classList.add("is-error");
+        result.textContent = "error: " + message;
+      }
       showToast(message);
     } finally {
       admin.providerBusy = false;
