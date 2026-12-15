@@ -29,6 +29,8 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde_bencode = "0.2"
+hex = "0.4"
 
 [profile.release]
 strip = true

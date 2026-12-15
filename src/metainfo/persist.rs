@@ -1,5 +1,5 @@
 use super::canonical::{canonical_layout, normalize_path};
-use super::pieces::{hash_item, piece_count};
+use super::pieces::{hash_files, hash_item, piece_count};
 use super::{MetainfoError, Result};
 use crate::archive::{FileEntry, Lock};
 use sha2::{Digest, Sha256};
@@ -60,9 +60,7 @@ pub fn lock_status(lock: &Lock) -> Result<MetainfoStatus> {
             }
             for root in pieces {
                 if !is_lower_hex_root(root) {
-                    return Err(MetainfoError::InvalidMetainfo(format!(
-                        "invalid piece root: {root}"
-                    )));
+                    return Err(MetainfoError::InvalidPieceRoot(root.clone()));
                 }
             }
             Ok(MetainfoStatus::Complete(Metainfo {
@@ -78,7 +76,7 @@ pub fn lock_status(lock: &Lock) -> Result<MetainfoStatus> {
 
 pub fn derive_metainfo(root: &Path, lock: &Lock) -> Result<Metainfo> {
     let item_root = item_root(root, lock)?;
-    verify_files(&item_root, &lock.files)?;
+    verify_file_entries(&item_root, &lock.files)?;
     let layout = canonical_layout(&lock.files)?;
     let hashed = hash_item(&item_root, &layout)?;
     Ok(Metainfo {
@@ -86,6 +84,25 @@ pub fn derive_metainfo(root: &Path, lock: &Lock) -> Result<Metainfo> {
         pieces: hashed.hashes,
         protocol: PROTOCOL_V1.to_string(),
     })
+}
+
+pub fn verify_files(root: &Path, lock: &Lock) -> Result<()> {
+    let item_root = item_root(root, lock)?;
+    verify_file_entries(&item_root, &lock.files)
+}
+
+pub fn verify_pieces(root: &Path, lock: &Lock) -> Result<()> {
+    let metainfo = complete_metainfo(lock)?;
+    let item_root = item_root(root, lock)?;
+    verify_piece_roots(&item_root, lock, &metainfo)
+}
+
+pub fn verify_item(root: &Path, lock: &Lock) -> Result<Metainfo> {
+    let metainfo = complete_metainfo(lock)?;
+    let item_root = item_root(root, lock)?;
+    verify_file_entries(&item_root, &lock.files)?;
+    verify_piece_roots(&item_root, lock, &metainfo)?;
+    Ok(metainfo)
 }
 
 pub fn ensure_metainfo(
@@ -127,6 +144,38 @@ fn persist(root: &Path, lock: &mut Lock, metainfo: &Metainfo) -> Result<()> {
     Ok(())
 }
 
+fn complete_metainfo(lock: &Lock) -> Result<Metainfo> {
+    match lock_status(lock)? {
+        MetainfoStatus::Complete(metainfo) => Ok(metainfo),
+        MetainfoStatus::Missing | MetainfoStatus::Partial => Err(MetainfoError::MissingMetainfo),
+    }
+}
+
+fn verify_piece_roots(item_root: &Path, lock: &Lock, metainfo: &Metainfo) -> Result<()> {
+    let layout = canonical_layout(&lock.files)?;
+    let computed = hash_files(item_root, &layout.files, metainfo.piece_size)?;
+    compare_roots(&metainfo.pieces, &computed)
+}
+
+fn compare_roots(stored: &[String], computed: &[String]) -> Result<()> {
+    if stored.len() != computed.len() {
+        return Err(MetainfoError::PieceCountMismatch {
+            stored: stored.len(),
+            computed: computed.len(),
+        });
+    }
+    for (index, (expected, actual)) in stored.iter().zip(computed).enumerate() {
+        if !expected.eq_ignore_ascii_case(actual) {
+            return Err(MetainfoError::PieceMismatch {
+                index,
+                expected: expected.clone(),
+                actual: actual.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn item_root(root: &Path, lock: &Lock) -> Result<PathBuf> {
     let raw = lock.target.replace('\\', "/");
     let relative = Path::new(&raw);
@@ -136,7 +185,7 @@ fn item_root(root: &Path, lock: &Lock) -> Result<PathBuf> {
     Ok(root.join(relative))
 }
 
-fn verify_files(item_root: &Path, entries: &[FileEntry]) -> Result<()> {
+fn verify_file_entries(item_root: &Path, entries: &[FileEntry]) -> Result<()> {
     for entry in entries {
         let expected = entry.sha256.trim();
         if expected.is_empty() {
@@ -508,5 +557,98 @@ mod tests {
         assert!(matches!(result, Err(MetainfoError::LockWrite(_))));
         assert_eq!(fs::read(&path).unwrap(), bytes_before);
         assert_eq!(tampered.pieces.as_ref().unwrap()[0], "0".repeat(40));
+    }
+
+    #[test]
+    fn verify_item_detects_file_tampering() {
+        let root = temp_root("verify-file-tamper");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        let mut lock = demo_lock("demo", "01_modelli/demo", vec![entry("a.txt", b"abc")]);
+        ensure_metainfo(&root, &mut lock, &EnsureOptions::default()).unwrap();
+        write_file(&root, "01_modelli/demo/a.txt", b"abd");
+
+        assert!(matches!(
+            verify_item(&root, &lock),
+            Err(MetainfoError::Sha256Mismatch { .. })
+        ));
+        assert!(matches!(
+            verify_files(&root, &lock),
+            Err(MetainfoError::Sha256Mismatch { .. })
+        ));
+
+        fs::remove_file(root.join("01_modelli/demo/a.txt")).unwrap();
+        assert!(matches!(
+            verify_item(&root, &lock),
+            Err(MetainfoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn verify_pieces_detects_root_tampering() {
+        let root = temp_root("verify-piece-tamper");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        let mut lock = demo_lock("demo", "01_modelli/demo", vec![entry("a.txt", b"abc")]);
+        ensure_metainfo(&root, &mut lock, &EnsureOptions::default()).unwrap();
+        verify_pieces(&root, &lock).unwrap();
+        verify_item(&root, &lock).unwrap();
+
+        let mut tampered = lock.clone();
+        tampered.pieces.as_mut().unwrap()[0] = "0".repeat(40);
+        assert!(matches!(
+            verify_pieces(&root, &tampered),
+            Err(MetainfoError::PieceMismatch { index: 0, .. })
+        ));
+        assert!(matches!(
+            verify_item(&root, &tampered),
+            Err(MetainfoError::PieceMismatch { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn verify_item_requires_complete_metainfo() {
+        let root = temp_root("verify-missing");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        let mut lock = demo_lock("demo", "01_modelli/demo", vec![entry("a.txt", b"abc")]);
+        assert!(matches!(
+            verify_item(&root, &lock),
+            Err(MetainfoError::MissingMetainfo)
+        ));
+        assert!(matches!(
+            verify_pieces(&root, &lock),
+            Err(MetainfoError::MissingMetainfo)
+        ));
+
+        lock.piece_size = Some(262_144);
+        assert!(matches!(
+            verify_item(&root, &lock),
+            Err(MetainfoError::MissingMetainfo)
+        ));
+
+        lock.piece_protocol = Some("v2".to_string());
+        lock.pieces = Some(vec!["0".repeat(40)]);
+        assert!(matches!(
+            verify_item(&root, &lock),
+            Err(MetainfoError::UnsupportedProtocol(_))
+        ));
+    }
+
+    #[test]
+    fn verify_item_is_read_only() {
+        let root = temp_root("verify-readonly");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        let mut lock = demo_lock("demo", "01_modelli/demo", vec![entry("a.txt", b"abc")]);
+        ensure_metainfo(&root, &mut lock, &EnsureOptions::default()).unwrap();
+        let path = lock_path(&root, "demo");
+        let lock_bytes = fs::read(&path).unwrap();
+        let provenance = root.join("00_meta/provenance.jsonl");
+        fs::write(&provenance, b"seed\n").unwrap();
+        let pieces_before = lock.pieces.clone();
+
+        let metainfo = verify_item(&root, &lock).unwrap();
+        assert_eq!(metainfo.pieces, lock.pieces.clone().unwrap());
+        assert_eq!(fs::read(&path).unwrap(), lock_bytes);
+        assert_eq!(fs::read(&provenance).unwrap(), b"seed\n");
+        assert_eq!(lock.pieces, pieces_before);
+        assert_eq!(lock.piece_protocol.as_deref(), Some(PROTOCOL_V1));
     }
 }

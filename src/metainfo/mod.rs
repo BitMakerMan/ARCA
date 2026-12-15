@@ -3,16 +3,18 @@
 pub mod canonical;
 pub mod persist;
 pub mod pieces;
+pub mod swarm_key;
 
 pub use canonical::{canonical_layout, normalize_path, CanonicalFile, CanonicalLayout};
 pub use persist::{
-    derive_metainfo, ensure_metainfo, lock_status, EnsureOptions, EnsureOutcome, Metainfo,
-    MetainfoStatus, PROTOCOL_V1,
+    derive_metainfo, ensure_metainfo, lock_status, verify_files, verify_item, verify_pieces,
+    EnsureOptions, EnsureOutcome, Metainfo, MetainfoStatus, PROTOCOL_V1,
 };
 pub use pieces::{
     hash_files, hash_item, piece_count, piece_layout, piece_size_for, PieceHashes, PieceLayout,
     MAX_PIECE_SIZE, MIN_PIECE_SIZE,
 };
+pub use swarm_key::{derive_swarm_key, SwarmKey};
 
 use std::fmt;
 use std::io;
@@ -40,7 +42,19 @@ pub enum MetainfoError {
     },
     UnsafeTarget(String),
     UnsupportedProtocol(String),
+    MissingMetainfo,
     InvalidMetainfo(String),
+    InvalidPieceRoot(String),
+    Bencode(String),
+    PieceMismatch {
+        index: usize,
+        expected: String,
+        actual: String,
+    },
+    PieceCountMismatch {
+        stored: usize,
+        computed: usize,
+    },
     LockWrite(String),
     Io(io::Error),
 }
@@ -81,7 +95,22 @@ impl fmt::Display for MetainfoError {
             Self::UnsupportedProtocol(protocol) => {
                 write!(f, "unsupported piece protocol: {protocol}")
             }
+            Self::MissingMetainfo => write!(f, "item has no complete metainfo"),
             Self::InvalidMetainfo(reason) => write!(f, "invalid metainfo: {reason}"),
+            Self::InvalidPieceRoot(root) => write!(f, "invalid piece root: {root}"),
+            Self::Bencode(reason) => write!(f, "cannot encode info dictionary: {reason}"),
+            Self::PieceMismatch {
+                index,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "piece {index} mismatch: expected {expected}, found {actual}"
+            ),
+            Self::PieceCountMismatch { stored, computed } => write!(
+                f,
+                "piece count mismatch: stored {stored}, computed {computed}"
+            ),
             Self::LockWrite(reason) => write!(f, "cannot write lock: {reason}"),
             Self::Io(error) => write!(f, "i/o error: {error}"),
         }
