@@ -3,6 +3,8 @@
 pub mod canonical;
 pub mod persist;
 pub mod pieces;
+pub mod prepare;
+pub mod stats;
 pub mod swarm_key;
 
 pub use canonical::{canonical_layout, normalize_path, CanonicalFile, CanonicalLayout};
@@ -14,6 +16,8 @@ pub use pieces::{
     hash_files, hash_item, piece_count, piece_layout, piece_size_for, PieceHashes, PieceLayout,
     MAX_PIECE_SIZE, MIN_PIECE_SIZE,
 };
+pub use prepare::{prepare_for_sharing, PrepareOptions, PrepareOutcome, PrepareResult};
+pub use stats::{MetainfoStats, MetainfoStatsSnapshot};
 pub use swarm_key::{derive_swarm_key, SwarmKey};
 
 use std::fmt;

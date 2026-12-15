@@ -512,4 +512,5 @@ new empty volume at the same path while locks still refer to the old content.
 
 - [Command reference](CLI.md)
 - [HTTP API](API.md)
+- [Metainfo and swarm identity](METAINFO.md)
 - [Roadmap](../PLAN.md)
