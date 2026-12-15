@@ -775,6 +775,7 @@ async fn download_hf_item(
             .context("serializing selection")?,
         piece_size: None,
         pieces: None,
+        piece_protocol: None,
     };
     lock.write(root)?;
     Ok(Some(lock))
@@ -924,6 +925,7 @@ async fn download_git(
         selection: None,
         piece_size: None,
         pieces: None,
+        piece_protocol: None,
     };
     lock.write(root)?;
     Ok(Some(lock))
@@ -1308,6 +1310,7 @@ mod tests {
             selection: None,
             piece_size: None,
             pieces: None,
+            piece_protocol: None,
         };
         lock.write(&root).unwrap();
 
@@ -1543,6 +1546,7 @@ mod tests {
             selection: None,
             piece_size: None,
             pieces: None,
+            piece_protocol: None,
         };
         lock.write(&root).unwrap();
 

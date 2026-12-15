@@ -1,9 +1,14 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod canonical;
+pub mod persist;
 pub mod pieces;
 
 pub use canonical::{canonical_layout, normalize_path, CanonicalFile, CanonicalLayout};
+pub use persist::{
+    derive_metainfo, ensure_metainfo, lock_status, EnsureOptions, EnsureOutcome, Metainfo,
+    MetainfoStatus, PROTOCOL_V1,
+};
 pub use pieces::{
     hash_files, hash_item, piece_count, piece_layout, piece_size_for, PieceHashes, PieceLayout,
     MAX_PIECE_SIZE, MIN_PIECE_SIZE,
@@ -27,6 +32,16 @@ pub enum MetainfoError {
         declared: u64,
         actual: u64,
     },
+    MissingSha256(String),
+    Sha256Mismatch {
+        path: String,
+        expected: String,
+        actual: String,
+    },
+    UnsafeTarget(String),
+    UnsupportedProtocol(String),
+    InvalidMetainfo(String),
+    LockWrite(String),
     Io(io::Error),
 }
 
@@ -53,6 +68,21 @@ impl fmt::Display for MetainfoError {
                 f,
                 "size mismatch for {path}: declared {declared} bytes, found {actual}"
             ),
+            Self::MissingSha256(path) => write!(f, "file {path} has no SHA-256"),
+            Self::Sha256Mismatch {
+                path,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "SHA-256 mismatch for {path}: expected {expected}, found {actual}"
+            ),
+            Self::UnsafeTarget(target) => write!(f, "unsafe lock target: {target}"),
+            Self::UnsupportedProtocol(protocol) => {
+                write!(f, "unsupported piece protocol: {protocol}")
+            }
+            Self::InvalidMetainfo(reason) => write!(f, "invalid metainfo: {reason}"),
+            Self::LockWrite(reason) => write!(f, "cannot write lock: {reason}"),
             Self::Io(error) => write!(f, "i/o error: {error}"),
         }
     }

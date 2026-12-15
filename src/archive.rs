@@ -232,6 +232,8 @@ pub struct Lock {
     pub piece_size: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pieces: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -520,6 +522,20 @@ impl Lock {
         crate::control::write_atomic(&meta.join("locks").join(format!("{}.json", self.id)), &data)?;
         Ok(())
     }
+
+    pub fn write_lock_only(&self, root: &Path) -> Result<()> {
+        if self.id.trim().is_empty() {
+            anyhow::bail!("lock without id");
+        }
+        let data = serde_json::to_vec_pretty(self).context("serializing lock")?;
+        crate::control::write_atomic(
+            &root
+                .join("00_meta")
+                .join("locks")
+                .join(format!("{}.json", self.id)),
+            &data,
+        )
+    }
 }
 
 pub fn now_iso() -> String {
@@ -614,6 +630,7 @@ mod tests {
             selection: None,
             piece_size: None,
             pieces: None,
+            piece_protocol: None,
         };
         lock.write(&root).unwrap();
         let loaded = Lock::load(&root, "demo").unwrap().unwrap();
