@@ -73,6 +73,7 @@
     scanSelectionFor: "",
     scanMode: "",
     scanVolume: "",
+    scanPath: "",
     scanBusy: false,
     importJobId: null,
     importJob: null,
@@ -1497,7 +1498,17 @@
     }
     if (target.closest("[data-import-browse]")) {
       event.preventDefault();
-      openBrowseDialog();
+      openBrowseDialog("source");
+      return;
+    }
+    if (target.closest("[data-scan-browse]")) {
+      event.preventDefault();
+      openBrowseDialog("scan");
+      return;
+    }
+    if (target.closest("[data-source-browse]")) {
+      event.preventDefault();
+      openBrowseDialog("source-path");
       return;
     }
     if (target.closest("[data-import-size]")) {
@@ -1621,6 +1632,10 @@
     if (event.target.id === "adminDownloadFilter") {
       admin.downloadFilter = event.target.value || "";
       filterDownloadRows();
+      return;
+    }
+    if (event.target.id === "scanPath") {
+      admin.scanPath = event.target.value || "";
       return;
     }
     if (event.target.closest("#manifestForm, #manifestImportForm")) {
@@ -3627,16 +3642,20 @@
     }
   }
 
-  function openBrowseDialog() {
+  function openBrowseDialog(purpose) {
     if (!admin.browse) admin.browse = { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "", usage: null, usageLoading: false, usageError: "" };
-    admin.browse.purpose = "source";
+    admin.browse.purpose = purpose === "scan" || purpose === "source-path" ? purpose : "source";
     admin.browse.error = "";
     admin.browse.usage = null;
     admin.browse.usageError = "";
     admin.browse.usageLoading = false;
     if (!browseDialog.open) browseDialog.showModal();
-    const form = admin.importForm || {};
-    loadBrowsePath(String(form.source || "").trim());
+    const initial = admin.browse.purpose === "scan"
+      ? String((($("#scanPath") || {}).value || admin.scanPath || "")).trim()
+      : admin.browse.purpose === "source-path"
+        ? String((($("#sourcePath") || {}).value || "")).trim()
+        : String(((admin.importForm || {}).source) || "").trim();
+    loadBrowsePath(initial);
   }
 
   async function loadBrowsePath(path) {
@@ -3841,6 +3860,19 @@
     const browse = admin.browse || {};
     if (!browse.path || browse.error) {
       showToast("Choose an accessible folder");
+      return;
+    }
+    if (browse.purpose === "scan" || browse.purpose === "source-path") {
+      if (browse.purpose === "scan") {
+        const scanInput = $("#scanPath");
+        if (scanInput) scanInput.value = browse.path;
+        admin.scanPath = browse.path;
+      } else {
+        const sourceInput = $("#sourcePath");
+        if (sourceInput) sourceInput.value = browse.path;
+      }
+      browseDialog.close();
+      showToast("Folder set");
       return;
     }
     if (!admin.importForm) admin.importForm = {};
@@ -4109,13 +4141,17 @@
       '<form id="sourceForm" class="admin-form-grid" autocomplete="off">' +
       '<label class="field"><span>ID</span><input class="form-input" id="sourceId" placeholder="external-hdd"></label>' +
       '<label class="field"><span>Type</span><select class="form-input" id="sourceKind"><option value="local">local</option><option value="ollama">Ollama</option><option value="hf">Hugging Face</option></select></label>' +
-      '<label class="field wide"><span>Path or URL</span><input class="form-input" id="sourcePath" placeholder="E:\\models or https://..."></label>' +
+      '<label class="field wide"><span>Path or URL</span><div class="field-with-btn">' +
+      '<input class="form-input" id="sourcePath" placeholder="E:\\models or https://...">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-source-browse>Browse…</button>' +
+      "</div></label>" +
       '<label class="field"><span>Arca volume</span><select class="form-input" id="sourceVolume"><option value="">—</option>' + volumes.map(function (v) { return '<option value="' + esc(v.id) + '">' + esc(v.id) + "</option>"; }).join("") + "</select></label>" +
       '<button class="btn btn-ghost btn-sm" type="submit">Add source</button>' +
       "</form></section>" +
       "</div>" +
       '<section class="panel"><div class="panel-head"><h2>Local scan</h2><span class="panel-note">read-only</span></div>' +
-      '<form id="scanForm" class="admin-inline" autocomplete="off"><input class="form-input" id="scanPath" placeholder="E:\\models" required>' +
+      '<form id="scanForm" class="admin-inline" autocomplete="off"><input class="form-input" id="scanPath" placeholder="E:\\models" value="' + esc(admin.scanPath || "") + '" required>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-scan-browse>Browse</button>' +
       '<label class="field inline"><span>Depth</span><input class="form-input small" type="number" min="1" max="12" id="scanDepth" value="12"></label>' +
       '<button class="btn btn-primary btn-sm" type="submit">Scan</button></form>' +
       '<div class="scan-result">' + scanHTML + "</div></section>";
@@ -4171,6 +4207,7 @@
     event.preventDefault();
     const path = ($("#scanPath") || {}).value ? $("#scanPath").value.trim() : "";
     if (!path) return;
+    admin.scanPath = path;
     try {
       const result = await adminApi("/api/admin/sources/scan", {
         method: "POST",

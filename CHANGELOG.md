@@ -5,6 +5,12 @@ versioning.
 
 ## 0.2.5 - 2026-12-15
 
+### Added
+
+- **Browse for local paths**: the Local scan path and the Add source path have
+  a Browse button that reuses the folder browser; the scan keeps the chosen
+  folder in the field.
+
 ### Fixed
 
 - A manifest item whose folder exists but contains no files is no longer
