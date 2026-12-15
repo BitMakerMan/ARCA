@@ -11,6 +11,7 @@ mod index;
 mod init;
 mod jobs;
 mod llm;
+mod metainfo;
 mod planning;
 mod scan;
 mod server;
