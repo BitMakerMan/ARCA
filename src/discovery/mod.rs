@@ -5,6 +5,7 @@ pub mod dns;
 pub mod peer_set;
 pub mod pex;
 pub mod pipeline;
+pub mod stats;
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};

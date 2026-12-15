@@ -342,9 +342,107 @@ fn decode_compact_v6(bytes: &[u8], addrs: &mut Vec<SocketAddr>) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
 
     fn hash(byte: u8) -> [u8; 20] {
         [byte; 20]
+    }
+
+    async fn read_fixture_message(stream: &mut TcpStream) -> Option<Vec<u8>> {
+        let mut length_buf = [0u8; 4];
+        stream.read_exact(&mut length_buf).await.ok()?;
+        let length = u32::from_be_bytes(length_buf) as usize;
+        if length == 0 || length > MAX_MESSAGE_SIZE {
+            return None;
+        }
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body).await.ok()?;
+        Some(body)
+    }
+
+    async fn spawn_fixture(extensions: bool, peers: Vec<SocketAddr>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut handshake_buf = [0u8; HANDSHAKE_LEN];
+            if stream.read_exact(&mut handshake_buf).await.is_err() {
+                return;
+            }
+            let Ok(client) = parse_handshake(&handshake_buf) else {
+                return;
+            };
+            let mut response = encode_handshake(&client.info_hash, &hash(9));
+            if !extensions {
+                response[20 + EXTENSION_RESERVED_INDEX] = 0;
+            }
+            if stream.write_all(&response).await.is_err() {
+                return;
+            }
+            if !extensions {
+                return;
+            }
+            let extension_handshake = encode_extension_handshake(UT_PEX_DEFAULT_ID).unwrap();
+            if stream
+                .write_all(&encode_extended_message(
+                    EXTENSION_HANDSHAKE_ID,
+                    &extension_handshake,
+                ))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = read_fixture_message(&mut stream).await;
+            let payload = encode_ut_pex(&peers).unwrap();
+            let _ = stream
+                .write_all(&encode_extended_message(UT_PEX_DEFAULT_ID, &payload))
+                .await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn ignores_a_peer_without_the_extension_bit() {
+        let addr = spawn_fixture(
+            false,
+            vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(203, 0, 113, 70)),
+                6881,
+            )],
+        )
+        .await;
+        let endpoints = timeout(
+            Duration::from_secs(1),
+            exchange_with_peer(addr, &hash(1), &hash(2), 8, Duration::from_millis(500)),
+        )
+        .await
+        .expect("a peer that ignores the extension handshake must not block")
+        .unwrap();
+        assert!(endpoints.is_empty());
+    }
+
+    #[tokio::test]
+    async fn caps_an_oversized_pex_list_from_a_loopback_peer() {
+        let advertised: Vec<SocketAddr> = (1..=100u8)
+            .map(|last| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, last)), 6881))
+            .collect();
+        let addr = spawn_fixture(true, advertised).await;
+        let endpoints = timeout(
+            Duration::from_secs(1),
+            exchange_with_peer(addr, &hash(3), &hash(4), 3, Duration::from_millis(500)),
+        )
+        .await
+        .expect("an oversized PEX list must terminate")
+        .unwrap();
+        assert_eq!(endpoints.len(), 3);
+        assert!(endpoints
+            .iter()
+            .all(|endpoint| endpoint.source == Source::Pex));
     }
 
     #[test]

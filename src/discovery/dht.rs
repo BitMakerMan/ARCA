@@ -115,28 +115,63 @@ impl DhtDiscovery {
     }
 }
 
-pub fn bootstrap_addrs(seed_endpoints: &[Endpoint], cfg: &DhtConfig) -> Vec<String> {
-    let seeds = seed_endpoints
-        .iter()
-        .map(|endpoint| endpoint.addr.to_string());
-    let seeds: Vec<String> = dedupe(seeds).collect();
-    if !seeds.is_empty() {
-        return seeds;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootstrapPlan {
+    pub addrs: Vec<String>,
+    pub seed_count: usize,
+    pub configured_count: usize,
+    pub merged_configured: bool,
+    pub used_configured_fallback: bool,
+}
+
+impl BootstrapPlan {
+    pub fn is_empty(&self) -> bool {
+        self.addrs.is_empty()
     }
-    dedupe(
+}
+
+pub fn bootstrap_plan(seed_endpoints: &[Endpoint], cfg: &DhtConfig) -> BootstrapPlan {
+    let seed_addrs = dedupe_candidates(
+        seed_endpoints
+            .iter()
+            .map(|endpoint| endpoint.addr.to_string()),
+    );
+    let configured_addrs = dedupe_candidates(
         cfg.bootstrap
             .iter()
             .map(|addr| addr.trim().to_string())
             .filter(|addr| !addr.is_empty()),
-    )
-    .collect()
+    );
+
+    let seed_count = seed_addrs.len();
+    let configured_count = configured_addrs.len();
+
+    let mut addrs = seed_addrs;
+    for addr in &configured_addrs {
+        if !addrs.contains(addr) {
+            addrs.push(addr.clone());
+        }
+    }
+
+    BootstrapPlan {
+        merged_configured: seed_count > 0 && configured_count > 0,
+        used_configured_fallback: seed_count == 0 && configured_count > 0,
+        seed_count,
+        configured_count,
+        addrs,
+    }
 }
 
-fn dedupe<I: IntoIterator<Item = String>>(items: I) -> impl Iterator<Item = String> {
+pub fn bootstrap_addrs(seed_endpoints: &[Endpoint], cfg: &DhtConfig) -> Vec<String> {
+    bootstrap_plan(seed_endpoints, cfg).addrs
+}
+
+fn dedupe_candidates<I: IntoIterator<Item = String>>(items: I) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     items
         .into_iter()
         .filter(move |item| seen.insert(item.clone()))
+        .collect()
 }
 
 fn id20_from_bytes(bytes: &[u8]) -> Result<Id20> {
@@ -233,25 +268,44 @@ mod tests {
     }
 
     #[test]
-    fn prefers_seed_endpoints_over_configured_bootstrap() {
+    fn merges_seed_endpoints_with_configured_bootstrap_seed_first() {
         let seeds = vec![
             seed_endpoint("203.0.113.10:6881"),
             seed_endpoint("[2001:db8::1]:6881"),
         ];
-        let addrs = bootstrap_addrs(&seeds, &dht_cfg(&["router.example:6881"]));
-        assert_eq!(addrs, vec!["203.0.113.10:6881", "[2001:db8::1]:6881"]);
+        let cfg = dht_cfg(&["router.example:6881", "203.0.113.10:6881"]);
+        let plan = bootstrap_plan(&seeds, &cfg);
+        assert_eq!(
+            plan.addrs,
+            vec![
+                "203.0.113.10:6881",
+                "[2001:db8::1]:6881",
+                "router.example:6881"
+            ]
+        );
+        assert_eq!(plan.seed_count, 2);
+        assert_eq!(plan.configured_count, 2);
+        assert!(plan.merged_configured);
+        assert!(!plan.used_configured_fallback);
     }
 
     #[test]
     fn falls_back_to_configured_bootstrap_when_seed_is_empty() {
         let cfg = dht_cfg(&[" router.example:6881 ", "router.example:6881", ""]);
-        let addrs = bootstrap_addrs(&[], &cfg);
-        assert_eq!(addrs, vec!["router.example:6881"]);
+        let plan = bootstrap_plan(&[], &cfg);
+        assert_eq!(plan.addrs, vec!["router.example:6881"]);
+        assert_eq!(plan.seed_count, 0);
+        assert_eq!(plan.configured_count, 1);
+        assert!(!plan.merged_configured);
+        assert!(plan.used_configured_fallback);
     }
 
     #[test]
     fn empty_seed_and_empty_bootstrap_yields_nothing() {
-        assert!(bootstrap_addrs(&[], &dht_cfg(&[])).is_empty());
+        let plan = bootstrap_plan(&[], &dht_cfg(&[]));
+        assert!(plan.is_empty());
+        assert!(!plan.merged_configured);
+        assert!(!plan.used_configured_fallback);
     }
 
     #[test]

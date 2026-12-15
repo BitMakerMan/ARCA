@@ -1,17 +1,19 @@
-use super::dht::{AnnounceInput, DhtLookupResult};
-use super::dns::{resolve_seed_with_resolver, SeedResolver};
+use super::dht::{bootstrap_plan, AnnounceInput, DhtDiscovery, DhtLookupResult};
+use super::dns::{resolve_seed_with_resolver, HickorySeedResolver, SeedResolver};
 use super::peer_set::PeerSet;
-use super::pex::PEX_EXCHANGE_TIMEOUT;
+use super::pex::{exchange_with_peer, PEX_EXCHANGE_TIMEOUT};
+use super::stats::{DiscoveryStats, DiscoveryStatsSnapshot};
 use super::{normalize_endpoints, Endpoint, Source};
 use crate::config::SharingConfig;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::time::{Duration, Instant};
 use tokio::time::{timeout_at, Instant as TokioInstant};
-use tracing::warn;
+use tracing::{debug, info, warn};
 
 pub const DISCOVERY_DEADLINE: Duration = Duration::from_secs(30);
 pub const PEX_CONNECT_LIMIT: usize = 4;
+pub const ARCA_PEX_PEER_ID: [u8; 20] = *b"-AR0001-ARCA-PEX----";
 
 #[async_trait]
 pub trait DhtSource: Send + Sync {
@@ -35,6 +37,173 @@ pub trait PexExchange: Send + Sync {
     ) -> Vec<Endpoint>;
 }
 
+pub struct LiveDhtSource {
+    discovery: tokio::sync::Mutex<Option<DhtDiscovery>>,
+    stats: DiscoveryStats,
+}
+
+impl LiveDhtSource {
+    pub fn new(stats: DiscoveryStats) -> Self {
+        Self {
+            discovery: tokio::sync::Mutex::new(None),
+            stats,
+        }
+    }
+}
+
+#[async_trait]
+impl DhtSource for LiveDhtSource {
+    async fn discover(
+        &self,
+        sharing: &SharingConfig,
+        seed_endpoints: &[Endpoint],
+        swarm_key: &[u8; 20],
+        announce: AnnounceInput,
+    ) -> Result<DhtLookupResult> {
+        let empty = DhtLookupResult {
+            endpoints: Vec::new(),
+            announced: false,
+        };
+        if !sharing.enabled || !sharing.discovery.dht.enabled {
+            return Ok(empty);
+        }
+
+        let plan = bootstrap_plan(seed_endpoints, &sharing.discovery.dht);
+        if plan.used_configured_fallback {
+            self.stats.record_dht_fallback();
+        }
+        if plan.merged_configured {
+            debug!(
+                seed = plan.seed_count,
+                configured = plan.configured_count,
+                "DHT bootstrap merges seed endpoints with configured nodes"
+            );
+        }
+
+        let started = Instant::now();
+        let mut guard = self.discovery.lock().await;
+        if guard.is_none() {
+            match DhtDiscovery::bootstrap(sharing, seed_endpoints).await {
+                Ok(Some(discovery)) => *guard = Some(discovery),
+                Ok(None) => {
+                    self.stats.record_dht_failure();
+                    self.stats.add_dht_latency(started.elapsed());
+                    return Ok(empty);
+                }
+                Err(error) => {
+                    self.stats.record_dht_failure();
+                    self.stats.add_dht_latency(started.elapsed());
+                    return Err(error);
+                }
+            }
+        }
+
+        let Some(discovery) = guard.as_ref() else {
+            self.stats.record_dht_failure();
+            self.stats.add_dht_latency(started.elapsed());
+            return Ok(empty);
+        };
+        let result = discovery.lookup(swarm_key, announce).await;
+        self.stats.add_dht_latency(started.elapsed());
+        match &result {
+            Ok(lookup) => self.stats.add_dht_endpoints(lookup.endpoints.len() as u64),
+            Err(_) => self.stats.record_dht_failure(),
+        }
+        result
+    }
+}
+
+pub struct LivePexExchange {
+    peer_id: [u8; 20],
+}
+
+impl LivePexExchange {
+    pub fn new() -> Self {
+        Self {
+            peer_id: ARCA_PEX_PEER_ID,
+        }
+    }
+}
+
+impl Default for LivePexExchange {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl PexExchange for LivePexExchange {
+    async fn exchange(
+        &self,
+        info_hash: &[u8; 20],
+        peers: &[Endpoint],
+        max_peers: usize,
+        budget: Duration,
+    ) -> Vec<Endpoint> {
+        if peers.is_empty() || max_peers == 0 {
+            return Vec::new();
+        }
+        let started = Instant::now();
+        let mut collected = Vec::new();
+        for peer in peers {
+            let elapsed = started.elapsed();
+            if elapsed >= budget {
+                break;
+            }
+            let remaining = (budget - elapsed).min(PEX_EXCHANGE_TIMEOUT);
+            match exchange_with_peer(peer.addr, info_hash, &self.peer_id, max_peers, remaining)
+                .await
+            {
+                Ok(endpoints) => collected.extend(endpoints),
+                Err(error) => {
+                    debug!(peer = %peer.addr, error = %error, "PEX exchange with peer failed")
+                }
+            }
+        }
+        normalize_endpoints(
+            collected.iter().map(|endpoint| endpoint.addr),
+            Source::Pex,
+            max_peers,
+            true,
+        )
+    }
+}
+
+pub struct LiveDiscovery {
+    stats: DiscoveryStats,
+    pipeline: DiscoveryPipeline<HickorySeedResolver, LiveDhtSource, LivePexExchange>,
+}
+
+impl LiveDiscovery {
+    pub fn from_config(sharing: &SharingConfig) -> Result<Option<Self>> {
+        if !sharing.enabled {
+            return Ok(None);
+        }
+        let stats = DiscoveryStats::default();
+        let seed = HickorySeedResolver::from_config(&sharing.discovery.dns_seed)?;
+        let pipeline = DiscoveryPipeline::new(
+            seed,
+            LiveDhtSource::new(stats.clone()),
+            LivePexExchange::new(),
+        )
+        .with_stats(stats.clone());
+        Ok(Some(Self { stats, pipeline }))
+    }
+
+    pub async fn lookup(
+        &self,
+        sharing: &SharingConfig,
+        swarm_key: &[u8; 20],
+        announce: AnnounceInput,
+    ) -> ConvergenceResult {
+        self.pipeline.converge(sharing, swarm_key, announce).await
+    }
+
+    pub fn stats(&self) -> DiscoveryStatsSnapshot {
+        self.stats.snapshot()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConvergenceResult {
     pub peers: PeerSet,
@@ -49,6 +218,7 @@ pub struct DiscoveryPipeline<S, D, P> {
     dht: D,
     pex: P,
     deadline: Duration,
+    stats: DiscoveryStats,
 }
 
 impl<S, D, P> DiscoveryPipeline<S, D, P>
@@ -63,12 +233,22 @@ where
             dht,
             pex,
             deadline: DISCOVERY_DEADLINE,
+            stats: DiscoveryStats::default(),
         }
     }
 
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
+    }
+
+    pub fn with_stats(mut self, stats: DiscoveryStats) -> Self {
+        self.stats = stats;
+        self
+    }
+
+    pub fn stats(&self) -> DiscoveryStats {
+        self.stats.clone()
     }
 
     pub async fn converge(
@@ -106,10 +286,13 @@ where
             return result;
         }
 
+        self.stats.record_lookup();
+        let pipeline_started = Instant::now();
         let deadline = TokioInstant::now() + self.deadline;
 
         let mut seed_endpoints = Vec::new();
         if !expired(deadline) {
+            let stage_started = Instant::now();
             match timeout_at(deadline, resolve_seed_with_resolver(sharing, &self.seed)).await {
                 Ok(Ok(resolution)) => {
                     let ttl = resolution
@@ -122,13 +305,28 @@ where
                     }
                     seed_endpoints = resolution.endpoints;
                     result.seed_found = seed_endpoints.len();
+                    self.stats.add_seed_endpoints(result.seed_found as u64);
+                    self.stats.add_seed_latency(stage_started.elapsed());
+                    if result.seed_found >= sharing.discovery.dns_seed.max_endpoints {
+                        self.stats.record_cap_hit();
+                    }
                 }
-                Ok(Err(error)) => warn!(error = %error, "DNS seed resolution failed"),
-                Err(_) => warn!("DNS seed resolution timed out"),
+                Ok(Err(error)) => {
+                    self.stats.record_seed_failure();
+                    self.stats.add_seed_latency(stage_started.elapsed());
+                    warn!(error = %error, "DNS seed resolution failed");
+                }
+                Err(_) => {
+                    self.stats.record_seed_failure();
+                    self.stats.record_stage_timeout();
+                    self.stats.add_seed_latency(stage_started.elapsed());
+                    warn!("DNS seed resolution timed out");
+                }
             }
         }
 
         if sharing.discovery.dht.enabled && !expired(deadline) {
+            let stage_started = Instant::now();
             match timeout_at(
                 deadline,
                 self.dht
@@ -140,9 +338,28 @@ where
                     result.peers.insert_endpoints(now, &lookup.endpoints);
                     result.dht_found = lookup.endpoints.len();
                     result.announced = lookup.announced;
+                    self.stats.add_dht_endpoints(result.dht_found as u64);
+                    self.stats.add_dht_latency(stage_started.elapsed());
+                    if result.announced {
+                        self.stats.record_announce_allowed();
+                    } else {
+                        self.stats.record_announce_refused();
+                    }
+                    if result.dht_found >= sharing.discovery.dns_seed.max_endpoints {
+                        self.stats.record_cap_hit();
+                    }
                 }
-                Ok(Err(error)) => warn!(error = %error, "DHT discovery failed"),
-                Err(_) => warn!("DHT discovery timed out"),
+                Ok(Err(error)) => {
+                    self.stats.record_dht_failure();
+                    self.stats.add_dht_latency(stage_started.elapsed());
+                    warn!(error = %error, "DHT discovery failed");
+                }
+                Err(_) => {
+                    self.stats.record_dht_failure();
+                    self.stats.record_stage_timeout();
+                    self.stats.add_dht_latency(stage_started.elapsed());
+                    warn!("DHT discovery timed out");
+                }
             }
         }
 
@@ -164,6 +381,7 @@ where
                 .await
                 {
                     Ok(endpoints) => {
+                        let raw = endpoints.len();
                         let normalized = normalize_endpoints(
                             endpoints.iter().map(|endpoint| endpoint.addr),
                             Source::Pex,
@@ -172,13 +390,37 @@ where
                         );
                         result.peers.insert_endpoints(now, &normalized);
                         result.pex_found = normalized.len();
+                        self.stats.add_pex_accepted(result.pex_found as u64);
+                        self.stats
+                            .add_pex_dropped(raw.saturating_sub(result.pex_found) as u64);
+                        if raw > max_peers {
+                            self.stats.record_cap_hit();
+                        }
+                        debug!(
+                            raw,
+                            accepted = result.pex_found,
+                            dropped = raw.saturating_sub(result.pex_found),
+                            "PEX exchange completed"
+                        );
                     }
-                    Err(_) => warn!("PEX exchange timed out"),
+                    Err(_) => {
+                        self.stats.record_stage_timeout();
+                        warn!("PEX exchange timed out");
+                    }
                 }
             }
         }
 
         result.peers.prune(now);
+        self.stats.add_total_duration(pipeline_started.elapsed());
+        info!(
+            seed_found = result.seed_found,
+            dht_found = result.dht_found,
+            pex_found = result.pex_found,
+            peers = result.peers.len(),
+            announced = result.announced,
+            "discovery lookup complete"
+        );
         result
     }
 }
@@ -239,12 +481,34 @@ mod tests {
     struct FakeSeed {
         events: EventLog,
         addr: Ipv4Addr,
+        fail: bool,
+    }
+
+    impl FakeSeed {
+        fn new(events: EventLog, addr: Ipv4Addr) -> Self {
+            Self {
+                events,
+                addr,
+                fail: false,
+            }
+        }
+
+        fn failing(events: EventLog) -> Self {
+            Self {
+                events,
+                addr: Ipv4Addr::UNSPECIFIED,
+                fail: true,
+            }
+        }
     }
 
     #[async_trait]
     impl SeedResolver for FakeSeed {
         async fn lookup_a(&self, _host: &str) -> Result<Vec<ResolvedRecord<Ipv4Addr>>> {
             record("seed", &self.events);
+            if self.fail {
+                anyhow::bail!("resolver is unreachable");
+            }
             Ok(vec![ResolvedRecord {
                 value: self.addr,
                 ttl: Duration::from_secs(60),
@@ -313,10 +577,7 @@ mod tests {
     async fn converges_seed_then_dht_then_pex() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 10),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 10)),
             FakeDht {
                 events: events.clone(),
                 endpoints: vec![endpoint("203.0.113.11:6881", Source::Dht)],
@@ -352,10 +613,7 @@ mod tests {
     async fn merges_cross_source_duplicates_and_keeps_provenance() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 20),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 20)),
             FakeDht {
                 events: events.clone(),
                 endpoints: vec![endpoint("203.0.113.20:6881", Source::Dht)],
@@ -398,10 +656,7 @@ mod tests {
     async fn disabled_sharing_makes_no_stage_calls() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 30),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 30)),
             FakeDht {
                 events: events.clone(),
                 endpoints: vec![endpoint("203.0.113.31:6881", Source::Dht)],
@@ -431,10 +686,7 @@ mod tests {
     async fn skips_pex_cleanly_when_no_extension_peer_answers() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 40),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 40)),
             FakeDht {
                 events: events.clone(),
                 endpoints: Vec::new(),
@@ -465,10 +717,7 @@ mod tests {
     async fn pex_disabled_does_not_call_the_exchange() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 50),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 50)),
             FakeDht {
                 events: events.clone(),
                 endpoints: Vec::new(),
@@ -498,10 +747,7 @@ mod tests {
     async fn terminates_at_the_deadline_even_with_a_stalled_dht() {
         let events = log();
         let pipeline = DiscoveryPipeline::new(
-            FakeSeed {
-                events: events.clone(),
-                addr: Ipv4Addr::new(203, 0, 113, 60),
-            },
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 60)),
             FakeDht {
                 events: events.clone(),
                 endpoints: Vec::new(),
@@ -532,6 +778,321 @@ mod tests {
         assert_eq!(result.dht_found, 0);
         assert_eq!(result.pex_found, 0);
         assert_eq!(result.peers.len(), 1);
+    }
+
+    struct FailingDht;
+
+    #[async_trait]
+    impl DhtSource for FailingDht {
+        async fn discover(
+            &self,
+            _sharing: &SharingConfig,
+            _seed_endpoints: &[Endpoint],
+            _swarm_key: &[u8; 20],
+            _announce: AnnounceInput,
+        ) -> Result<DhtLookupResult> {
+            anyhow::bail!("DHT is unreachable")
+        }
+    }
+
+    struct RecordingPex {
+        seen: Arc<Mutex<Vec<usize>>>,
+        endpoints: Vec<Endpoint>,
+    }
+
+    #[async_trait]
+    impl PexExchange for RecordingPex {
+        async fn exchange(
+            &self,
+            _info_hash: &[u8; 20],
+            peers: &[Endpoint],
+            _max_peers: usize,
+            _budget: Duration,
+        ) -> Vec<Endpoint> {
+            self.seen.lock().unwrap().push(peers.len());
+            self.endpoints.clone()
+        }
+    }
+
+    fn unique_endpoints(count: usize, source: Source) -> Vec<Endpoint> {
+        (0..count)
+            .map(|index| {
+                Endpoint::new(
+                    format!("203.0.{}.{}:6881", index / 250 + 1, index % 250 + 1)
+                        .parse()
+                        .unwrap(),
+                    source,
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn dead_resolver_degrades_to_dht_and_counts_failure() {
+        let events = log();
+        let stats = DiscoveryStats::default();
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::failing(events.clone()),
+            FakeDht {
+                events: events.clone(),
+                endpoints: vec![endpoint("203.0.113.71:6881", Source::Dht)],
+                announced: false,
+                hang: false,
+            },
+            FakePex {
+                events: events.clone(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(stats.clone());
+
+        let result = pipeline
+            .converge_at(
+                &sharing_with(true, true),
+                &[13u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            )
+            .await;
+
+        assert_eq!(snapshot(&events), vec!["seed", "dht", "pex"]);
+        assert_eq!(result.seed_found, 0);
+        assert_eq!(result.dht_found, 1);
+        let recorded = stats.snapshot();
+        assert_eq!(recorded.lookups, 1);
+        assert_eq!(recorded.seed_failures, 1);
+        assert_eq!(recorded.seed_endpoints, 0);
+        assert_eq!(recorded.dht_endpoints, 1);
+    }
+
+    #[tokio::test]
+    async fn poisoned_seed_answer_is_dropped_without_stopping_discovery() {
+        let events = log();
+        let stats = DiscoveryStats::default();
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(events.clone(), Ipv4Addr::LOCALHOST),
+            FakeDht {
+                events: events.clone(),
+                endpoints: vec![endpoint("203.0.113.72:6881", Source::Dht)],
+                announced: false,
+                hang: false,
+            },
+            FakePex {
+                events: events.clone(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(stats.clone());
+
+        let result = pipeline
+            .converge_at(
+                &sharing_with(true, true),
+                &[14u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            )
+            .await;
+
+        assert_eq!(snapshot(&events), vec!["seed", "dht", "pex"]);
+        assert_eq!(result.seed_found, 0);
+        assert_eq!(result.dht_found, 1);
+        let recorded = stats.snapshot();
+        assert_eq!(recorded.seed_failures, 0);
+        assert_eq!(recorded.seed_endpoints, 0);
+    }
+
+    #[tokio::test]
+    async fn unreachable_dht_degrades_to_seed_results() {
+        let events = log();
+        let stats = DiscoveryStats::default();
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 73)),
+            FailingDht,
+            FakePex {
+                events: events.clone(),
+                endpoints: vec![endpoint("203.0.113.74:6881", Source::Pex)],
+            },
+        )
+        .with_stats(stats.clone());
+
+        let result = pipeline
+            .converge_at(
+                &sharing_with(true, true),
+                &[15u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            )
+            .await;
+
+        assert_eq!(snapshot(&events), vec!["seed", "pex"]);
+        assert_eq!(result.seed_found, 1);
+        assert_eq!(result.dht_found, 0);
+        assert_eq!(result.pex_found, 1);
+        assert_eq!(stats.snapshot().dht_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn oversized_pex_list_is_capped_and_counted() {
+        let events = log();
+        let stats = DiscoveryStats::default();
+        let mut sharing = sharing_with(true, true);
+        sharing.discovery.pex.max_peers = 5;
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 75)),
+            FakeDht {
+                events: events.clone(),
+                endpoints: Vec::new(),
+                announced: false,
+                hang: false,
+            },
+            FakePex {
+                events: events.clone(),
+                endpoints: unique_endpoints(100, Source::Pex),
+            },
+        )
+        .with_stats(stats.clone());
+
+        let result = timeout(
+            Duration::from_secs(1),
+            pipeline.converge_at(
+                &sharing,
+                &[16u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            ),
+        )
+        .await
+        .expect("an oversized PEX list must not stall the pipeline");
+
+        assert_eq!(result.pex_found, 5);
+        assert_eq!(result.peers.len(), 6);
+        let recorded = stats.snapshot();
+        assert_eq!(recorded.pex_accepted, 5);
+        assert_eq!(recorded.pex_dropped, 95);
+        assert!(recorded.caps_hit >= 1);
+    }
+
+    #[tokio::test]
+    async fn pex_queries_are_bounded_and_terminate_with_eager_peers() {
+        let events = log();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stats = DiscoveryStats::default();
+        let mut sharing = sharing_with(true, true);
+        sharing.discovery.pex.max_peers = 8;
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(events.clone(), Ipv4Addr::new(203, 0, 113, 76)),
+            FakeDht {
+                events: events.clone(),
+                endpoints: unique_endpoints(16, Source::Dht),
+                announced: false,
+                hang: false,
+            },
+            RecordingPex {
+                seen: seen.clone(),
+                endpoints: unique_endpoints(1000, Source::Pex),
+            },
+        )
+        .with_stats(stats.clone());
+
+        let result = timeout(
+            Duration::from_secs(1),
+            pipeline.converge_at(
+                &sharing,
+                &[17u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            ),
+        )
+        .await
+        .expect("eager PEX peers must not extend the run");
+
+        assert_eq!(*seen.lock().unwrap(), vec![PEX_CONNECT_LIMIT]);
+        assert_eq!(result.pex_found, 8);
+        assert_eq!(stats.snapshot().pex_accepted, 8);
+    }
+
+    #[tokio::test]
+    async fn announce_decisions_are_counted_for_both_gates() {
+        let lookup_stats = DiscoveryStats::default();
+        let lookup_pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(log(), Ipv4Addr::new(203, 0, 113, 77)),
+            FakeDht {
+                events: log(),
+                endpoints: Vec::new(),
+                announced: false,
+                hang: false,
+            },
+            FakePex {
+                events: log(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(lookup_stats.clone());
+        lookup_pipeline
+            .converge_at(
+                &sharing_with(true, true),
+                &[18u8; 20],
+                AnnounceInput::lookup(),
+                Instant::now(),
+            )
+            .await;
+        assert_eq!(lookup_stats.snapshot().announce_refused, 1);
+        assert_eq!(lookup_stats.snapshot().announce_allowed, 0);
+
+        let announce_stats = DiscoveryStats::default();
+        let announce_pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(log(), Ipv4Addr::new(203, 0, 113, 78)),
+            FakeDht {
+                events: log(),
+                endpoints: Vec::new(),
+                announced: true,
+                hang: false,
+            },
+            FakePex {
+                events: log(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(announce_stats.clone());
+        announce_pipeline
+            .converge_at(
+                &sharing_with(true, true),
+                &[19u8; 20],
+                AnnounceInput {
+                    shared: true,
+                    verified: true,
+                    mode_allows: true,
+                    local_port: 6881,
+                },
+                Instant::now(),
+            )
+            .await;
+        assert_eq!(announce_stats.snapshot().announce_allowed, 1);
+        assert_eq!(announce_stats.snapshot().announce_refused, 0);
+    }
+
+    #[tokio::test]
+    async fn live_discovery_is_inert_when_sharing_is_disabled() {
+        let sharing = SharingConfig::default();
+        assert!(LiveDiscovery::from_config(&sharing).unwrap().is_none());
+
+        let stats = DiscoveryStats::default();
+        let source = LiveDhtSource::new(stats.clone());
+        let result = source
+            .discover(&sharing, &[], &[0u8; 20], AnnounceInput::lookup())
+            .await
+            .unwrap();
+        assert!(result.endpoints.is_empty());
+        assert!(!result.announced);
+        assert_eq!(stats.snapshot(), DiscoveryStatsSnapshot::default());
+    }
+
+    #[tokio::test]
+    async fn live_pex_exchange_without_candidates_makes_no_connection() {
+        let endpoints = LivePexExchange::new()
+            .exchange(&[1u8; 20], &[], 8, Duration::from_millis(50))
+            .await;
+        assert!(endpoints.is_empty());
     }
 
     #[test]
