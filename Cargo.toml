@@ -17,8 +17,10 @@ axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
+futures = "0.3"
 globset = "0.4"
 hickory-resolver = "0.26"
+librqbit-dht = "9.1"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -6,7 +6,6 @@ use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfi
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::RData;
 use hickory_resolver::{Resolver, TokioResolver};
-use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -363,44 +362,7 @@ fn is_valid_host(host: &str) -> bool {
 }
 
 fn normalize(candidates: Vec<SocketAddr>, max_endpoints: usize) -> Vec<Endpoint> {
-    let mut seen = HashSet::new();
-    let mut endpoints = Vec::new();
-    for candidate in candidates {
-        let addr = SocketAddr::new(normalize_ip(candidate.ip()), candidate.port());
-        if !is_allowed(addr) {
-            continue;
-        }
-        if !seen.insert(addr) {
-            continue;
-        }
-        endpoints.push(Endpoint::new(addr, Source::DnsSeed));
-        if endpoints.len() >= max_endpoints {
-            break;
-        }
-    }
-    endpoints
-}
-
-fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(address)),
-        other => other,
-    }
-}
-
-fn is_allowed(addr: SocketAddr) -> bool {
-    if addr.port() == 0 {
-        return false;
-    }
-    match addr.ip() {
-        IpAddr::V4(ip) => {
-            !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast())
-        }
-        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast()),
-    }
+    super::normalize_endpoints(candidates, Source::DnsSeed, max_endpoints, false)
 }
 
 #[derive(Debug, Clone, Default)]
