@@ -1480,6 +1480,7 @@ mod tests {
                 download_jobs: 2,
                 reserve_gb: 0.0,
             },
+            sharing: Default::default(),
             volumes: vec![VolumeConfig {
                 id: "v".to_string(),
                 root: root.to_path_buf(),

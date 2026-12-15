@@ -1307,6 +1307,7 @@ mod tests {
                 download_jobs: 2,
                 reserve_gb: 0.0,
             },
+            sharing: Default::default(),
             volumes: vec![crate::config::VolumeConfig {
                 id: "archivio".to_string(),
                 root,
