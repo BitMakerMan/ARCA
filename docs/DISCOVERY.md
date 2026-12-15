@@ -45,6 +45,40 @@ max_peers = 256
   announcing and network exposure.
 - Changing these values requires a restart.
 
+## Seed-server contract
+
+Arca does not ship a seed server. If you operate one, the client only requires
+this data contract (see the peer-discovery spec, target architecture §12):
+
+- The seed name is served by an authoritative DNS server that the configured
+  `server` resolver can reach. The client asks for the configured `host` only;
+  it sends no swarm key, credentials, tokens or other secret.
+- `A` and `AAAA` records point at live endpoints. They carry no port, so the
+  client applies `default_port`.
+- `TXT` records use the line-oriented `v1` grammar, or a bare
+  whitespace/comma-separated list:
+
+  ```text
+  v1
+  endpoint=203.0.113.10:6881
+  endpoint=seed-node.example:6881
+  ```
+
+  Unknown keys are ignored. Bare lists such as
+  `203.0.113.10 203.0.113.11:7000` are accepted for simple seeds.
+- Publish low TTLs and rotate answers so dead nodes age out quickly. The client
+  refreshes no earlier than `max(TTL, refresh_secs)`, so a low TTL does not make
+  it hammer the server.
+- Do not keep returning known-dead endpoints indefinitely. Maintain the list by
+  crawling, health checks or volunteer reports; the mechanism is the operator's
+  choice.
+- A seed is a public entry point. DNS already reveals which name a client asked
+  for; do not add logging or payloads that expose more than that.
+
+A production seed server, hosting runbook and crawler are a separate future spec
+(D20); the client-side contract is validated against an offline loopback fixture
+in the test suite.
+
 ## Sources and ordering
 
 One lookup runs the stages in order: DNS seed, DHT bootstrap/lookup, then PEX

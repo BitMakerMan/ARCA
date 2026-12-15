@@ -398,7 +398,115 @@ pub fn next_refresh(ttl: Duration, refresh_secs: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_resolver::proto::op::{Message, Query};
+    use hickory_resolver::proto::rr::rdata::{A, AAAA, TXT};
+    use hickory_resolver::proto::rr::{Name, RData, Record, RecordType};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct FixtureZone {
+        name: Name,
+        a: Vec<(Ipv4Addr, u32)>,
+        aaaa: Vec<(Ipv6Addr, u32)>,
+        txt: Vec<(String, u32)>,
+    }
+
+    impl FixtureZone {
+        fn new() -> Self {
+            Self {
+                name: Name::from_ascii("seed.test.").expect("fixture name"),
+                a: Vec::new(),
+                aaaa: Vec::new(),
+                txt: Vec::new(),
+            }
+        }
+    }
+
+    async fn spawn_dns_fixture(zone: Arc<Mutex<FixtureZone>>) -> SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind fixture DNS socket");
+        let addr = socket.local_addr().expect("fixture DNS address");
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 1500];
+            loop {
+                let Ok((len, peer)) = socket.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let Ok(request) = Message::from_vec(&buffer[..len]) else {
+                    continue;
+                };
+                let Some(query) = request.queries.first() else {
+                    continue;
+                };
+                let response = {
+                    let zone = zone.lock().expect("fixture zone lock");
+                    build_dns_response(&request, query, &zone)
+                };
+                let Ok(bytes) = response.to_vec() else {
+                    continue;
+                };
+                if socket.send_to(&bytes, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        addr
+    }
+
+    fn build_dns_response(request: &Message, query: &Query, zone: &FixtureZone) -> Message {
+        let mut response = Message::response(request.metadata.id, request.metadata.op_code);
+        response.metadata.authoritative = true;
+        response.metadata.recursion_available = true;
+        response.metadata.recursion_desired = request.metadata.recursion_desired;
+        response.add_query(query.clone());
+        if &zone.name != query.name() {
+            return response;
+        }
+        let owner = query.name().clone();
+        match query.query_type() {
+            RecordType::A => {
+                for (ip, ttl) in &zone.a {
+                    response.add_answer(Record::from_rdata(owner.clone(), *ttl, RData::A(A(*ip))));
+                }
+            }
+            RecordType::AAAA => {
+                for (ip, ttl) in &zone.aaaa {
+                    response.add_answer(Record::from_rdata(
+                        owner.clone(),
+                        *ttl,
+                        RData::AAAA(AAAA(*ip)),
+                    ));
+                }
+            }
+            RecordType::TXT => {
+                for (text, ttl) in &zone.txt {
+                    let txt = TXT::try_new(std::iter::once(text.clone().into_bytes()))
+                        .expect("fixture TXT record");
+                    response.add_answer(Record::from_rdata(owner.clone(), *ttl, RData::TXT(txt)));
+                }
+            }
+            _ => {}
+        }
+        response
+    }
+
+    fn fixture_config(addr: SocketAddr, record: &str) -> DnsSeedConfig {
+        DnsSeedConfig {
+            server: addr.to_string(),
+            host: "seed.test".to_string(),
+            record: record.to_string(),
+            ..DnsSeedConfig::default()
+        }
+    }
+
+    async fn resolve_fixture(cfg: &DnsSeedConfig) -> SeedResolution {
+        let resolver = HickorySeedResolver::from_config(cfg).expect("configured resolver");
+        tokio::time::timeout(Duration::from_secs(10), resolve_seed(cfg, &resolver))
+            .await
+            .expect("fixture DNS resolution timed out")
+            .expect("fixture DNS resolution failed")
+    }
 
     #[derive(Clone)]
     enum Answer<T> {
@@ -756,6 +864,115 @@ mod tests {
         let sharing = SharingConfig::default();
         let result = resolve_from_config(&sharing).await.unwrap();
         assert_eq!(result.status, SeedStatus::Disabled);
+    }
+
+    #[tokio::test]
+    async fn fixture_serves_a_and_aaaa_with_default_port() {
+        let zone = Arc::new(Mutex::new(FixtureZone::new()));
+        {
+            let mut zone = zone.lock().unwrap();
+            zone.a.push((Ipv4Addr::new(192, 0, 2, 10), 120));
+            zone.aaaa
+                .push((Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10), 90));
+        }
+        let addr = spawn_dns_fixture(zone).await;
+        let result = resolve_fixture(&fixture_config(addr, "auto")).await;
+
+        assert_eq!(result.status, SeedStatus::Resolved);
+        assert_eq!(result.ttl, Duration::from_secs(90));
+        let addrs: Vec<SocketAddr> = result.endpoints.iter().map(|item| item.addr).collect();
+        assert_eq!(
+            addrs,
+            vec![
+                "192.0.2.10:6881".parse().unwrap(),
+                "[2001:db8::10]:6881".parse().unwrap(),
+            ]
+        );
+        assert!(result
+            .endpoints
+            .iter()
+            .all(|item| item.source == Source::DnsSeed));
+    }
+
+    #[tokio::test]
+    async fn fixture_ttl_is_used_for_next_refresh() {
+        let zone = Arc::new(Mutex::new(FixtureZone::new()));
+        zone.lock()
+            .unwrap()
+            .a
+            .push((Ipv4Addr::new(192, 0, 2, 11), 120));
+        let addr = spawn_dns_fixture(zone).await;
+        let result = resolve_fixture(&fixture_config(addr, "a")).await;
+
+        assert_eq!(result.ttl, Duration::from_secs(120));
+        assert_eq!(
+            next_refresh(result.ttl, 60),
+            Duration::from_secs(120),
+            "the larger TTL wins"
+        );
+        assert_eq!(
+            next_refresh(result.ttl, 300),
+            Duration::from_secs(300),
+            "the larger refresh interval wins"
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_serves_v1_txt_with_unknown_keys_ignored() {
+        let zone = Arc::new(Mutex::new(FixtureZone::new()));
+        zone.lock().unwrap().txt.push((
+            "v1\nname=ignored\nendpoint=198.51.100.20:7100\ncomment=ignored".to_string(),
+            60,
+        ));
+        let addr = spawn_dns_fixture(zone).await;
+        let result = resolve_fixture(&fixture_config(addr, "txt")).await;
+
+        assert_eq!(result.ttl, Duration::from_secs(60));
+        let addrs: Vec<SocketAddr> = result.endpoints.iter().map(|item| item.addr).collect();
+        assert_eq!(addrs, vec!["198.51.100.20:7100".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn fixture_serves_bare_txt_list() {
+        let zone = Arc::new(Mutex::new(FixtureZone::new()));
+        zone.lock().unwrap().txt.push((
+            "198.51.100.30 198.51.100.31:7200, 198.51.100.32".to_string(),
+            45,
+        ));
+        let addr = spawn_dns_fixture(zone).await;
+        let result = resolve_fixture(&fixture_config(addr, "txt")).await;
+
+        assert_eq!(result.ttl, Duration::from_secs(45));
+        let addrs: Vec<SocketAddr> = result.endpoints.iter().map(|item| item.addr).collect();
+        assert_eq!(
+            addrs,
+            vec![
+                "198.51.100.30:6881".parse().unwrap(),
+                "198.51.100.31:7200".parse().unwrap(),
+                "198.51.100.32:6881".parse().unwrap(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_rotation_yields_updated_endpoints() {
+        let zone = Arc::new(Mutex::new(FixtureZone::new()));
+        zone.lock()
+            .unwrap()
+            .a
+            .push((Ipv4Addr::new(192, 0, 2, 40), 30));
+        let addr = spawn_dns_fixture(zone.clone()).await;
+        let cfg = fixture_config(addr, "a");
+
+        let first = resolve_fixture(&cfg).await;
+        zone.lock().unwrap().a = vec![(Ipv4Addr::new(192, 0, 2, 41), 30)];
+        let second = resolve_fixture(&cfg).await;
+
+        let first_addrs: Vec<SocketAddr> = first.endpoints.iter().map(|item| item.addr).collect();
+        let second_addrs: Vec<SocketAddr> = second.endpoints.iter().map(|item| item.addr).collect();
+        assert_eq!(first_addrs, vec!["192.0.2.40:6881".parse().unwrap()]);
+        assert_eq!(second_addrs, vec!["192.0.2.41:6881".parse().unwrap()]);
+        assert_ne!(first_addrs, second_addrs);
     }
 
     #[test]
