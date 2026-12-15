@@ -89,6 +89,7 @@ dependencies = [
  "futures",
  "globset",
  "hickory-resolver",
+ "librqbit-bencode",
  "librqbit-dht",
  "percent-encoding",
  "reqwest",

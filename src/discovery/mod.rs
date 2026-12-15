@@ -2,6 +2,9 @@
 
 pub mod dht;
 pub mod dns;
+pub mod peer_set;
+pub mod pex;
+pub mod pipeline;
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
@@ -12,6 +15,17 @@ pub enum Source {
     Dht,
     Pex,
     Static,
+}
+
+impl Source {
+    pub fn priority(self) -> u8 {
+        match self {
+            Source::Pex => 3,
+            Source::Dht => 2,
+            Source::DnsSeed => 1,
+            Source::Static => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -38,10 +52,9 @@ where
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();
     for candidate in candidates {
-        let addr = SocketAddr::new(normalize_ip(candidate.ip()), candidate.port());
-        if !is_allowed(addr, allow_loopback) {
+        let Some(addr) = normalize_addr(candidate, allow_loopback) else {
             continue;
-        }
+        };
         if !seen.insert(addr) {
             continue;
         }
@@ -51,6 +64,11 @@ where
         }
     }
     endpoints
+}
+
+pub(crate) fn normalize_addr(addr: SocketAddr, allow_loopback: bool) -> Option<SocketAddr> {
+    let addr = SocketAddr::new(normalize_ip(addr.ip()), addr.port());
+    is_allowed(addr, allow_loopback).then_some(addr)
 }
 
 fn normalize_ip(ip: IpAddr) -> IpAddr {
