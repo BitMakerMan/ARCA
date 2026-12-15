@@ -57,6 +57,10 @@ pub fn derive_swarm_key(lock: &Lock) -> Result<SwarmKey> {
     Ok(SwarmKey(digest.into()))
 }
 
+pub fn info_dict_bytes(lock: &Lock) -> Result<Vec<u8>> {
+    encode_info_dict(lock)
+}
+
 fn encode_info_dict(lock: &Lock) -> Result<Vec<u8>> {
     let metainfo = complete_metainfo(lock)?;
     let layout = canonical_layout(&lock.files)?;
@@ -279,5 +283,168 @@ mod tests {
             derive_swarm_key(&partial),
             Err(MetainfoError::MissingMetainfo)
         ));
+    }
+
+    const ONE_TORRENT_HEX: &str = "64383a616e6e6f756e636533323a68747470733a2f2f747261636b65722e6578616d706c652f616e6e6f756e6365343a696e666f64353a66696c65736c64363a6c656e677468693365343a706174686c353a612e747874656565343a6e616d65343a64656d6f31323a7069656365206c656e6774686932363231343465363a70696563657332303aa9993e364706816aba3e25717850c26c9cd0d89d6565";
+    const ONE_KEY: &str = "357d9e403d1dcfb48ed93fa89a8e34df931b6f1a";
+    const ONE_PIECE: &str = "a9993e364706816aba3e25717850c26c9cd0d89d";
+    const MULTI_TORRENT_HEX: &str = "64383a616e6e6f756e636533323a68747470733a2f2f747261636b65722e6578616d706c652f616e6e6f756e6365343a696e666f64353a66696c65736c64363a6c656e677468693165343a706174686c353a612e747874656564363a6c656e677468693165343a706174686c313a7a353a622e747874656565343a6e616d6531303a64656d6f2d6d756c746931323a7069656365206c656e6774686932363231343465363a70696563657332303a06d945942aa26a61be18c3e22bf19bbca8dd2b5d6565";
+    const MULTI_KEY: &str = "4240eacc4cbfd4f3ed4626202846db40294ecdcd";
+    const MULTI_PIECE: &str = "06d945942aa26a61be18c3e22bf19bbca8dd2b5d";
+
+    fn bytes_at(input: &[u8], pos: usize) -> (&[u8], usize) {
+        assert!(
+            input[pos].is_ascii_digit(),
+            "expected a bencode byte string"
+        );
+        let colon = input[pos..]
+            .iter()
+            .position(|&byte| byte == b':')
+            .map(|offset| pos + offset)
+            .expect("byte string length");
+        let len: usize = std::str::from_utf8(&input[pos..colon])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let start = colon + 1;
+        (&input[start..start + len], start + len)
+    }
+
+    fn value_end(input: &[u8], pos: usize) -> usize {
+        match input[pos] {
+            b'i' => {
+                pos + 2
+                    + input[pos + 1..]
+                        .iter()
+                        .position(|&byte| byte == b'e')
+                        .unwrap()
+            }
+            b'l' | b'd' => {
+                let mut cursor = pos + 1;
+                while input[cursor] != b'e' {
+                    cursor = value_end(input, cursor);
+                }
+                cursor + 1
+            }
+            b'0'..=b'9' => bytes_at(input, pos).1,
+            other => panic!("unexpected bencode byte {other}"),
+        }
+    }
+
+    fn dict_entries(input: &[u8]) -> Vec<(&[u8], usize, usize)> {
+        assert_eq!(input.first(), Some(&b'd'));
+        let mut entries = Vec::new();
+        let mut cursor = 1;
+        while input[cursor] != b'e' {
+            let (key, value) = bytes_at(input, cursor);
+            let start = value;
+            let end = value_end(input, start);
+            entries.push((key, start, end));
+            cursor = end;
+        }
+        entries
+    }
+
+    fn info_slice(document: &[u8]) -> &[u8] {
+        for (key, start, end) in dict_entries(document) {
+            if key == b"info" {
+                return &document[start..end];
+            }
+        }
+        panic!("torrent has no info dictionary");
+    }
+
+    fn info_keys_and_pieces(info: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let mut keys = Vec::new();
+        let mut pieces = Vec::new();
+        for (key, start, _) in dict_entries(info) {
+            keys.push(key.to_vec());
+            if key == b"pieces" {
+                pieces = bytes_at(info, start).0.to_vec();
+            }
+        }
+        (keys, pieces)
+    }
+
+    fn fixture_lock(id: &str, target: &str, files: Vec<FileEntry>, piece: &str) -> Lock {
+        Lock {
+            id: id.to_string(),
+            repo: "demo/tiny".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc123".to_string(),
+            revision_requested: "main".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            target: target.to_string(),
+            total_bytes: files.iter().map(|file| file.size).sum(),
+            files,
+            selection: None,
+            piece_size: Some(262_144),
+            pieces: Some(vec![piece.to_string()]),
+            piece_protocol: Some("v1".to_string()),
+        }
+    }
+
+    fn assert_torrent_fixture(torrent_hex: &str, lock: Lock, expected_key: &str) {
+        let torrent = hex::decode(torrent_hex).unwrap();
+        let expected_info = info_slice(&torrent).to_vec();
+        let actual_info = info_dict_bytes(&lock).unwrap();
+        assert_eq!(actual_info, expected_info);
+
+        let (keys, pieces) = info_keys_and_pieces(&expected_info);
+        assert_eq!(
+            keys,
+            vec![
+                b"files".to_vec(),
+                b"name".to_vec(),
+                b"piece length".to_vec(),
+                b"pieces".to_vec()
+            ]
+        );
+        let marker = expected_info
+            .windows(b"6:pieces".len())
+            .position(|window| window == b"6:pieces")
+            .unwrap();
+        assert!(expected_info[marker + b"6:pieces".len()].is_ascii_digit());
+        assert_eq!(pieces.len(), 20);
+
+        let key = derive_swarm_key(&lock).unwrap();
+        assert_eq!(key.to_hex(), expected_key);
+        assert_eq!(key.as_bytes(), &Sha1::digest(&expected_info)[..]);
+    }
+
+    #[test]
+    fn one_file_torrent_fixture_matches_info_bytes_key_and_shape() {
+        let lock = fixture_lock(
+            "demo",
+            "01_modelli/demo",
+            vec![entry("a.txt", 3)],
+            ONE_PIECE,
+        );
+        let torrent = hex::decode(ONE_TORRENT_HEX).unwrap();
+        assert_eq!(
+            info_slice(&torrent)[..],
+            info_dict_bytes(&lock).unwrap()[..]
+        );
+        let (_, pieces) = info_keys_and_pieces(info_slice(&torrent));
+        assert_eq!(pieces, hex::decode(ONE_PIECE).unwrap());
+        assert_torrent_fixture(ONE_TORRENT_HEX, lock, ONE_KEY);
+    }
+
+    #[test]
+    fn multi_file_torrent_fixture_matches_info_bytes_key_and_shape() {
+        let lock = fixture_lock(
+            "demo-multi",
+            "01_modelli/demo-multi",
+            vec![entry("a.txt", 1), entry("z/b.txt", 1)],
+            MULTI_PIECE,
+        );
+        let torrent = hex::decode(MULTI_TORRENT_HEX).unwrap();
+        assert_eq!(
+            info_slice(&torrent)[..],
+            info_dict_bytes(&lock).unwrap()[..]
+        );
+        let (_, pieces) = info_keys_and_pieces(info_slice(&torrent));
+        assert_eq!(pieces, hex::decode(MULTI_PIECE).unwrap());
+        assert_torrent_fixture(MULTI_TORRENT_HEX, lock, MULTI_KEY);
     }
 }

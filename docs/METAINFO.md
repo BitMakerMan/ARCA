@@ -48,6 +48,32 @@ The manifest schema is unchanged. Metainfo writes use the narrow lock writer
 that updates only the lock JSON; they do not rewrite checksums, selections or
 the provenance log, and they never touch the manifest or item files.
 
+## BitTorrent v1 interoperability
+
+The swarm key is the SHA-1 of a bencoded `info` dictionary with exactly these
+keys in bencode byte order:
+
+- `files` — always the multi-file list, even for an item with one file; each
+  entry is `{length, path}` with the relative path split on `/`;
+- `name` — the final component of the normalized lock target, or the lock id
+  when the target is empty, `.` or `./`;
+- `piece length` — the persisted piece size;
+- `pieces` — the ordered SHA-1 piece roots as one binary byte string, not a hex
+  string and not a bencode list.
+
+The encoder is deterministic: the same lock always produces the same info bytes,
+so the 20-byte key is stable. `info_dict_bytes(lock)` exposes those exact bytes
+for callers that need to record or compare a fixture, and `derive_swarm_key(lock)`
+returns the SHA-1 key. The fixture tests build a real `.torrent`-style document
+whose `info` value is byte-for-byte the Arca encoder output.
+
+Interop caveat: Arca always uses the multi-file form. A single-file item is a
+`files` list with one entry and does not use the top-level `length` key of a
+single-file torrent. Clients that support multi-file torrents read the item
+correctly under the `name` prefix; a client that only understands the single-file
+form does not. The persisted Arca piece size is authoritative and is not
+renegotiated with a client.
+
 ## Lazy first-share generation
 
 Metainfo is generated lazily, the first time an eligible item is prepared for
@@ -120,17 +146,44 @@ predates this feature. It happens on the first eligible preparation, not at
 startup and not as part of a scan. An explicit verify can be used to confirm
 existing roots.
 
-The cost is proportional to the item size: each file is read once for the
-SHA-256 gate and the canonical stream is hashed once for the piece roots. There
-is no resumable backfill yet; for very large archives, schedule backfill when
-the archive is idle. The size-tiered piece policy keeps the number of roots
-bounded, but it does not shorten the hashing time.
+For a caller that wants one bounded pass over existing locks, the library also
+exposes `backfill_locks(root, include, options, stats)`. This package provides
+the operator-facing library path only; a user-facing backfill command belongs to
+the sharing runtime/CLI, not here. The loop loads all locks under
+`00_meta/locks`, asks the caller-supplied `include` predicate whether each item
+is opted in (for example, the sharing opt-in set), and skips opted-out items
+without reading or hashing their files. Included items go through the same
+eligibility, verification and persistence code as first-share preparation.
+
+| Option | Behaviour |
+|---|---|
+| `max_items` | Stop after this many prepared items. `None` is unbounded. |
+| `max_bytes` | Stop before the declared size of prepared items would exceed this budget. `None` is unbounded. |
+| `reverify` | Re-hash included items and compare against stored roots instead of reusing them. |
+| `force` | Accept derived roots over a conflict; without it a conflict is reported and the stored lock is left unchanged. |
+| `persist` | Write metainfo into the lock. `false` derives in memory and is the read-only-volume path. |
+
+The report records whether a budget truncated the run, how many items were
+processed, skipped, derived, reused, conflicted or errored, the bytes actually
+hashed, and a per-item failure list. A single unreadable or tampered item
+records an error and the loop continues; only a failure to enumerate the lock
+directory aborts the run. Reused items do not rewrite their locks. Zero-byte
+items are skipped because they are not shareable.
+
+The cost is proportional to the processed item size: each file is read once for
+the SHA-256 gate and the canonical stream is hashed once for the piece roots.
+Treat the byte budget as a bound on processed item bytes, not on elapsed time.
+The size-tiered piece policy keeps the number of roots bounded (256 KiB–32 MiB,
+about 8k pieces for mid-sized items, about 1.19 MB of hex roots per additional
+decimal TB above the 32 MiB clamp), but it does not shorten the hashing time.
+For a very large archive, choose a budget, run backfill while the archive is
+idle, and use `persist = false` on read-only volumes.
 
 Preparation is synchronous library work on the calling thread. A future sharing
-runtime that runs inside an async server should execute preparation with
-something like `tokio::task::spawn_blocking` so a long derivation does not block
-the request path. This package does not wire preparation into startup or into
-any command.
+runtime that runs inside an async server should execute preparation or a
+backfill pass with something like `tokio::task::spawn_blocking` so a long
+derivation does not block the request path. This package does not wire
+preparation into startup or into any command.
 
 ## Observability
 

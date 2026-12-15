@@ -1,5 +1,6 @@
 #![allow(dead_code, unused_imports)]
 
+pub mod backfill;
 pub mod canonical;
 pub mod persist;
 pub mod pieces;
@@ -7,6 +8,7 @@ pub mod prepare;
 pub mod stats;
 pub mod swarm_key;
 
+pub use backfill::{backfill_locks, BackfillFailure, BackfillOptions, BackfillReport};
 pub use canonical::{canonical_layout, normalize_path, CanonicalFile, CanonicalLayout};
 pub use persist::{
     derive_metainfo, ensure_metainfo, lock_status, verify_files, verify_item, verify_pieces,
@@ -18,7 +20,7 @@ pub use pieces::{
 };
 pub use prepare::{prepare_for_sharing, PrepareOptions, PrepareOutcome, PrepareResult};
 pub use stats::{MetainfoStats, MetainfoStatsSnapshot};
-pub use swarm_key::{derive_swarm_key, SwarmKey};
+pub use swarm_key::{derive_swarm_key, info_dict_bytes, SwarmKey};
 
 use std::fmt;
 use std::io;
