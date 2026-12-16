@@ -99,9 +99,16 @@ impl NatPmpAdapter {
             return Err(MappingError::MalformedResponse);
         }
         if external != suggested_external {
+            let _ = self.delete_mapping(listener, external).await;
             return Err(MappingError::Conflict);
         }
-        let address = self.external_address().await?;
+        let address = match self.external_address().await {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = self.delete_mapping(listener, external).await;
+                return Err(error);
+            }
+        };
         let lease = if granted == 0 {
             lease
         } else {
@@ -111,6 +118,20 @@ impl NatPmpAdapter {
             external: SocketAddr::new(IpAddr::V4(address), external),
             lease,
         })
+    }
+
+    async fn delete_mapping(
+        &self,
+        listener: &Listener,
+        external_port: u16,
+    ) -> Result<(), MappingError> {
+        let request = natpmp_map_request(listener.protocol, listener.addr.port(), external_port, 0);
+        let response = self.exchange(&request).await?;
+        let (result, _, _, _) = parse_map_response(&response, listener.protocol)?;
+        if result != 0 {
+            return Err(result_error(result));
+        }
+        Ok(())
     }
 }
 
@@ -138,18 +159,8 @@ impl ProtocolAdapter for NatPmpAdapter {
     }
 
     async fn delete(&self, mapping: &Mapping) -> Result<(), MappingError> {
-        let request = natpmp_map_request(
-            mapping.listener.protocol,
-            mapping.listener.addr.port(),
-            mapping.external.port(),
-            0,
-        );
-        let response = self.exchange(&request).await?;
-        let (result, _, _, _) = parse_map_response(&response, mapping.listener.protocol)?;
-        if result != 0 {
-            return Err(result_error(result));
-        }
-        Ok(())
+        self.delete_mapping(&mapping.listener, mapping.external.port())
+            .await
     }
 }
 
@@ -236,6 +247,8 @@ fn result_error(result: u16) -> MappingError {
 mod tests {
     use super::*;
     use crate::sharing::reachability::mapping::DEFAULT_LEASE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tokio::task::JoinHandle;
 
     fn listener(protocol: PortProtocol) -> Listener {
@@ -355,12 +368,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mismatched_external_port_is_a_conflict() {
-        let (gateway, server) = fixture(vec![(
-            NATPMP_OP_MAP_TCP,
-            map_response(NATPMP_OP_MAP_TCP, 0, 6881, 7000),
-        )])
-        .await;
+    async fn a_mismatched_external_port_is_a_conflict_and_is_cleaned_up() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gateway = socket.local_addr().unwrap();
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&deletes);
+        let server = tokio::spawn(async move {
+            let mut buffer = [0u8; 1500];
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_MAP_TCP);
+            socket
+                .send_to(&map_response(NATPMP_OP_MAP_TCP, 0, 6881, 7000), peer)
+                .await
+                .unwrap();
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_MAP_TCP);
+            assert_eq!(
+                u32::from_be_bytes([buffer[8], buffer[9], buffer[10], buffer[11]]),
+                0
+            );
+            observed.fetch_add(1, Ordering::SeqCst);
+            socket
+                .send_to(&map_response(NATPMP_OP_MAP_TCP, 0, 6881, 7000), peer)
+                .await
+                .unwrap();
+        });
         let adapter = NatPmpAdapter::new(gateway, Duration::from_millis(300), 2).unwrap();
         assert_eq!(
             adapter
@@ -370,6 +408,57 @@ mod tests {
             MappingError::Conflict
         );
         server.await.unwrap();
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_external_address_failure_removes_the_created_mapping() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gateway = socket.local_addr().unwrap();
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&deletes);
+        let server = tokio::spawn(async move {
+            let mut buffer = [0u8; 1500];
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_MAP_TCP);
+            socket
+                .send_to(&map_response(NATPMP_OP_MAP_TCP, 0, 6881, 6881), peer)
+                .await
+                .unwrap();
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_EXTERNAL);
+            socket.send_to(&[0u8; 4], peer).await.unwrap();
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_MAP_TCP);
+            assert_eq!(
+                u32::from_be_bytes([buffer[8], buffer[9], buffer[10], buffer[11]]),
+                0
+            );
+            observed.fetch_add(1, Ordering::SeqCst);
+            socket
+                .send_to(&map_response(NATPMP_OP_MAP_TCP, 0, 6881, 6881), peer)
+                .await
+                .unwrap();
+        });
+        let adapter = NatPmpAdapter::new(gateway, Duration::from_millis(300), 2).unwrap();
+        assert_eq!(
+            adapter
+                .add(&listener(PortProtocol::Tcp), DEFAULT_LEASE)
+                .await
+                .unwrap_err(),
+            MappingError::MalformedResponse
+        );
+        server.await.unwrap();
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

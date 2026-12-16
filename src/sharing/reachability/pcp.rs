@@ -76,12 +76,24 @@ impl PcpAdapter {
         let (granted, external, address) =
             parse_map_response(&response, &nonce, listener.addr.port())?;
         if external != suggested_external {
+            let _ = self.delete_mapping(listener, external).await;
             return Err(MappingError::Conflict);
         }
         Ok(MappedEndpoint {
             external: SocketAddr::new(IpAddr::V4(address), external),
             lease: granted,
         })
+    }
+
+    async fn delete_mapping(
+        &self,
+        listener: &Listener,
+        external_port: u16,
+    ) -> Result<(), MappingError> {
+        let nonce = fresh_nonce()?;
+        let request = map_request(listener, external_port, 0, &nonce);
+        let response = self.exchange(&request).await?;
+        parse_delete_response(&response, &nonce, listener.addr.port())
     }
 }
 
@@ -109,10 +121,8 @@ impl ProtocolAdapter for PcpAdapter {
     }
 
     async fn delete(&self, mapping: &Mapping) -> Result<(), MappingError> {
-        let nonce = fresh_nonce()?;
-        let request = map_request(&mapping.listener, mapping.external.port(), 0, &nonce);
-        let response = self.exchange(&request).await?;
-        parse_delete_response(&response, &nonce, mapping.listener.addr.port())
+        self.delete_mapping(&mapping.listener, mapping.external.port())
+            .await
     }
 }
 
@@ -275,6 +285,8 @@ fn result_error(result: u8) -> MappingError {
 mod tests {
     use super::*;
     use crate::sharing::reachability::mapping::DEFAULT_LEASE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tokio::task::JoinHandle;
 
     fn listener(protocol: PortProtocol) -> Listener {
@@ -374,8 +386,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mismatched_external_port_is_a_conflict() {
-        let (gateway, server) = fixture(1, |request| {
+    async fn a_mismatched_external_port_is_a_conflict_and_is_cleaned_up() {
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&deletes);
+        let (gateway, server) = fixture(2, move |request| {
+            let lifetime = u32::from_be_bytes([request[4], request[5], request[6], request[7]]);
+            if lifetime == 0 {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
             map_response(request, 0, 7000, "203.0.113.9".parse().unwrap())
         })
         .await;
@@ -388,6 +406,7 @@ mod tests {
             MappingError::Conflict
         );
         server.await.unwrap();
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

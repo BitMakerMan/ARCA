@@ -931,6 +931,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_renewal_failures_are_bounded() {
+        let adapter = FakeAdapter::new(
+            Ok(endpoint("203.0.113.20", 6881, DEFAULT_LEASE)),
+            Ok(endpoint("203.0.113.20", 6881, DEFAULT_LEASE)),
+        );
+        let config = ReachabilityConfig {
+            renew: Duration::from_secs(1),
+            probe_limit: AttemptLimit {
+                max_attempts: 2,
+                window: Duration::from_secs(60),
+            },
+            ..ReachabilityConfig::default()
+        };
+        let mut tracker = tracker(adapter.clone(), config);
+        let start = Instant::now();
+        tracker
+            .start(AddressFamily::Ipv4, start, target(None, Some(listener())))
+            .await;
+        adapter.set_refresh(Err(MappingError::Timeout));
+        assert_eq!(
+            tracker.renew(start + Duration::from_secs(2)).await,
+            RenewOutcome::LeaseLost
+        );
+        assert_eq!(
+            tracker.renew(start + Duration::from_secs(3)).await,
+            RenewOutcome::LeaseLost
+        );
+        assert_eq!(
+            tracker.renew(start + Duration::from_secs(4)).await,
+            RenewOutcome::NoMapping
+        );
+        assert_eq!(adapter.adds(), 2);
+        assert_eq!(
+            tracker.state(AddressFamily::Ipv4),
+            ReachabilityState::Unknown
+        );
+        assert!(adapter.refreshes() >= 2);
+    }
+
+    #[tokio::test]
     async fn stop_deletes_the_mapping_and_clears_state() {
         let adapter = FakeAdapter::new(
             Ok(endpoint("203.0.113.20", 6881, DEFAULT_LEASE)),

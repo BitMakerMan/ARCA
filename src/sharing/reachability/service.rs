@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 pub const GATEWAY_TIMEOUT: Duration = Duration::from_secs(2);
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,6 +520,7 @@ struct Inner {
     stats: Arc<ReachabilityStats>,
     metrics: Arc<MappingMetrics>,
     view: Mutex<ReachabilityView>,
+    discovery_timeout: Duration,
 }
 
 pub struct ReachabilityHandle {
@@ -543,6 +545,29 @@ impl ReachabilityHandle {
         builder: Arc<dyn MappingBuilder>,
         stats: Arc<ReachabilityStats>,
         metrics: Arc<MappingMetrics>,
+    ) -> Self {
+        Self::build(policy, targets, builder, stats, metrics, DISCOVERY_TIMEOUT)
+    }
+
+    #[cfg(test)]
+    fn new_with_discovery_timeout(
+        policy: ReachabilityPolicy,
+        targets: ReachabilityTargets,
+        builder: Arc<dyn MappingBuilder>,
+        stats: Arc<ReachabilityStats>,
+        metrics: Arc<MappingMetrics>,
+        discovery_timeout: Duration,
+    ) -> Self {
+        Self::build(policy, targets, builder, stats, metrics, discovery_timeout)
+    }
+
+    fn build(
+        policy: ReachabilityPolicy,
+        targets: ReachabilityTargets,
+        builder: Arc<dyn MappingBuilder>,
+        stats: Arc<ReachabilityStats>,
+        metrics: Arc<MappingMetrics>,
+        discovery_timeout: Duration,
     ) -> Self {
         let reason = if !policy.enabled {
             Some(ReachabilityReason::Disabled)
@@ -583,6 +608,7 @@ impl ReachabilityHandle {
                 stats,
                 metrics,
                 view: Mutex::new(view),
+                discovery_timeout,
             }),
             started: AtomicBool::new(false),
             receiver: Mutex::new(Some(receiver)),
@@ -647,7 +673,9 @@ impl ReachabilityHandle {
 
 async fn run(inner: Arc<Inner>, mut commands: mpsc::Receiver<Command>) {
     let adapters = if inner.policy.mapping_allowed() {
-        inner.builder.build(&inner.policy).await
+        timeout(inner.discovery_timeout, inner.builder.build(&inner.policy))
+            .await
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -932,6 +960,15 @@ mod tests {
         async fn build(&self, _policy: &ReachabilityPolicy) -> Vec<Arc<dyn ProtocolAdapter>> {
             self.builds.fetch_add(1, Ordering::SeqCst);
             self.adapters.clone()
+        }
+    }
+
+    struct HangingBuilder;
+
+    #[async_trait]
+    impl MappingBuilder for HangingBuilder {
+        async fn build(&self, _policy: &ReachabilityPolicy) -> Vec<Arc<dyn ProtocolAdapter>> {
+            std::future::pending().await
         }
     }
 
@@ -1224,5 +1261,83 @@ mod tests {
         );
         assert_eq!(stats.snapshot().direct, 1);
         handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn slow_discovery_is_bounded_and_degrades_to_unreachable() {
+        let stats = Arc::new(ReachabilityStats::default());
+        let handle = ReachabilityHandle::new_with_discovery_timeout(
+            policy(true, true),
+            targets(),
+            Arc::new(HangingBuilder),
+            stats.clone(),
+            Arc::new(MappingMetrics::default()),
+            Duration::from_millis(30),
+        );
+        handle.start();
+        let view = wait_until(&handle, |view| view.ipv4.state == "unreachable").await;
+        assert_eq!(view.reason.as_deref(), None);
+        assert_eq!(stats.snapshot().gateway_missing, 1);
+        assert!(timeout(Duration::from_secs(1), handle.stop()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_deletes_the_mapping() {
+        let test = fixture(policy(true, true), targets());
+        test.adapter.set_add(Ok(endpoint("203.0.113.20", 6881)));
+        test.handle.start();
+        wait_until(&test.handle, |view| view.ipv4.state == "mapped").await;
+        let Fixture {
+            handle, adapter, ..
+        } = test;
+        drop(handle);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if adapter.deletes() == 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "mapping was not deleted after the handle was dropped"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn restarting_creates_a_new_mapping_and_cleans_it_up() {
+        let test = fixture(policy(true, true), targets());
+        test.adapter.set_add(Ok(endpoint("203.0.113.20", 6881)));
+        test.handle.start();
+        wait_until(&test.handle, |view| view.ipv4.state == "mapped").await;
+        let Fixture {
+            handle,
+            adapter,
+            builder,
+            metrics,
+            ..
+        } = test;
+        drop(handle);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while adapter.deletes() < 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the first mapping was not deleted before the restart"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let restarted = ReachabilityHandle::new(
+            policy(true, true),
+            targets(),
+            builder,
+            Arc::new(ReachabilityStats::default()),
+            metrics,
+        );
+        restarted.start();
+        let view = wait_until(&restarted, |view| view.ipv4.state == "mapped").await;
+        assert!(view.external_present);
+        restarted.stop().await;
+        assert_eq!(adapter.adds(), 2);
+        assert_eq!(adapter.deletes(), 2);
     }
 }

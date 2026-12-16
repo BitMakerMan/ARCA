@@ -263,7 +263,16 @@ impl ProtocolAdapter for UpnpAdapter {
         self.gateway
             .add_mapping(listener, listener.addr.port(), lease)
             .await?;
-        let address = self.gateway.external_address().await?;
+        let address = match self.gateway.external_address().await {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = self
+                    .gateway
+                    .delete_mapping(listener.addr.port(), listener.protocol)
+                    .await;
+                return Err(error);
+            }
+        };
         Ok(MappedEndpoint {
             external: SocketAddr::new(IpAddr::V4(address), listener.addr.port()),
             lease,
@@ -280,7 +289,16 @@ impl ProtocolAdapter for UpnpAdapter {
                 mapping.lease,
             )
             .await?;
-        let address = self.gateway.external_address().await?;
+        let address = match self.gateway.external_address().await {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = self
+                    .gateway
+                    .delete_mapping(mapping.listener.addr.port(), mapping.listener.protocol)
+                    .await;
+                return Err(error);
+            }
+        };
         Ok(MappedEndpoint {
             external: SocketAddr::new(IpAddr::V4(address), mapping.listener.addr.port()),
             lease: mapping.lease,
@@ -752,6 +770,31 @@ mod tests {
                 .await
                 .unwrap_err(),
             MappingError::Conflict
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_external_address_failure_removes_the_created_mapping() {
+        let (address, server) = spawn_http(vec![
+            (200, description("/control")),
+            (500, soap_fault(714)),
+            (200, soap_ok("AddPortMapping")),
+            (200, envelope("")),
+            (200, soap_ok("DeletePortMapping")),
+        ])
+        .await;
+        let location = format!("http://{address}/desc.xml");
+        let gateway = UpnpGateway::from_description(&location, Duration::from_millis(300))
+            .await
+            .unwrap();
+        let adapter = UpnpAdapter::new(gateway);
+        assert_eq!(
+            adapter
+                .add(&listener(PortProtocol::Tcp), DEFAULT_LEASE)
+                .await
+                .unwrap_err(),
+            MappingError::MalformedResponse
         );
         server.await.unwrap();
     }
