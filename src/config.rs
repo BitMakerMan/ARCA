@@ -47,6 +47,8 @@ pub struct SharingConfig {
     pub upload_rate_bytes: Option<u64>,
     #[serde(default)]
     pub discovery: DiscoveryConfig,
+    #[serde(default)]
+    pub reachability: ReachabilityConfig,
 }
 
 impl Default for SharingConfig {
@@ -64,8 +66,62 @@ impl Default for SharingConfig {
             download_rate_bytes: None,
             upload_rate_bytes: None,
             discovery: DiscoveryConfig::default(),
+            reachability: ReachabilityConfig::default(),
         }
     }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReachabilityConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_reachability_protocols")]
+    pub protocols: Vec<String>,
+    #[serde(default = "default_reachability_ipv6")]
+    pub ipv6: String,
+    #[serde(default)]
+    pub hole_punching: bool,
+    #[serde(default = "default_reachability_lease_secs")]
+    pub lease_secs: u64,
+    #[serde(default = "default_reachability_renew_secs")]
+    pub renew_secs: u64,
+    #[serde(default = "default_reachability_refresh_secs")]
+    pub refresh_secs: u64,
+}
+
+impl Default for ReachabilityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            protocols: default_reachability_protocols(),
+            ipv6: default_reachability_ipv6(),
+            hole_punching: false,
+            lease_secs: default_reachability_lease_secs(),
+            renew_secs: default_reachability_renew_secs(),
+            refresh_secs: default_reachability_refresh_secs(),
+        }
+    }
+}
+
+fn default_reachability_protocols() -> Vec<String> {
+    vec!["upnp".to_string(), "natpmp".to_string(), "pcp".to_string()]
+}
+
+fn default_reachability_ipv6() -> String {
+    "prefer".to_string()
+}
+
+fn default_reachability_lease_secs() -> u64 {
+    3600
+}
+
+fn default_reachability_renew_secs() -> u64 {
+    1800
+}
+
+fn default_reachability_refresh_secs() -> u64 {
+    600
 }
 
 fn default_sharing_protocol() -> String {
@@ -478,6 +534,53 @@ impl Config {
             other => anyhow::bail!("sharing.mode must be lan or wide (got {other:?})"),
         }
 
+        let reachability = &mut sharing.reachability;
+        reachability.ipv6 = reachability.ipv6.trim().to_ascii_lowercase();
+        crate::sharing::reachability::Ipv6Mode::parse(&reachability.ipv6)
+            .map_err(|error| anyhow::anyhow!("sharing.reachability.ipv6: {error}"))?;
+        let mut protocols = Vec::new();
+        let mut seen = HashSet::new();
+        for value in &reachability.protocols {
+            let value = value.trim().to_ascii_lowercase();
+            if value.is_empty() {
+                continue;
+            }
+            match value.as_str() {
+                "upnp" | "natpmp" | "pcp" => {}
+                other => anyhow::bail!(
+                    "sharing.reachability.protocols must be upnp, natpmp or pcp (got {other:?})"
+                ),
+            }
+            if seen.insert(value.clone()) {
+                protocols.push(value);
+            }
+        }
+        if protocols.is_empty() {
+            anyhow::bail!("sharing.reachability.protocols must not be empty");
+        }
+        reachability.protocols = protocols;
+        if reachability.lease_secs == 0 || reachability.lease_secs > u32::MAX as u64 {
+            anyhow::bail!(
+                "sharing.reachability.lease_secs must be between 1 and {}",
+                u32::MAX
+            );
+        }
+        if reachability.renew_secs == 0 || reachability.renew_secs > reachability.lease_secs {
+            anyhow::bail!(
+                "sharing.reachability.renew_secs must be between 1 and lease_secs ({}), got {}",
+                reachability.lease_secs,
+                reachability.renew_secs
+            );
+        }
+        if reachability.refresh_secs == 0 {
+            anyhow::bail!("sharing.reachability.refresh_secs must be non-zero");
+        }
+        if reachability.hole_punching {
+            tracing::warn!(
+                "sharing.reachability.hole_punching is reserved and deferred; the setting is ignored"
+            );
+        }
+
         let seed = &mut sharing.discovery.dns_seed;
         seed.server = seed.server.trim().to_string();
         seed.host = seed.host.trim().to_string();
@@ -607,6 +710,105 @@ mod tests {
         );
         assert!(cfg.sharing.discovery.pex.enabled);
         assert_eq!(cfg.sharing.discovery.pex.max_peers, 256);
+
+        let reachability = &cfg.sharing.reachability;
+        assert!(!reachability.enabled);
+        assert_eq!(
+            reachability.protocols,
+            vec!["upnp", "natpmp", "pcp"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(reachability.ipv6, "prefer");
+        assert!(!reachability.hole_punching);
+        assert_eq!(reachability.lease_secs, 3600);
+        assert_eq!(reachability.renew_secs, 1800);
+        assert_eq!(reachability.refresh_secs, 600);
+    }
+
+    #[test]
+    fn reads_and_normalizes_the_reachability_block() {
+        let cfg = load(
+            r#"
+[sharing]
+enabled = true
+mode = "wide"
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.reachability]
+enabled = true
+protocols = ["PCP", "upnp", "pcp", "natpmp"]
+ipv6 = "DISABLE"
+hole_punching = true
+lease_secs = 1200
+renew_secs = 600
+refresh_secs = 120
+"#,
+        )
+        .unwrap();
+
+        let reachability = &cfg.sharing.reachability;
+        assert!(reachability.enabled);
+        assert_eq!(reachability.protocols, vec!["pcp", "upnp", "natpmp"]);
+        assert_eq!(reachability.ipv6, "disable");
+        assert!(reachability.hole_punching);
+        assert_eq!(reachability.lease_secs, 1200);
+        assert_eq!(reachability.renew_secs, 600);
+        assert_eq!(reachability.refresh_secs, 120);
+    }
+
+    #[test]
+    fn rejects_invalid_reachability_values() {
+        let cases = [
+            ("protocols = [\"gopher\"]", "sharing.reachability.protocols"),
+            ("protocols = []", "sharing.reachability.protocols"),
+            ("ipv6 = \"sometimes\"", "sharing.reachability.ipv6"),
+            ("lease_secs = 0", "sharing.reachability.lease_secs"),
+            ("renew_secs = 0", "sharing.reachability.renew_secs"),
+            (
+                "lease_secs = 60\nrenew_secs = 120",
+                "sharing.reachability.renew_secs",
+            ),
+            ("refresh_secs = 0", "sharing.reachability.refresh_secs"),
+        ];
+        for (body, expected) in cases {
+            let err = load(&format!(
+                r#"
+[sharing]
+mode = "wide"
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.reachability]
+enabled = true
+{body}
+"#
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(expected), "{body}: {err}");
+        }
+    }
+
+    #[test]
+    fn missing_reachability_keys_load_with_traversal_disabled() {
+        let cfg = load(
+            r#"
+[sharing]
+enabled = true
+mode = "wide"
+
+[sharing.discovery.dns_seed]
+enabled = false
+"#,
+        )
+        .unwrap();
+        assert!(!cfg.sharing.reachability.enabled);
+        assert_eq!(cfg.sharing.reachability.lease_secs, 3600);
     }
 
     #[test]

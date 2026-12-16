@@ -1,4 +1,6 @@
-use super::mapping::{AttemptLimit, AttemptLimiter, Listener, MappedService, MappingManager};
+use super::mapping::{
+    AttemptLimit, AttemptLimiter, Listener, MappedService, MappingManager, RENEW_LEASE,
+};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -66,7 +68,7 @@ pub enum ProbeTrigger {
     Periodic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProbeTarget {
     pub direct: Option<SocketAddr>,
     pub listener: Option<Listener>,
@@ -90,6 +92,7 @@ pub enum RenewOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReachabilityConfig {
     pub refresh: Duration,
+    pub renew: Duration,
     pub probe_limit: AttemptLimit,
 }
 
@@ -97,6 +100,7 @@ impl Default for ReachabilityConfig {
     fn default() -> Self {
         Self {
             refresh: DEFAULT_REFRESH,
+            renew: RENEW_LEASE,
             probe_limit: AttemptLimit::default(),
         }
     }
@@ -299,7 +303,10 @@ impl ReachabilityTracker {
         let (needs, expired) = {
             let family_state = self.family_state(family);
             match family_state.mapping.as_ref() {
-                Some(service) => (service.needs_renewal(now), service.is_expired(now)),
+                Some(service) => (
+                    now >= service.created_at() + self.config.renew,
+                    service.is_expired(now),
+                ),
                 None => (false, false),
             }
         };

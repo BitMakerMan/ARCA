@@ -255,6 +255,14 @@ impl JobManager {
         self.sharing.backfill(requested)
     }
 
+    pub fn sharing_reachability_reprobe(&self, requested: Option<Vec<String>>) -> usize {
+        self.sharing.reprobe_reachability(requested)
+    }
+
+    pub fn sharing_reachability_cleanup(&self, requested: Option<Vec<String>>) -> usize {
+        self.sharing.cleanup_reachability(requested)
+    }
+
     fn active_job_conflict(&self, ids: &[String]) -> Option<String> {
         let requested_targets: Vec<String> = ids
             .iter()

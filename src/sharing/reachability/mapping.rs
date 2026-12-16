@@ -1,7 +1,9 @@
 use async_trait::async_trait;
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +36,14 @@ impl MappingProtocol {
             Self::Upnp => "upnp",
             Self::NatPmp => "natpmp",
             Self::Pcp => "pcp",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Upnp => 0,
+            Self::NatPmp => 1,
+            Self::Pcp => 2,
         }
     }
 }
@@ -299,24 +309,139 @@ impl Default for MappingConfig {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct MappingMetrics {
+    attempted: [AtomicU64; 3],
+    succeeded: [AtomicU64; 3],
+    failed: [AtomicU64; 3],
+    add_succeeded: AtomicU64,
+    add_failed: AtomicU64,
+    renew_succeeded: AtomicU64,
+    renew_failed: AtomicU64,
+    delete_succeeded: AtomicU64,
+    delete_failed: AtomicU64,
+    conflicts: AtomicU64,
+}
+
+impl MappingMetrics {
+    fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn attempted(&self, protocol: MappingProtocol) {
+        Self::bump(&self.attempted[protocol.index()]);
+    }
+
+    fn succeeded(&self, protocol: MappingProtocol) {
+        Self::bump(&self.succeeded[protocol.index()]);
+    }
+
+    fn failed(&self, protocol: MappingProtocol) {
+        Self::bump(&self.failed[protocol.index()]);
+    }
+
+    fn add_succeeded(&self) {
+        Self::bump(&self.add_succeeded);
+    }
+
+    fn add_failed(&self) {
+        Self::bump(&self.add_failed);
+    }
+
+    fn renew_succeeded(&self) {
+        Self::bump(&self.renew_succeeded);
+    }
+
+    fn renew_failed(&self) {
+        Self::bump(&self.renew_failed);
+    }
+
+    fn delete_succeeded(&self) {
+        Self::bump(&self.delete_succeeded);
+    }
+
+    fn delete_failed(&self) {
+        Self::bump(&self.delete_failed);
+    }
+
+    fn conflict(&self) {
+        Self::bump(&self.conflicts);
+    }
+
+    pub fn snapshot(&self) -> MappingMetricsSnapshot {
+        MappingMetricsSnapshot {
+            upnp_attempted: self.attempted[0].load(Ordering::Relaxed),
+            upnp_succeeded: self.succeeded[0].load(Ordering::Relaxed),
+            upnp_failed: self.failed[0].load(Ordering::Relaxed),
+            natpmp_attempted: self.attempted[1].load(Ordering::Relaxed),
+            natpmp_succeeded: self.succeeded[1].load(Ordering::Relaxed),
+            natpmp_failed: self.failed[1].load(Ordering::Relaxed),
+            pcp_attempted: self.attempted[2].load(Ordering::Relaxed),
+            pcp_succeeded: self.succeeded[2].load(Ordering::Relaxed),
+            pcp_failed: self.failed[2].load(Ordering::Relaxed),
+            add_succeeded: self.add_succeeded.load(Ordering::Relaxed),
+            add_failed: self.add_failed.load(Ordering::Relaxed),
+            renew_succeeded: self.renew_succeeded.load(Ordering::Relaxed),
+            renew_failed: self.renew_failed.load(Ordering::Relaxed),
+            delete_succeeded: self.delete_succeeded.load(Ordering::Relaxed),
+            delete_failed: self.delete_failed.load(Ordering::Relaxed),
+            conflicts: self.conflicts.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MappingMetricsSnapshot {
+    pub upnp_attempted: u64,
+    pub upnp_succeeded: u64,
+    pub upnp_failed: u64,
+    pub natpmp_attempted: u64,
+    pub natpmp_succeeded: u64,
+    pub natpmp_failed: u64,
+    pub pcp_attempted: u64,
+    pub pcp_succeeded: u64,
+    pub pcp_failed: u64,
+    pub add_succeeded: u64,
+    pub add_failed: u64,
+    pub renew_succeeded: u64,
+    pub renew_failed: u64,
+    pub delete_succeeded: u64,
+    pub delete_failed: u64,
+    pub conflicts: u64,
+}
+
 pub struct MappingManager {
     config: MappingConfig,
     adapters: Vec<Arc<dyn ProtocolAdapter>>,
     limiter: AttemptLimiter,
+    metrics: Arc<MappingMetrics>,
 }
 
 impl MappingManager {
     pub fn new(config: MappingConfig, adapters: Vec<Arc<dyn ProtocolAdapter>>) -> Self {
+        Self::with_metrics(config, adapters, Arc::new(MappingMetrics::default()))
+    }
+
+    pub fn with_metrics(
+        config: MappingConfig,
+        adapters: Vec<Arc<dyn ProtocolAdapter>>,
+        metrics: Arc<MappingMetrics>,
+    ) -> Self {
         let limiter = AttemptLimiter::new(config.limit);
         Self {
             config,
             adapters,
             limiter,
+            metrics,
         }
     }
 
     pub fn config(&self) -> &MappingConfig {
         &self.config
+    }
+
+    pub fn metrics(&self) -> Arc<MappingMetrics> {
+        Arc::clone(&self.metrics)
     }
 
     pub async fn map(&self, listener: Listener) -> Result<MappedService, MappingError> {
@@ -335,16 +460,27 @@ impl MappingManager {
             else {
                 continue;
             };
+            self.metrics.attempted(*protocol);
             match adapter.add(&listener, self.config.lease).await {
                 Ok(endpoint) => {
+                    self.metrics.succeeded(*protocol);
+                    self.metrics.add_succeeded();
                     let mapping =
                         Mapping::new(listener, *protocol, endpoint.external, endpoint.lease);
                     return Ok(MappedService {
                         adapter: Arc::clone(adapter),
                         mapping,
+                        metrics: Arc::clone(&self.metrics),
                     });
                 }
-                Err(error) => last_error = error,
+                Err(error) => {
+                    self.metrics.failed(*protocol);
+                    self.metrics.add_failed();
+                    if error == MappingError::Conflict {
+                        self.metrics.conflict();
+                    }
+                    last_error = error;
+                }
             }
         }
         Err(last_error)
@@ -354,6 +490,7 @@ impl MappingManager {
 pub struct MappedService {
     adapter: Arc<dyn ProtocolAdapter>,
     mapping: Mapping,
+    metrics: Arc<MappingMetrics>,
 }
 
 impl fmt::Debug for MappedService {
@@ -381,6 +518,10 @@ impl MappedService {
         self.mapping.lease
     }
 
+    pub fn created_at(&self) -> Instant {
+        self.mapping.created_at
+    }
+
     pub fn renew_at(&self) -> Instant {
         self.mapping.renew_at
     }
@@ -398,7 +539,16 @@ impl MappedService {
     }
 
     pub async fn renew(&mut self) -> Result<(), MappingError> {
-        let endpoint = self.adapter.refresh(&self.mapping).await?;
+        let endpoint = match self.adapter.refresh(&self.mapping).await {
+            Ok(endpoint) => {
+                self.metrics.renew_succeeded();
+                endpoint
+            }
+            Err(error) => {
+                self.metrics.renew_failed();
+                return Err(error);
+            }
+        };
         let now = Instant::now();
         self.mapping.external = endpoint.external;
         self.mapping.lease = endpoint.lease;
@@ -408,7 +558,13 @@ impl MappedService {
     }
 
     pub async fn delete(self) -> Result<(), MappingError> {
-        self.adapter.delete(&self.mapping).await
+        let result = self.adapter.delete(&self.mapping).await;
+        if result.is_ok() {
+            self.metrics.delete_succeeded();
+        } else {
+            self.metrics.delete_failed();
+        }
+        result
     }
 }
 

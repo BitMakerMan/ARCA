@@ -5,6 +5,7 @@ use super::{
 use crate::archive::Lock;
 use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
+use crate::sharing::reachability::ReachabilityHandle;
 use crate::sharing::session::{
     PeerConnection, PeerState, PexOutcome, ReceiveOutcome, SwarmSession,
 };
@@ -108,6 +109,7 @@ pub(crate) struct DriverSetup {
     pub download_rate: Option<u64>,
     pub stats: Arc<RuntimeStats>,
     pub progress: Arc<SessionProgress>,
+    pub reachability: Option<Arc<ReachabilityHandle>>,
 }
 
 enum PeerEvent {
@@ -244,7 +246,12 @@ pub(crate) async fn run(
         download_rate,
         stats,
         progress,
+        reachability,
     } = setup;
+
+    if let Some(reachability) = &reachability {
+        reachability.start();
+    }
 
     let upload_limiter = upload_rate
         .filter(|rate| *rate > 0)
@@ -409,6 +416,9 @@ pub(crate) async fn run(
     }
     discovery_handle.abort();
     let _ = session.stop(Instant::now());
+    if let Some(reachability) = &reachability {
+        reachability.stop().await;
+    }
     outcome
 }
 
