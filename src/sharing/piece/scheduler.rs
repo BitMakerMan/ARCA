@@ -166,7 +166,7 @@ impl Scheduler {
         candidates.sort_by_key(|(index, available)| (*available, *index));
 
         let mut peer_order: Vec<&PeerAvailability> = peers.iter().collect();
-        peer_order.sort_by_key(|peer| (self.peer_in_flight(peer.peer), peer.peer));
+        peer_order.sort_by_key(|peer| self.peer_in_flight(peer.peer));
 
         let mut out = Vec::new();
         'pieces: for (piece_index, _) in candidates {
@@ -411,6 +411,19 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].request.index, 1);
         assert_eq!(requests[0].peer, 1);
+    }
+
+    #[test]
+    fn input_peer_order_is_preserved_for_equal_in_flight() {
+        let map = test_map(2, 2);
+        let mut scheduler = Scheduler::new(config(2, 16, 1), &map).unwrap();
+        let present = present(1, &[]);
+        let peers = vec![peer(3, 1, &[0]), peer(2, 1, &[0]), peer(1, 1, &[0])];
+        let requests = scheduler
+            .next_requests(&present, &peers, Instant::now())
+            .unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].peer, 3);
     }
 
     #[test]
