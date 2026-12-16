@@ -14,6 +14,7 @@ pub use provider::{CombinedEndpoints, EndpointSource, LiveEndpoints, StaticEndpo
 pub use stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 
 use crate::archive::Lock;
+use crate::sharing::metadata::ProvisionalItem;
 use crate::sharing::session::SessionConfig;
 use crate::sharing::transport::{Connector, Listeners};
 use std::path::PathBuf;
@@ -33,6 +34,20 @@ pub struct SessionRequest {
     pub endpoints: Box<dyn EndpointSource>,
     pub session: SessionConfig,
     pub read_only: bool,
+}
+
+pub struct ProvisionalSessionRequest {
+    pub root: PathBuf,
+    pub state_dir: PathBuf,
+    pub connector: Connector,
+    pub listener: Option<Listeners>,
+    pub local_peer_id: [u8; 20],
+    pub endpoints: Box<dyn EndpointSource>,
+    pub session: SessionConfig,
+    pub read_only: bool,
+    pub id: String,
+    pub target: String,
+    pub item: ProvisionalItem,
 }
 
 #[cfg(test)]

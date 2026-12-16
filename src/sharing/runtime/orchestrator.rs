@@ -235,6 +235,110 @@ impl SharingRuntime {
         self.start(request, ShareMode::Seed)
     }
 
+    pub fn start_metadata_download(
+        &self,
+        request: super::ProvisionalSessionRequest,
+    ) -> Result<SessionHandle> {
+        let super::ProvisionalSessionRequest {
+            root,
+            state_dir,
+            connector,
+            listener,
+            local_peer_id,
+            endpoints,
+            session,
+            read_only,
+            id,
+            target,
+            item,
+        } = request;
+        let mode = ShareMode::Download;
+        match self
+            .policy
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .decide(&id, mode, read_only, false)
+        {
+            PolicyDecision::Allow(_) => {}
+            PolicyDecision::Deny(denial) => bail!("{denial}"),
+        }
+
+        let control = Arc::new(AtomicU8::new(CONTROL_RUNNING));
+        let notify = Arc::new(Notify::new());
+        self.registry.register(
+            &id,
+            &target,
+            mode,
+            control.clone(),
+            self.limits.max_sessions(),
+        )?;
+
+        let metainfo = item.metainfo();
+        let map = match PieceMap::new(item.layout.clone(), &metainfo)
+            .context("cannot map pieces for the provisional item")
+        {
+            Ok(map) => map,
+            Err(error) => {
+                self.registry.release(&id);
+                return Err(error);
+            }
+        };
+        let item_root = match resolve_item_root(&root, &target)
+            .context("cannot resolve the provisional item target")
+        {
+            Ok(item_root) => item_root,
+            Err(error) => {
+                self.registry.release(&id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.limits.check_disk(&root, map.total_bytes()) {
+            self.registry.release(&id);
+            return Err(error);
+        }
+        let resume = match ResumeBitmap::load_or_reset(
+            &state_dir,
+            &id,
+            &item.info_hash,
+            item.piece_size,
+            map.piece_count(),
+        ) {
+            Ok((resume, _)) => resume,
+            Err(error) => {
+                self.registry.release(&id);
+                return Err(error).context("cannot load the provisional resume bitmap");
+            }
+        };
+        if let Err(error) = resume.save(&state_dir) {
+            self.registry.release(&id);
+            return Err(error).context("cannot persist the provisional resume bitmap");
+        }
+
+        let lock = item.provisional_lock(id.clone(), target.clone());
+        let prepared = Prepared {
+            key: item.info_hash,
+            metainfo,
+            map,
+            item_root,
+        };
+        self.launch(
+            root,
+            id,
+            mode,
+            lock,
+            state_dir,
+            connector,
+            listener,
+            local_peer_id,
+            endpoints,
+            session,
+            control,
+            notify,
+            prepared,
+            true,
+        )
+    }
+
     fn start(&self, request: SessionRequest, mode: ShareMode) -> Result<SessionHandle> {
         let SessionRequest {
             root,
@@ -278,6 +382,42 @@ impl SharingRuntime {
                 return Err(error);
             }
         };
+        self.launch(
+            root,
+            item_id,
+            mode,
+            lock,
+            state_dir,
+            connector,
+            listener,
+            local_peer_id,
+            endpoints,
+            session,
+            control,
+            notify,
+            prepared,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &self,
+        root: PathBuf,
+        item_id: String,
+        mode: ShareMode,
+        lock: crate::archive::Lock,
+        state_dir: PathBuf,
+        connector: crate::sharing::transport::Connector,
+        listener: Option<crate::sharing::transport::Listeners>,
+        local_peer_id: [u8; 20],
+        endpoints: Box<dyn super::EndpointSource>,
+        session: SessionConfig,
+        control: Arc<AtomicU8>,
+        notify: Arc<Notify>,
+        prepared: Prepared,
+        provisional: bool,
+    ) -> Result<SessionHandle> {
         let session_config = self.limits.bounded_session(session);
         let built = self.build(&lock, &state_dir, &prepared, session_config, mode);
         let swarm = match built {
@@ -302,11 +442,16 @@ impl SharingRuntime {
                     self.registry.release(&item_id);
                     return Err(error);
                 }
-                Some(DownloadFinalizer::new(
-                    root.clone(),
-                    lock.clone(),
-                    prepared.metainfo.clone(),
-                ))
+                let finalizer = if provisional {
+                    DownloadFinalizer::new_provisional(
+                        root.clone(),
+                        lock.clone(),
+                        prepared.metainfo.clone(),
+                    )
+                } else {
+                    DownloadFinalizer::new(root.clone(), lock.clone(), prepared.metainfo.clone())
+                };
+                Some(finalizer)
             }
             ShareMode::Seed => None,
         };

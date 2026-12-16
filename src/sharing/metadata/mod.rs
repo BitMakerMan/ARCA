@@ -3,6 +3,7 @@
 pub mod assemble;
 pub mod codec;
 pub mod fetch;
+pub mod provisional;
 
 pub use assemble::MetadataAssembler;
 pub use codec::{
@@ -13,3 +14,4 @@ pub use fetch::{
     fetch_metadata, fetch_metadata_from_endpoints, LOCAL_UT_METADATA_ID, MAX_IN_FLIGHT_PIECES,
     MAX_METADATA_PEERS, MAX_PIECE_RETRIES, METADATA_FETCH_DEADLINE,
 };
+pub use provisional::{parse_info_dict, ProvisionalItem};
