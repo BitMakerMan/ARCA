@@ -1,0 +1,730 @@
+use super::*;
+use crate::archive::{FileEntry, Lock};
+use crate::discovery::{Endpoint, Source};
+use crate::metainfo::{derive_swarm_key, piece_count};
+use crate::sharing::piece::{PieceBitmap, ResumeBitmap};
+use crate::sharing::session::{encode_bitfield, SessionConfig};
+use crate::sharing::transport::connection::{Connection, Limits};
+use crate::sharing::transport::tcp;
+use crate::sharing::transport::wire::Message;
+use crate::sharing::transport::{EncryptionMode, Protocol, TransportConfig};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::task::JoinHandle;
+
+fn temp_root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "arca-sharing-runtime-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn make_lock(id: &str, target: &str, files: &[(&str, &[u8])], piece_size: u32) -> Lock {
+    let mut stream = Vec::new();
+    for (_, data) in files {
+        stream.extend_from_slice(data);
+    }
+    let pieces = stream
+        .chunks(piece_size as usize)
+        .map(|chunk| format!("{:x}", Sha1::digest(chunk)))
+        .collect();
+    let entries = files
+        .iter()
+        .map(|(path, data)| FileEntry {
+            path: (*path).to_string(),
+            size: data.len() as u64,
+            sha256: sha256_hex(data),
+        })
+        .collect();
+    Lock {
+        id: id.to_string(),
+        repo: "demo/tiny".to_string(),
+        repo_type: "model".to_string(),
+        commit: "abc123".to_string(),
+        revision_requested: "main".to_string(),
+        downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+        target: target.to_string(),
+        total_bytes: stream.len() as u64,
+        files: entries,
+        selection: None,
+        piece_size: Some(piece_size),
+        pieces: Some(pieces),
+        piece_protocol: Some("v1".to_string()),
+    }
+}
+
+fn swarm_key(lock: &Lock) -> [u8; 20] {
+    *derive_swarm_key(lock).unwrap().as_bytes()
+}
+
+fn transport() -> TransportConfig {
+    TransportConfig {
+        protocol: Protocol::Tcp,
+        encryption: EncryptionMode::Disable,
+        connect_timeout: Duration::from_secs(2),
+        encryption_timeout: Duration::from_secs(2),
+        handshake_timeout: Duration::from_secs(2),
+        limits: Limits::default(),
+    }
+}
+
+fn connector() -> crate::sharing::transport::Connector {
+    crate::sharing::transport::Connector::new(transport(), None)
+}
+
+fn session_config(block_size: u32) -> SessionConfig {
+    SessionConfig {
+        block_size,
+        max_peers: 4,
+        upload_slots: 4,
+        optimistic_slots: 1,
+        max_requests_per_peer: 16,
+        max_requests_global: 64,
+        ..SessionConfig::default()
+    }
+}
+
+fn limits() -> RuntimeLimits {
+    RuntimeLimits {
+        tick_interval: Duration::from_millis(20),
+        discovery_refresh: Duration::from_secs(60),
+        ..RuntimeLimits::default()
+    }
+}
+
+fn endpoint_source(addr: Option<std::net::SocketAddr>) -> Box<dyn EndpointSource> {
+    match addr {
+        Some(addr) => Box::new(StaticEndpoints::new(vec![Endpoint::new(
+            addr,
+            Source::Static,
+        )])),
+        None => Box::new(StaticEndpoints::empty()),
+    }
+}
+
+fn lock_path(root: &Path, id: &str) -> PathBuf {
+    root.join("00_meta")
+        .join("locks")
+        .join(format!("{id}.json"))
+}
+
+async fn serve_fixture(
+    data: Vec<u8>,
+    key: [u8; 20],
+    piece_size: u32,
+    limit_requests: Option<usize>,
+    corrupt: bool,
+) -> (std::net::SocketAddr, JoinHandle<()>) {
+    let listener = tcp::Listener::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut connection =
+            Connection::inbound_plain(Box::new(stream), &[key], [9u8; 20], Limits::default())
+                .await
+                .unwrap();
+        let pieces = piece_count(data.len() as u64, piece_size);
+        let mut bitmap = PieceBitmap::new(pieces).unwrap();
+        for index in 0..pieces {
+            bitmap.set(index).unwrap();
+        }
+        connection
+            .send(&Message::Bitfield {
+                bits: encode_bitfield(&bitmap),
+            })
+            .await
+            .unwrap();
+        connection.send(&Message::Unchoke).await.unwrap();
+        let mut served = 0usize;
+        loop {
+            match connection.recv().await {
+                Ok(Message::Request {
+                    index,
+                    begin,
+                    length,
+                }) => {
+                    if limit_requests.map(|limit| served >= limit).unwrap_or(false) {
+                        break;
+                    }
+                    let start = index as usize * piece_size as usize + begin as usize;
+                    let end = start + length as usize;
+                    let block = if corrupt {
+                        vec![0xffu8; length as usize]
+                    } else {
+                        data[start..end].to_vec()
+                    };
+                    if connection
+                        .send(&Message::Piece {
+                            index,
+                            begin,
+                            block,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    served += 1;
+                    if limit_requests.map(|limit| served >= limit).unwrap_or(false) {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        connection.close().await;
+    });
+    (addr, handle)
+}
+
+async fn wait_for_piece(state: &Path, id: &str, key: &[u8; 20], piece: u64) -> bool {
+    for _ in 0..200 {
+        if let Ok(Some(bitmap)) = ResumeBitmap::load(state, id, key) {
+            if bitmap.is_present(piece) {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn full_download_from_fixture_then_writes_lock() {
+    let root = temp_root("full-download");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"0123456789abcdef".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let (addr, fixture) = serve_fixture(data.clone(), key, 2, None, false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock: lock.clone(),
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 8,
+            bytes: 16,
+            lock_written: true,
+        }
+    );
+    assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
+    let stored = Lock::load(&root, "demo").unwrap().unwrap();
+    assert_eq!(stored.piece_size, Some(2));
+    assert_eq!(stored.pieces, lock.pieces);
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn download_requires_opt_in() {
+    let root = temp_root("opt-in");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let runtime = SharingRuntime::new(limits());
+    let result = runtime.start_download(SessionRequest {
+        root: root.clone(),
+        lock,
+        state_dir: state,
+        connector: connector(),
+        listener: None,
+        local_peer_id: [2u8; 20],
+        endpoints: endpoint_source(None),
+        session: session_config(2),
+        read_only: false,
+    });
+    assert!(result.is_err());
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
+}
+
+#[tokio::test]
+async fn disk_budget_refuses_download_without_writing() {
+    let root = temp_root("disk-full");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let runtime = SharingRuntime::new(RuntimeLimits {
+        disk_budget_bytes: Some(1),
+        ..limits()
+    });
+    runtime.opt_in("demo");
+    let result = runtime.start_download(SessionRequest {
+        root: root.clone(),
+        lock,
+        state_dir: state,
+        connector: connector(),
+        listener: None,
+        local_peer_id: [2u8; 20],
+        endpoints: endpoint_source(None),
+        session: session_config(2),
+        read_only: false,
+    });
+    assert!(result.is_err());
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
+}
+
+#[tokio::test]
+async fn pause_and_cancel_keep_partial_state_without_a_lock() {
+    let root = temp_root("pause-cancel");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+
+    let paused = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock: lock.clone(),
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(None),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    paused.pause().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), paused.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Paused);
+    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    assert!(!lock_path(&root, "demo").exists());
+
+    let cancelled = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(None),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    cancelled.cancel().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), cancelled.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Cancelled);
+    assert!(!lock_path(&root, "demo").exists());
+}
+
+#[tokio::test]
+async fn restart_resumes_from_the_bitmap_and_completes() {
+    let root = temp_root("resume");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"01234567".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let (first_addr, first) = serve_fixture(data.clone(), key, 2, Some(1), false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock: lock.clone(),
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(first_addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    assert!(wait_for_piece(&state, "demo", &key, 0).await);
+    handle.pause().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Paused);
+    first.await.unwrap();
+    assert!(!lock_path(&root, "demo").exists());
+    assert_eq!(
+        std::fs::read(root.join("01_modelli/demo/f")).unwrap(),
+        b"01".to_vec()
+    );
+
+    let (second_addr, second) = serve_fixture(data.clone(), key, 2, None, false).await;
+    let resumed = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(second_addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), resumed.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 4,
+            bytes: 8,
+            lock_written: true,
+        }
+    );
+    assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
+    assert!(lock_path(&root, "demo").exists());
+    second.await.unwrap();
+}
+
+async fn run_seed_case(name: &str, read_only: bool) {
+    let root = temp_root(name);
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let item_root = root.join("01_modelli/demo");
+    std::fs::create_dir_all(&item_root).unwrap();
+    std::fs::write(item_root.join("f"), &data).unwrap();
+    lock.write_lock_only(&root).unwrap();
+    let lock_bytes = std::fs::read(lock_path(&root, "demo")).unwrap();
+
+    let listeners = crate::sharing::transport::Listeners::bind(
+        &transport(),
+        Some("127.0.0.1:0".parse().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+    let addr = listeners.tcp_addr().unwrap();
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_seed(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: Some(listeners),
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(None),
+            session: session_config(2),
+            read_only,
+        })
+        .unwrap();
+
+    let mut client = connector().connect(addr, key, [3u8; 20]).await.unwrap();
+    client.send(&Message::Interested).await.unwrap();
+    let mut unchoked = false;
+    for _ in 0..50 {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if message == Message::Unchoke {
+            unchoked = true;
+            break;
+        }
+    }
+    assert!(unchoked);
+    client
+        .send(&Message::Request {
+            index: 0,
+            begin: 0,
+            length: 2,
+        })
+        .await
+        .unwrap();
+    let piece = tokio::time::timeout(Duration::from_secs(1), client.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        piece,
+        Message::Piece {
+            index: 0,
+            begin: 0,
+            block: b"ab".to_vec(),
+        }
+    );
+    handle.stop().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Stopped);
+    assert_eq!(std::fs::read(item_root.join("f")).unwrap(), data);
+    assert_eq!(std::fs::read(lock_path(&root, "demo")).unwrap(), lock_bytes);
+    assert!(!item_root.join(".incomplete").exists());
+}
+
+#[tokio::test]
+async fn seeding_only_serves_verified_pieces() {
+    run_seed_case("seed", false).await;
+}
+
+#[tokio::test]
+async fn read_only_volume_seeds_without_writing() {
+    run_seed_case("seed-read-only", true).await;
+}
+
+#[tokio::test]
+async fn serving_refuses_a_missing_piece_and_serves_a_present_one() {
+    let root = temp_root("serving");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcd";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let key = swarm_key(&lock);
+    let item_root = root.join("01_modelli/demo");
+    std::fs::create_dir_all(&item_root).unwrap();
+    std::fs::write(item_root.join("f"), b"ab").unwrap();
+    let mut resume = ResumeBitmap::new("demo", key, 2, 2).unwrap();
+    resume.set_present(0).unwrap();
+    resume.save(&state).unwrap();
+
+    let listeners = crate::sharing::transport::Listeners::bind(
+        &transport(),
+        Some("127.0.0.1:0".parse().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+    let addr = listeners.tcp_addr().unwrap();
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: Some(listeners),
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(None),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+
+    let mut client = connector().connect(addr, key, [3u8; 20]).await.unwrap();
+    client.send(&Message::Interested).await.unwrap();
+    let mut unchoked = false;
+    for _ in 0..50 {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if message == Message::Unchoke {
+            unchoked = true;
+            break;
+        }
+    }
+    assert!(unchoked);
+    client
+        .send(&Message::Request {
+            index: 0,
+            begin: 0,
+            length: 2,
+        })
+        .await
+        .unwrap();
+    let piece = tokio::time::timeout(Duration::from_secs(1), client.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        piece,
+        Message::Piece {
+            index: 0,
+            begin: 0,
+            block: b"ab".to_vec(),
+        }
+    );
+    client
+        .send(&Message::Request {
+            index: 1,
+            begin: 0,
+            length: 2,
+        })
+        .await
+        .unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(1), client.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused, Message::Choke);
+    handle.stop().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Stopped);
+    assert!(!lock_path(&root, "demo").exists());
+}
+
+#[tokio::test]
+async fn storage_write_failure_stops_without_a_lock() {
+    let root = temp_root("write-failure");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcd".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let item_root = root.join("01_modelli/demo");
+    std::fs::create_dir_all(item_root.join("f")).unwrap();
+    let (addr, fixture) = serve_fixture(data, key, 2, None, false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, SessionOutcome::Failed { .. }));
+    assert!(!lock_path(&root, "demo").exists());
+    let _ = fixture.await;
+}
+
+#[tokio::test]
+async fn unverified_blocks_are_never_written_or_locked() {
+    let root = temp_root("unverified");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcd".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let (addr, fixture) = serve_fixture(data.clone(), key, 2, Some(1), true).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    fixture.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    handle.pause().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Paused);
+    assert!(!root.join("01_modelli/demo/f").exists());
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(ResumeBitmap::load(&state, "demo", &key).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn conflicting_sessions_are_refused() {
+    let root = temp_root("conflict");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let first = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock: lock.clone(),
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(None),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let second = runtime.start_download(SessionRequest {
+        root: root.clone(),
+        lock,
+        state_dir: state,
+        connector: connector(),
+        listener: None,
+        local_peer_id: [2u8; 20],
+        endpoints: endpoint_source(None),
+        session: session_config(2),
+        read_only: false,
+    });
+    assert!(second.is_err());
+    first.stop().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), first.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Stopped);
+    assert_eq!(runtime.active_sessions(), 0);
+}

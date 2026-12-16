@@ -1,0 +1,37 @@
+#![allow(dead_code, unused_imports)]
+
+pub mod driver;
+pub mod limits;
+pub mod orchestrator;
+pub mod policy;
+pub mod provider;
+
+pub use limits::RuntimeLimits;
+pub use orchestrator::{SessionHandle, SessionOutcome, SharingRuntime};
+pub use policy::{PolicyDecision, PolicyDenial, ShareMode, SharingPolicy};
+pub use provider::{EndpointSource, LiveEndpoints, StaticEndpoints};
+
+use crate::archive::Lock;
+use crate::sharing::session::SessionConfig;
+use crate::sharing::transport::{Connector, Listeners};
+use std::path::PathBuf;
+
+pub(crate) const CONTROL_RUNNING: u8 = 0;
+pub(crate) const CONTROL_PAUSE: u8 = 1;
+pub(crate) const CONTROL_CANCEL: u8 = 2;
+pub(crate) const CONTROL_STOP: u8 = 3;
+
+pub struct SessionRequest {
+    pub root: PathBuf,
+    pub lock: Lock,
+    pub state_dir: PathBuf,
+    pub connector: Connector,
+    pub listener: Option<Listeners>,
+    pub local_peer_id: [u8; 20],
+    pub endpoints: Box<dyn EndpointSource>,
+    pub session: SessionConfig,
+    pub read_only: bool,
+}
+
+#[cfg(test)]
+mod tests;

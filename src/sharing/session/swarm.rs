@@ -633,6 +633,10 @@ pub struct PeerConnection {
 
 impl PeerConnection {
     fn new(peer: PeerId, addr: SocketAddr, connection: Connection) -> Self {
+        Self::from_connection(peer, addr, connection)
+    }
+
+    pub(crate) fn from_connection(peer: PeerId, addr: SocketAddr, connection: Connection) -> Self {
         Self {
             peer,
             addr,
