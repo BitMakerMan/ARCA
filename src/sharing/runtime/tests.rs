@@ -684,6 +684,7 @@ async fn unverified_blocks_are_never_written_or_locked() {
     assert!(!root.join("01_modelli/demo/f").exists());
     assert!(!lock_path(&root, "demo").exists());
     assert!(ResumeBitmap::load(&state, "demo", &key).unwrap().is_none());
+    assert!(runtime.stats().verification_failures > 0);
 }
 
 #[tokio::test]
@@ -727,4 +728,113 @@ async fn conflicting_sessions_are_refused() {
         .unwrap();
     assert_eq!(outcome, SessionOutcome::Stopped);
     assert_eq!(runtime.active_sessions(), 0);
+}
+
+struct SlowEndpoints {
+    delay: Duration,
+}
+
+#[async_trait::async_trait]
+impl EndpointSource for SlowEndpoints {
+    async fn endpoints(
+        &self,
+        _swarm_key: &[u8; 20],
+    ) -> anyhow::Result<Vec<crate::discovery::Endpoint>> {
+        tokio::time::sleep(self.delay).await;
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn slow_discovery_does_not_block_pause_or_cancel() {
+    let root = temp_root("slow-discovery");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state,
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: Box::new(SlowEndpoints {
+                delay: Duration::from_secs(3),
+            }),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let started = std::time::Instant::now();
+    handle.pause().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_millis(750), handle.wait())
+        .await
+        .expect("pause must not wait for the discovery lookup")
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Paused);
+    assert!(started.elapsed() < Duration::from_millis(750));
+    assert!(!lock_path(&root, "demo").exists());
+}
+
+#[tokio::test]
+async fn oversized_peer_message_is_rejected_without_corrupting_state() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let root = temp_root("oversized");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"abcdef";
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
+    let listener = tcp::Listener::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut handshake = [0u8; 68];
+        stream.read_exact(&mut handshake).await.unwrap();
+        let reply = crate::sharing::transport::wire::encode_handshake(
+            &handshake[28..48].try_into().unwrap(),
+            &[9u8; 20],
+        );
+        stream.write_all(&reply).await.unwrap();
+        // Frame length far above the transport cap.
+        stream.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
+        stream.write_all(&[0u8; 64]).await.unwrap();
+        let _ = stream.flush().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let stats = runtime.stats();
+    assert!(stats.receive_errors > 0 || stats.malformed_messages > 0);
+    handle.stop().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Stopped);
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(!root.join("01_modelli/demo/f").exists());
+    let _ = fixture.await;
 }

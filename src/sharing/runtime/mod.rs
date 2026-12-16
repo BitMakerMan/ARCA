@@ -5,11 +5,13 @@ pub mod limits;
 pub mod orchestrator;
 pub mod policy;
 pub mod provider;
+pub mod stats;
 
 pub use limits::RuntimeLimits;
 pub use orchestrator::{SessionHandle, SessionOutcome, SharingRuntime};
 pub use policy::{PolicyDecision, PolicyDenial, ShareMode, SharingPolicy};
-pub use provider::{EndpointSource, LiveEndpoints, StaticEndpoints};
+pub use provider::{CombinedEndpoints, EndpointSource, LiveEndpoints, StaticEndpoints};
+pub use stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 
 use crate::archive::Lock;
 use crate::sharing::session::SessionConfig;

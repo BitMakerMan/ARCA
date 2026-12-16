@@ -74,6 +74,8 @@ enum Command {
     Verify(VerifyArgs),
     /// Show configuration, volumes and index status
     Info,
+    /// Manage per-item sharing: opt-in, start/stop and backfill
+    Share(ShareArgs),
 }
 
 #[derive(Args)]
@@ -213,6 +215,45 @@ struct DownloadArgs {
 }
 
 #[derive(Args)]
+struct ShareArgs {
+    #[command(subcommand)]
+    command: ShareCommand,
+}
+
+#[derive(Subcommand)]
+enum ShareCommand {
+    /// Opt an item into sharing and persist it in state/sharing.json
+    Enable {
+        /// Item id
+        id: String,
+        /// auto, download or seed
+        #[arg(long, default_value = "auto")]
+        mode: String,
+    },
+    /// Opt an item out of sharing and stop its session
+    Disable {
+        /// Item id
+        id: String,
+    },
+    /// Show persisted opt-ins and runtime counts
+    Status,
+    /// Run sharing sessions in the foreground until stopped
+    Start {
+        /// Only these items (comma-separated); default: all opted-in items
+        #[arg(long, value_delimiter = ',')]
+        id: Vec<String>,
+    },
+    /// Ask a running foreground `share start` to stop
+    Stop,
+    /// Derive and persist v1 piece metainfo for complete locks
+    Backfill {
+        /// Only these items (comma-separated); default: all locks
+        #[arg(long, value_delimiter = ',')]
+        id: Vec<String>,
+    },
+}
+
+#[derive(Args)]
 struct VerifyArgs {
     /// Recompute SHA256 hashes (slow on large files)
     #[arg(long)]
@@ -310,6 +351,7 @@ async fn run() -> Result<()> {
         Some(Command::Download(args)) => cmd_download(&config, args).await,
         Some(Command::Verify(args)) => cmd_verify(&config, args).await,
         Some(Command::Info) => cmd_info(&config, &cli.config),
+        Some(Command::Share(args)) => cmd_share(&config, args).await,
         Some(Command::Serve(args)) => cmd_serve(config, &cli.config, args, false).await,
     }
 }
@@ -738,6 +780,177 @@ fn cmd_info(config: &Config, config_path: &Path) -> Result<()> {
         human_bytes(index.total_bytes_complete())
     );
     Ok(())
+}
+
+async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
+    let manager =
+        crate::sharing::manager::SharingManager::new(std::sync::Arc::new(config.clone()))?;
+    match args.command {
+        ShareCommand::Enable { id, mode } => {
+            let mode = crate::sharing::state::ItemMode::parse(&mode)?;
+            manager.enable(&id, mode)?;
+            println!("Sharing enabled for {id} (mode {}).", mode.as_str());
+            println!("Sharing stays inert until you run `arcad share start`.");
+        }
+        ShareCommand::Disable { id } => {
+            let removed = manager.disable(&id)?;
+            if removed {
+                println!("Sharing disabled for {id}.");
+            } else {
+                println!("{id} was not opted in; nothing to disable.");
+            }
+        }
+        ShareCommand::Status => print_sharing_status(&manager.status()),
+        ShareCommand::Backfill { id } => {
+            let ids = if id.is_empty() { None } else { Some(id) };
+            let summary = manager.backfill(ids)?;
+            println!(
+                "Backfill: {} processed, {} derived, {} reused, {} conflicts, {} errors, {} skipped, {} hashed",
+                summary.processed,
+                summary.derived,
+                summary.reused,
+                summary.conflicts,
+                summary.errors,
+                summary.skipped,
+                human_bytes(summary.bytes_hashed)
+            );
+            for failure in &summary.failures {
+                println!("  [ERROR] {failure}");
+            }
+            if summary.errors > 0 {
+                std::process::exit(1);
+            }
+        }
+        ShareCommand::Stop => {
+            let path = manager.state_dir_path().join("sharing.stop");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(
+                &path, b"stop
+",
+            )?;
+            println!("Stop requested: {}", path.display());
+            println!("A foreground `arcad share start` will stop within a second.");
+        }
+        ShareCommand::Start { id } => {
+            let requested = if id.is_empty() { None } else { Some(id) };
+            let stop_path = manager.state_dir_path().join("sharing.stop");
+            let _ = std::fs::remove_file(&stop_path);
+            let results = manager.start(requested).await?;
+            for result in &results {
+                if result.started {
+                    println!("[started] {} ({})", result.id, result.mode);
+                } else {
+                    println!("[error] {}: {}", result.id, result.error);
+                }
+            }
+            if !results.iter().any(|result| result.started) {
+                anyhow::bail!("no sharing session was started");
+            }
+            println!();
+            println!("Sharing foreground running. Press Ctrl+C or run `arcad share stop` to stop.");
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        println!("\nStopping sharing sessions...");
+                        let _ = manager.stop(None);
+                        break;
+                    }
+                    _ = tick.tick() => {
+                        if stop_path.exists() {
+                            let _ = std::fs::remove_file(&stop_path);
+                            println!("Stop requested: stopping sharing sessions...");
+                            let _ = manager.stop(None);
+                            break;
+                        }
+                        if manager.status().sessions.is_empty() {
+                            println!("All sharing sessions finished.");
+                            break;
+                        }
+                    }
+                }
+            }
+            print_sharing_status(&manager.status());
+        }
+    }
+    Ok(())
+}
+
+fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
+    println!(
+        "Sharing: {}",
+        if status.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    println!("State:   {}", status.state_path);
+    if status.items.is_empty() {
+        println!("Items:   none opted in");
+    } else {
+        println!("Items:");
+        for item in &status.items {
+            println!(
+                "  {}  {}  mode={}{}",
+                item.id,
+                if item.enabled { "on " } else { "off" },
+                item.mode,
+                if item.active { "  active" } else { "" }
+            );
+        }
+    }
+    if !status.sessions.is_empty() {
+        println!("Sessions:");
+        for session in &status.sessions {
+            let progress = &session.progress;
+            println!(
+                "  {}  mode={}  state={}  pieces {}/{}  peers {}/{}  endpoints {}",
+                session.id,
+                session.mode,
+                progress.state,
+                progress.pieces_present,
+                progress.pieces_present + progress.pieces_missing,
+                progress.peers_requesting,
+                progress.peers_connected
+                    + progress.peers_choked
+                    + progress.peers_interested
+                    + progress.peers_requesting,
+                progress.endpoints
+            );
+        }
+    }
+    let stats = &status.stats;
+    println!(
+        "Counts:  sessions {} started / {} stopped · peers {} up / {} down",
+        stats.sessions_started,
+        stats.sessions_stopped,
+        stats.peers_connected,
+        stats.peers_disconnected
+    );
+    println!(
+        "Pieces:  {} verified · {} failed · {} bytes down / {} up ({} / {} per s)",
+        stats.pieces_verified,
+        stats.pieces_failed,
+        human_bytes(stats.bytes_downloaded),
+        human_bytes(stats.bytes_uploaded),
+        human_bytes(stats.download_rate_bytes),
+        human_bytes(stats.upload_rate_bytes)
+    );
+    println!(
+        "Health:  {} timeouts · {} cancellations · {} verification failures · {} backoffs · {} errors",
+        stats.timeouts,
+        stats.cancellations,
+        stats.verification_failures,
+        stats.backoff_events,
+        stats.connect_failures + stats.receive_errors + stats.disk_errors
+    );
+    println!(
+        "Locks:   {} written · {} failed · bitmap saves {}",
+        stats.lock_written, stats.lock_failed, stats.bitmap_saves
+    );
 }
 
 async fn cmd_verify(config: &Config, args: VerifyArgs) -> Result<()> {

@@ -11,5 +11,9 @@
 *.log
 *.err
 
+# Python bytecode (interop fixtures)
+__pycache__/
+*.pyc
+
 # Secrets
 token.txt

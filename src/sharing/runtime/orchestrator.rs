@@ -1,6 +1,7 @@
 use super::driver::{self, DownloadFinalizer, DriverSetup};
 use super::limits::RuntimeLimits;
 use super::policy::{PolicyDecision, ShareMode, SharingPolicy};
+use super::stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 use super::{SessionRequest, CONTROL_CANCEL, CONTROL_PAUSE, CONTROL_RUNNING, CONTROL_STOP};
 use crate::metainfo::{
     canonical_layout, prepare_for_sharing, verify_item, Metainfo, MetainfoStats, PrepareOptions,
@@ -37,6 +38,7 @@ pub struct SessionHandle {
     mode: ShareMode,
     control: Arc<AtomicU8>,
     notify: Arc<Notify>,
+    progress: Arc<SessionProgress>,
     join: JoinHandle<SessionOutcome>,
 }
 
@@ -51,6 +53,10 @@ impl SessionHandle {
 
     pub fn is_finished(&self) -> bool {
         self.join.is_finished()
+    }
+
+    pub fn progress(&self) -> SessionProgressSnapshot {
+        self.progress.snapshot()
     }
 
     pub fn pause(&self) -> Result<()> {
@@ -171,6 +177,7 @@ pub struct SharingRuntime {
     limits: RuntimeLimits,
     policy: Mutex<SharingPolicy>,
     registry: Arc<Registry>,
+    stats: Arc<RuntimeStats>,
 }
 
 impl SharingRuntime {
@@ -179,11 +186,16 @@ impl SharingRuntime {
             limits,
             policy: Mutex::new(SharingPolicy::new()),
             registry: Arc::new(Registry::default()),
+            stats: Arc::new(RuntimeStats::new()),
         }
     }
 
     pub fn limits(&self) -> &RuntimeLimits {
         &self.limits
+    }
+
+    pub fn stats(&self) -> RuntimeStatsSnapshot {
+        self.stats.snapshot()
     }
 
     pub fn opt_in(&self, item_id: impl Into<String>) {
@@ -275,6 +287,11 @@ impl SharingRuntime {
                 return Err(error);
             }
         };
+        if mode == ShareMode::Seed {
+            self.stats.bitmap_saved();
+        }
+        let progress = Arc::new(SessionProgress::default());
+        progress.update(|value| value.state = "starting".to_string());
         let finalizer = match mode {
             ShareMode::Download => {
                 if let Err(error) = swarm
@@ -306,6 +323,8 @@ impl SharingRuntime {
             max_connections: self.limits.max_connections(),
             upload_rate: self.limits.upload_rate_bytes,
             download_rate: self.limits.download_rate_bytes,
+            stats: self.stats.clone(),
+            progress: progress.clone(),
         };
         let guard = RegistryGuard {
             registry: self.registry.clone(),
@@ -313,6 +332,7 @@ impl SharingRuntime {
         };
         let task_control = control.clone();
         let task_notify = notify.clone();
+        self.stats.session_started();
         let join = tokio::spawn(async move {
             let outcome = driver::run(swarm, setup, task_control, task_notify).await;
             drop(guard);
@@ -323,6 +343,7 @@ impl SharingRuntime {
             mode,
             control,
             notify,
+            progress,
             join,
         })
     }

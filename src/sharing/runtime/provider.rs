@@ -32,6 +32,33 @@ impl EndpointSource for StaticEndpoints {
     }
 }
 
+/// Static endpoints (usually for an explicit peer) merged with an optional
+/// live discovery source. Static entries are returned first so an operator can
+/// bootstrap interoperability even when live discovery is unavailable.
+pub struct CombinedEndpoints {
+    pub static_peers: StaticEndpoints,
+    pub live: Option<LiveEndpoints>,
+}
+
+impl CombinedEndpoints {
+    pub fn new(static_peers: StaticEndpoints, live: Option<LiveEndpoints>) -> Self {
+        Self { static_peers, live }
+    }
+}
+
+#[async_trait]
+impl EndpointSource for CombinedEndpoints {
+    async fn endpoints(&self, swarm_key: &[u8; 20]) -> Result<Vec<Endpoint>> {
+        let mut out = self.static_peers.endpoints(swarm_key).await?;
+        if let Some(live) = &self.live {
+            if let Ok(mut found) = live.endpoints(swarm_key).await {
+                out.append(&mut found);
+            }
+        }
+        Ok(out)
+    }
+}
+
 pub struct LiveEndpoints {
     sharing: SharingConfig,
     discovery: LiveDiscovery,

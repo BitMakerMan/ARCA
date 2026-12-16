@@ -1,10 +1,11 @@
+use super::stats::{RuntimeStats, SessionProgress};
 use super::{
     EndpointSource, SessionOutcome, ShareMode, CONTROL_CANCEL, CONTROL_PAUSE, CONTROL_STOP,
 };
 use crate::archive::Lock;
 use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
-use crate::sharing::session::{PeerConnection, ReceiveOutcome, SwarmSession};
+use crate::sharing::session::{PeerConnection, PeerState, ReceiveOutcome, SwarmSession};
 use crate::sharing::transport::connection::Connection;
 use crate::sharing::transport::wire::Message;
 use crate::sharing::transport::{Connector, Listeners, TransportConfig};
@@ -55,6 +56,8 @@ pub(crate) struct DriverSetup {
     pub max_connections: usize,
     pub upload_rate: Option<u64>,
     pub download_rate: Option<u64>,
+    pub stats: Arc<RuntimeStats>,
+    pub progress: Arc<SessionProgress>,
 }
 
 enum PeerEvent {
@@ -139,21 +142,30 @@ impl DownloadGate {
         }
     }
 
-    fn ready(&mut self, now: Instant) -> bool {
+    /// Replenishes the byte credit and, when enough is available, consumes the
+    /// block. Pacing is per block instead of per request batch so a large
+    /// scheduler batch cannot produce a burst above the configured rate.
+    fn allow(&mut self, bytes: u64, now: Instant) -> bool {
         let Some(rate) = self.rate else {
             return true;
         };
         let elapsed = now.saturating_duration_since(self.last);
         self.last = now;
         self.credit = (self.credit + rate as f64 * elapsed.as_secs_f64()).min(rate as f64);
-        self.credit >= 1.0
-    }
-
-    fn consume(&mut self, bytes: u64) {
-        if self.rate.is_some() {
-            self.credit -= bytes as f64;
+        let need = bytes.max(1) as f64;
+        if self.credit + 1e-6 >= need {
+            self.credit -= need;
+            true
+        } else {
+            false
         }
     }
+}
+
+struct RateSample {
+    at: Instant,
+    down: u64,
+    up: u64,
 }
 
 pub(crate) async fn run(
@@ -180,12 +192,16 @@ pub(crate) async fn run(
         max_connections,
         upload_rate,
         download_rate,
+        stats,
+        progress,
     } = setup;
 
     let upload_limiter = upload_rate
         .filter(|rate| *rate > 0)
         .map(|rate| Arc::new(RateLimiter::new(rate)));
     let mut download_gate = DownloadGate::new(download_rate);
+    let mut pending: std::collections::VecDeque<(PeerId, Message)> =
+        std::collections::VecDeque::new();
     let mut peers: HashMap<PeerId, PeerTask> = HashMap::new();
     let (event_tx, mut event_rx) = mpsc::channel(256);
     let (accept_tx, mut accept_rx) = mpsc::channel(16);
@@ -208,9 +224,20 @@ pub(crate) async fn run(
     };
     let accept_enabled = accept_handle.is_some();
 
+    // Discovery lookups run in their own task so a slow DNS/DHT lookup cannot
+    // stall control commands, ticks or peer I/O in the owner loop.
+    let swarm_key = *session.key().swarm_key();
+    let (endpoint_tx, mut endpoint_rx) = mpsc::channel(4);
+    let discovery_handle = tokio::spawn(discovery_loop(
+        endpoints,
+        swarm_key,
+        discovery_refresh,
+        endpoint_tx,
+    ));
+
     let mut interval = tokio::time::interval(tick);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut last_discovery: Option<Instant> = None;
+    update_progress(&session, &progress, "running");
     let outcome;
 
     loop {
@@ -219,7 +246,7 @@ pub(crate) async fn run(
             break;
         }
         if mode == ShareMode::Download && session.is_complete() {
-            outcome = match finish_download(&session, finalizer.as_ref()) {
+            outcome = match finish_download(&session, finalizer.as_ref(), &stats) {
                 Ok(()) => SessionOutcome::Completed {
                     pieces: session.map().piece_count(),
                     bytes: session.map().total_bytes(),
@@ -233,16 +260,6 @@ pub(crate) async fn run(
         }
 
         let now = Instant::now();
-        let refresh_due = last_discovery
-            .map(|last| now.saturating_duration_since(last) >= discovery_refresh)
-            .unwrap_or(true);
-        if refresh_due {
-            last_discovery = Some(now);
-            if let Ok(endpoints) = endpoints.endpoints(session.key().swarm_key()).await {
-                session.add_endpoints(now, &endpoints);
-            }
-        }
-
         connect_pending(
             &mut session,
             &connector,
@@ -251,6 +268,15 @@ pub(crate) async fn run(
             &mut peers,
             &event_tx,
             upload_limiter.clone(),
+            now,
+            &stats,
+        )
+        .await;
+        flush_pending(
+            &mut session,
+            &mut peers,
+            &mut download_gate,
+            &mut pending,
             now,
         )
         .await;
@@ -267,9 +293,12 @@ pub(crate) async fn run(
                     &mut session,
                     &mut peers,
                     &mut download_gate,
+                    &mut pending,
                     Instant::now(),
+                    &stats,
                 )
                 .await;
+                update_progress(&session, &progress, "running");
             }
             maybe = event_rx.recv() => {
                 match maybe {
@@ -278,8 +307,10 @@ pub(crate) async fn run(
                             &mut session,
                             &mut peers,
                             &mut download_gate,
+                            &mut pending,
                             event,
                             Instant::now(),
+                            &stats,
                         )
                         .await;
                         if let Err(error) = result {
@@ -288,12 +319,17 @@ pub(crate) async fn run(
                             };
                             break;
                         }
+                        update_progress(&session, &progress, "running");
                     }
                     None => {
                         outcome = SessionOutcome::Stopped;
                         break;
                     }
                 }
+            }
+            Some(found) = endpoint_rx.recv() => {
+                session.add_endpoints(Instant::now(), &found);
+                update_progress(&session, &progress, "running");
             }
             accepted = accept_rx.recv(), if accept_enabled => {
                 if let Some((connection, addr)) = accepted {
@@ -306,19 +342,99 @@ pub(crate) async fn run(
                         &event_tx,
                         upload_limiter.clone(),
                         Instant::now(),
+                        &stats,
                     )
                     .await;
+                    update_progress(&session, &progress, "running");
                 }
             }
         }
     }
 
+    record_outcome(&stats, &outcome);
+    update_progress(&session, &progress, outcome_state(&outcome));
     peers.clear();
     if let Some(handle) = accept_handle {
         handle.abort();
     }
+    discovery_handle.abort();
     let _ = session.stop(Instant::now());
     outcome
+}
+
+async fn discovery_loop(
+    endpoints: Box<dyn EndpointSource>,
+    swarm_key: [u8; 20],
+    refresh: Duration,
+    tx: mpsc::Sender<Vec<crate::discovery::Endpoint>>,
+) {
+    loop {
+        let lookup = tokio::time::timeout(
+            refresh.max(Duration::from_secs(1)),
+            endpoints.endpoints(&swarm_key),
+        )
+        .await;
+        if let Ok(Ok(found)) = lookup {
+            if tx.try_send(found).is_err() {
+                // The owner loop is busy; drop this refresh rather than block.
+            }
+        }
+        tokio::time::sleep(refresh.max(Duration::from_millis(100))).await;
+    }
+}
+
+fn outcome_state(outcome: &SessionOutcome) -> &'static str {
+    match outcome {
+        SessionOutcome::Completed { .. } => "complete",
+        SessionOutcome::Paused => "paused",
+        SessionOutcome::Cancelled => "cancelled",
+        SessionOutcome::Stopped => "stopped",
+        SessionOutcome::Failed { .. } => "failed",
+    }
+}
+
+fn record_outcome(stats: &RuntimeStats, outcome: &SessionOutcome) {
+    stats.session_stopped();
+    match outcome {
+        SessionOutcome::Completed { .. } => stats.outcome_completed(),
+        SessionOutcome::Paused => stats.outcome_paused(),
+        SessionOutcome::Cancelled => stats.outcome_cancelled(),
+        SessionOutcome::Stopped => stats.outcome_stopped(),
+        SessionOutcome::Failed { .. } => stats.outcome_failed(),
+    }
+}
+
+fn update_progress(session: &SwarmSession, progress: &SessionProgress, state: &str) {
+    let present = session.store().present().count();
+    let failed = session.store().stats().pieces_rejected;
+    let total = session.map().piece_count();
+    let (mut connecting, mut connected, mut choked, mut interested, mut requesting, mut banned) =
+        (0, 0, 0, 0, 0, 0);
+    for record in session.peers().peers() {
+        match record.state {
+            PeerState::Connecting => connecting += 1,
+            PeerState::Connected => connected += 1,
+            PeerState::Choked => choked += 1,
+            PeerState::Interested => interested += 1,
+            PeerState::Requesting => requesting += 1,
+            PeerState::Banned => banned += 1,
+            PeerState::Closed => {}
+        }
+    }
+    let endpoints = session.discovery().len() as u64;
+    progress.update(|value| {
+        value.state = state.to_string();
+        value.pieces_present = present;
+        value.pieces_missing = total.saturating_sub(present);
+        value.pieces_failed = failed;
+        value.peers_connecting = connecting;
+        value.peers_connected = connected;
+        value.peers_choked = choked;
+        value.peers_interested = interested;
+        value.peers_requesting = requesting;
+        value.peers_banned = banned;
+        value.endpoints = endpoints;
+    });
 }
 
 fn control_outcome(control: &AtomicU8) -> Option<SessionOutcome> {
@@ -330,18 +446,32 @@ fn control_outcome(control: &AtomicU8) -> Option<SessionOutcome> {
     }
 }
 
-fn finish_download(session: &SwarmSession, finalizer: Option<&DownloadFinalizer>) -> Result<()> {
+fn finish_download(
+    session: &SwarmSession,
+    finalizer: Option<&DownloadFinalizer>,
+    stats: &RuntimeStats,
+) -> Result<()> {
     let finalizer = finalizer.ok_or_else(|| anyhow!("download session has no finalizer"))?;
-    metainfo::verify_files(&finalizer.root, &finalizer.lock)
-        .context("downloaded files failed verification")?;
-    session
+    if let Err(error) = metainfo::verify_files(&finalizer.root, &finalizer.lock)
+        .context("downloaded files failed verification")
+    {
+        stats.piece_failed();
+        return Err(error);
+    }
+    if let Err(error) = session
         .store()
         .clear_incomplete()
-        .context("cannot clear the partial marker")?;
+        .context("cannot clear the partial marker")
+    {
+        stats.disk_error();
+        return Err(error);
+    }
     if let Err(error) = finalizer.write_lock() {
         let _ = session.store().mark_incomplete();
+        stats.lock_failed();
         return Err(error).context("cannot write the completion lock");
     }
+    stats.lock_written();
     Ok(())
 }
 
@@ -377,6 +507,7 @@ async fn connect_pending(
     event_tx: &mpsc::Sender<PeerEvent>,
     upload_limiter: Option<Arc<RateLimiter>>,
     now: Instant,
+    stats: &Arc<RuntimeStats>,
 ) {
     let capacity = session.config().max_peers.min(max_connections.max(1));
     if peers.len() >= capacity {
@@ -396,9 +527,20 @@ async fn connect_pending(
             .await
         {
             Ok(connection) => {
-                spawn_peer(session, connection, peers, event_tx, upload_limiter.clone()).await;
+                spawn_peer(
+                    session,
+                    connection,
+                    peers,
+                    event_tx,
+                    upload_limiter.clone(),
+                    stats,
+                )
+                .await;
             }
-            Err(_) => continue,
+            Err(_) => {
+                stats.connect_failed();
+                continue;
+            }
         }
     }
 }
@@ -413,6 +555,7 @@ async fn adopt_inbound(
     event_tx: &mpsc::Sender<PeerEvent>,
     upload_limiter: Option<Arc<RateLimiter>>,
     now: Instant,
+    stats: &Arc<RuntimeStats>,
 ) {
     let capacity = session.config().max_peers.min(max_connections.max(1));
     if peers.len() >= capacity {
@@ -424,7 +567,7 @@ async fn adopt_inbound(
     match session.add_peer(now, addr, peer_key, supports_extensions) {
         Ok(peer) => {
             let connection = PeerConnection::from_connection(peer, addr, connection);
-            spawn_peer(session, connection, peers, event_tx, upload_limiter).await;
+            spawn_peer(session, connection, peers, event_tx, upload_limiter, stats).await;
         }
         Err(_) => connection.close().await,
     }
@@ -436,11 +579,20 @@ async fn spawn_peer(
     peers: &mut HashMap<PeerId, PeerTask>,
     event_tx: &mpsc::Sender<PeerEvent>,
     upload_limiter: Option<Arc<RateLimiter>>,
+    stats: &Arc<RuntimeStats>,
 ) {
     let peer = connection.peer();
     let (tx, rx) = mpsc::channel(64);
     let events = event_tx.clone();
-    let handle = tokio::spawn(peer_loop(connection, events, rx, upload_limiter));
+    let peer_stats = stats.clone();
+    stats.peer_connected();
+    let handle = tokio::spawn(peer_loop(
+        connection,
+        events,
+        rx,
+        upload_limiter,
+        peer_stats,
+    ));
     peers.insert(
         peer,
         PeerTask {
@@ -462,6 +614,7 @@ async fn peer_loop(
     events: mpsc::Sender<PeerEvent>,
     mut incoming: mpsc::Receiver<Message>,
     upload_limiter: Option<Arc<RateLimiter>>,
+    stats: Arc<RuntimeStats>,
 ) {
     let peer = connection.peer();
     loop {
@@ -469,12 +622,19 @@ async fn peer_loop(
             maybe = incoming.recv() => {
                 match maybe {
                     Some(message) => {
-                        if let (Some(limiter), Message::Piece { block, .. }) = (upload_limiter.as_ref(), &message) {
-                            limiter.acquire(block.len()).await;
+                        let uploaded = match &message {
+                            Message::Piece { block, .. } => Some(block.len() as u64),
+                            _ => None,
+                        };
+                        if let (Some(limiter), Some(bytes)) = (upload_limiter.as_ref(), uploaded) {
+                            limiter.acquire(bytes as usize).await;
                         }
                         if connection.send(&message).await.is_err() {
                             let _ = events.send(PeerEvent::Closed { peer }).await;
                             break;
+                        }
+                        if let Some(bytes) = uploaded {
+                            stats.block_uploaded(bytes);
                         }
                     }
                     None => break,
@@ -487,7 +647,12 @@ async fn peer_loop(
                             break;
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        stats.receive_error();
+                        let text = error.to_string();
+                        if text.contains("message") || text.contains("size") || text.contains("payload") {
+                            stats.malformed_message();
+                        }
                         let _ = events.send(PeerEvent::Closed { peer }).await;
                         break;
                     }
@@ -502,29 +667,35 @@ async fn handle_event(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
     event: PeerEvent,
     now: Instant,
+    stats: &RuntimeStats,
 ) -> Result<()> {
     match event {
         PeerEvent::Message { peer, message } => {
-            handle_message(session, peers, peer, message, gate, now).await
+            handle_message(session, peers, peer, message, gate, pending, now, stats).await
         }
         PeerEvent::Closed { peer } => {
             if peers.remove(&peer).is_some() {
                 session.on_peer_disconnected(peer);
+                stats.peer_disconnected();
             }
             Ok(())
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_message(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     peer: PeerId,
     message: Message,
     gate: &mut DownloadGate,
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
     now: Instant,
+    stats: &RuntimeStats,
 ) -> Result<()> {
     let mut outgoing = Vec::new();
     match message {
@@ -560,7 +731,27 @@ async fn handle_message(
             begin,
             block,
         } => match session.on_piece(peer, index, begin, &block, now) {
-            ReceiveOutcome::Verified { cancels, .. } | ReceiveOutcome::Mismatch { cancels, .. } => {
+            ReceiveOutcome::Verified { cancels, .. } => {
+                stats.block_received(block.len() as u64);
+                stats.piece_verified();
+                stats.cancelled(cancels.len() as u64);
+                for cancel in cancels {
+                    let _ = send_message(
+                        peers,
+                        cancel.peer,
+                        Message::Cancel {
+                            index: cancel.request.index,
+                            begin: cancel.request.begin,
+                            length: cancel.request.length,
+                        },
+                    )
+                    .await;
+                }
+            }
+            ReceiveOutcome::Mismatch { cancels, .. } => {
+                stats.block_received(block.len() as u64);
+                stats.piece_failed();
+                stats.cancelled(cancels.len() as u64);
                 for cancel in cancels {
                     let _ = send_message(
                         peers,
@@ -575,9 +766,13 @@ async fn handle_message(
                 }
             }
             ReceiveOutcome::Rejected { reason } => {
+                stats.disk_error();
                 return Err(anyhow!("local piece store rejected a block: {reason}"));
             }
-            ReceiveOutcome::Unsolicited | ReceiveOutcome::Incomplete { .. } => {}
+            ReceiveOutcome::Incomplete { .. } => {
+                stats.block_received(block.len() as u64);
+            }
+            ReceiveOutcome::Unsolicited => {}
         },
         Message::Extended {
             extended_id,
@@ -593,7 +788,7 @@ async fn handle_message(
             let _ = send_message(peers, peer, message).await;
         }
     }
-    dispatch_requests(session, peers, gate, now).await;
+    dispatch_requests(session, peers, gate, pending, now).await;
     Ok(())
 }
 
@@ -601,9 +796,12 @@ async fn handle_tick(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
     now: Instant,
+    stats: &RuntimeStats,
 ) {
     let tick = session.tick(now);
+    stats.timeout(tick.timed_out.len() as u64);
     for change in tick.slot_changes {
         let message = if change.unchoked {
             Message::Unchoke
@@ -615,6 +813,7 @@ async fn handle_tick(
     for peer in tick.banned {
         if peers.remove(&peer).is_some() {
             session.on_peer_disconnected(peer);
+            stats.peer_disconnected();
         }
     }
     if let Ok(Some(message)) = session.pex_message(now) {
@@ -628,32 +827,48 @@ async fn handle_tick(
             let _ = send_message(peers, peer, message.clone()).await;
         }
     }
-    dispatch_requests(session, peers, gate, now).await;
+    dispatch_requests(session, peers, gate, pending, now).await;
 }
 
 async fn dispatch_requests(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
     now: Instant,
 ) {
-    if !gate.ready(now) {
-        return;
-    }
-    let requests = match session.next_wire_requests(now) {
-        Ok(requests) => requests,
-        Err(_) => return,
-    };
-    let mut bytes = 0u64;
-    for (peer, message) in requests {
-        if let Message::Request { length, .. } = &message {
-            bytes = bytes.saturating_add(*length as u64);
+    // Keep the unsent queue bounded. Requests are already tracked by the
+    // scheduler as in flight; pacing only delays when they hit the wire.
+    if pending.len() < 256 {
+        if let Ok(requests) = session.next_wire_requests(now) {
+            pending.extend(requests);
         }
+    }
+    flush_pending(session, peers, gate, pending, now).await;
+}
+
+async fn flush_pending(
+    session: &mut SwarmSession,
+    peers: &mut HashMap<PeerId, PeerTask>,
+    gate: &mut DownloadGate,
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
+    now: Instant,
+) {
+    while let Some((_peer, message)) = pending.front() {
+        let bytes = match message {
+            Message::Request { length, .. } => *length as u64,
+            _ => 0,
+        };
+        if !gate.allow(bytes, now) {
+            break;
+        }
+        let Some((peer, message)) = pending.pop_front() else {
+            break;
+        };
         if !send_message(peers, peer, message).await && peers.remove(&peer).is_some() {
             session.on_peer_disconnected(peer);
         }
     }
-    gate.consume(bytes);
 }
 
 async fn send_message(peers: &HashMap<PeerId, PeerTask>, peer: PeerId, message: Message) -> bool {
