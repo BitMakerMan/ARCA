@@ -16,6 +16,7 @@ mod metainfo;
 mod planning;
 mod scan;
 mod server;
+mod sharing;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
