@@ -3,6 +3,7 @@
 pub mod mapping;
 pub mod natpmp;
 pub mod pcp;
+pub mod state;
 pub mod upnp;
 
 pub use mapping::{
@@ -12,4 +13,8 @@ pub use mapping::{
 };
 pub use natpmp::NatPmpAdapter;
 pub use pcp::PcpAdapter;
+pub use state::{
+    AddressFamily, ProbeOutcome, ProbeTarget, ProbeTrigger, ReachabilityConfig, ReachabilityState,
+    ReachabilityStatus, ReachabilitySummary, ReachabilityTracker, RenewOutcome, DEFAULT_REFRESH,
+};
 pub use upnp::{UpnpAdapter, UpnpGateway};
