@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -12,7 +13,203 @@ pub struct Config {
     #[serde(default)]
     pub engine: EngineConfig,
     #[serde(default)]
+    pub sharing: SharingConfig,
+    #[serde(default)]
     pub volumes: Vec<VolumeConfig>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_sharing_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub discovery: DiscoveryConfig,
+}
+
+impl Default for SharingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: default_sharing_mode(),
+            discovery: DiscoveryConfig::default(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DiscoveryConfig {
+    #[serde(default)]
+    pub dns_seed: DnsSeedConfig,
+    #[serde(default)]
+    pub dht: DhtConfig,
+    #[serde(default)]
+    pub pex: PexConfig,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct DnsSeedConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_seed_record")]
+    pub record: String,
+    #[serde(default = "default_seed_refresh_secs")]
+    pub refresh_secs: u64,
+    #[serde(default = "default_max_endpoints")]
+    pub max_endpoints: usize,
+    #[serde(default = "default_seed_port")]
+    pub default_port: u16,
+}
+
+impl Default for DnsSeedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            server: String::new(),
+            host: String::new(),
+            record: default_seed_record(),
+            refresh_secs: default_seed_refresh_secs(),
+            max_endpoints: default_max_endpoints(),
+            default_port: default_seed_port(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct DhtConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_dht_bootstrap")]
+    pub bootstrap: Vec<String>,
+}
+
+impl Default for DhtConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bootstrap: default_dht_bootstrap(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct PexConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_max_peers")]
+    pub max_peers: usize,
+}
+
+impl Default for PexConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_peers: default_max_peers(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedRecord {
+    Auto,
+    A,
+    Aaaa,
+    Txt,
+}
+
+impl SeedRecord {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "a" => Ok(Self::A),
+            "aaaa" => Ok(Self::Aaaa),
+            "txt" => Ok(Self::Txt),
+            other => anyhow::bail!(
+                "sharing.discovery.dns_seed.record must be auto, a, aaaa or txt (got {other:?})"
+            ),
+        }
+    }
+}
+
+impl DnsSeedConfig {
+    pub fn record_kind(&self) -> Result<SeedRecord> {
+        SeedRecord::parse(&self.record)
+    }
+
+    pub fn resolver_addr(&self) -> Result<Option<SocketAddr>> {
+        parse_resolver_addr(&self.server)
+    }
+}
+
+fn parse_resolver_addr(value: &str) -> Result<Option<SocketAddr>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(addr) = value.parse::<SocketAddr>() {
+        if addr.port() == 0 {
+            anyhow::bail!("sharing.discovery.dns_seed.server port must be non-zero");
+        }
+        return Ok(Some(addr));
+    }
+    if let Ok(ip) = value.parse::<IpAddr>() {
+        return Ok(Some(SocketAddr::new(ip, 53)));
+    }
+    if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        if let Ok(ip) = inner.parse::<IpAddr>() {
+            return Ok(Some(SocketAddr::new(ip, 53)));
+        }
+    }
+    anyhow::bail!(
+        "sharing.discovery.dns_seed.server must be an IP literal with optional port \
+         (e.g. 192.0.2.1, 192.0.2.1:53, [2001:db8::1], [2001:db8::1]:53); got {value:?}"
+    )
+}
+
+fn default_sharing_mode() -> String {
+    "lan".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_seed_record() -> String {
+    "auto".to_string()
+}
+
+fn default_seed_refresh_secs() -> u64 {
+    300
+}
+
+fn default_max_endpoints() -> usize {
+    64
+}
+
+fn default_seed_port() -> u16 {
+    6881
+}
+
+fn default_dht_bootstrap() -> Vec<String> {
+    vec![
+        "router.bittorrent.com:6881".to_string(),
+        "dht.transmissionbt.com:6881".to_string(),
+        "router.utorrent.com:6881".to_string(),
+    ]
+}
+
+fn default_max_peers() -> usize {
+    256
 }
 
 /// Built-in engine settings: endpoint, token and parallelism.
@@ -198,6 +395,8 @@ impl Config {
             }
         }
 
+        cfg.validate_sharing()?;
+
         if cfg.volumes.is_empty() {
             anyhow::bail!("no volumes configured: add at least one [[volumes]] block");
         }
@@ -216,6 +415,34 @@ impl Config {
         }
 
         Ok(cfg)
+    }
+
+    fn validate_sharing(&mut self) -> Result<()> {
+        let sharing = &mut self.sharing;
+        sharing.mode = sharing.mode.trim().to_ascii_lowercase();
+        match sharing.mode.as_str() {
+            "lan" | "wide" => {}
+            other => anyhow::bail!("sharing.mode must be lan or wide (got {other:?})"),
+        }
+
+        let seed = &mut sharing.discovery.dns_seed;
+        seed.server = seed.server.trim().to_string();
+        seed.host = seed.host.trim().to_string();
+        seed.record = seed.record.trim().to_ascii_lowercase();
+        SeedRecord::parse(&seed.record)?;
+        seed.resolver_addr()?;
+        if seed.default_port == 0 {
+            anyhow::bail!("sharing.discovery.dns_seed.default_port must be non-zero");
+        }
+        seed.max_endpoints = seed.max_endpoints.clamp(1, 4096);
+        sharing.discovery.pex.max_peers = sharing.discovery.pex.max_peers.clamp(1, 4096);
+
+        if sharing.enabled && seed.enabled && seed.host.is_empty() {
+            anyhow::bail!(
+                "sharing.discovery.dns_seed.host is required when the DNS seed is enabled"
+            );
+        }
+        Ok(())
     }
 
     pub fn volume(&self, id: &str) -> Option<&VolumeConfig> {
@@ -252,5 +479,236 @@ impl ServerConfig {
             || bind.starts_with("localhost")
             || bind.starts_with("[::1]")
             || bind.starts_with("::1")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn load(extra: &str) -> Result<Config> {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("arca-config-test-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("arca.toml");
+        let body = format!("[[volumes]]\nid = \"main\"\nroot = \"data\"\n{extra}\n");
+        std::fs::write(&path, body).unwrap();
+        let result = Config::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn sharing_defaults_to_disabled_and_keeps_loading() {
+        let cfg = load("").unwrap();
+        assert!(!cfg.sharing.enabled);
+        assert_eq!(cfg.sharing.mode, "lan");
+
+        let seed = &cfg.sharing.discovery.dns_seed;
+        assert!(seed.enabled);
+        assert_eq!(seed.server, "");
+        assert_eq!(seed.host, "");
+        assert_eq!(seed.record, "auto");
+        assert_eq!(seed.refresh_secs, 300);
+        assert_eq!(seed.max_endpoints, 64);
+        assert_eq!(seed.default_port, 6881);
+
+        assert!(cfg.sharing.discovery.dht.enabled);
+        assert_eq!(
+            cfg.sharing.discovery.dht.bootstrap[0],
+            "router.bittorrent.com:6881"
+        );
+        assert!(cfg.sharing.discovery.pex.enabled);
+        assert_eq!(cfg.sharing.discovery.pex.max_peers, 256);
+    }
+
+    #[test]
+    fn reads_full_sharing_block() {
+        let cfg = load(
+            r#"
+[sharing]
+enabled = true
+mode = "wide"
+
+[sharing.discovery.dns_seed]
+enabled = true
+server = "[2001:db8::1]:5353"
+host = "seed.example"
+record = "txt"
+refresh_secs = 60
+max_endpoints = 8
+default_port = 7000
+
+[sharing.discovery.dht]
+enabled = false
+bootstrap = ["203.0.113.1:6881"]
+
+[sharing.discovery.pex]
+enabled = false
+max_peers = 5
+"#,
+        )
+        .unwrap();
+
+        assert!(cfg.sharing.enabled);
+        assert_eq!(cfg.sharing.mode, "wide");
+        let seed = &cfg.sharing.discovery.dns_seed;
+        assert_eq!(seed.server, "[2001:db8::1]:5353");
+        assert_eq!(seed.host, "seed.example");
+        assert_eq!(seed.record, "txt");
+        assert_eq!(seed.refresh_secs, 60);
+        assert_eq!(seed.max_endpoints, 8);
+        assert_eq!(seed.default_port, 7000);
+        assert_eq!(seed.record_kind().unwrap(), SeedRecord::Txt);
+        assert_eq!(
+            seed.resolver_addr().unwrap(),
+            Some("[2001:db8::1]:5353".parse().unwrap())
+        );
+        assert!(!cfg.sharing.discovery.dht.enabled);
+        assert_eq!(
+            cfg.sharing.discovery.dht.bootstrap,
+            vec!["203.0.113.1:6881"]
+        );
+        assert!(!cfg.sharing.discovery.pex.enabled);
+        assert_eq!(cfg.sharing.discovery.pex.max_peers, 5);
+    }
+
+    #[test]
+    fn host_is_required_when_sharing_and_seed_are_enabled() {
+        let err = load(
+            r#"
+[sharing]
+enabled = true
+
+[sharing.discovery.dns_seed]
+enabled = true
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("dns_seed.host"), "{err}");
+    }
+
+    #[test]
+    fn host_is_not_required_when_sharing_is_disabled() {
+        let cfg = load(
+            r#"
+[sharing.discovery.dns_seed]
+enabled = true
+"#,
+        )
+        .unwrap();
+        assert!(!cfg.sharing.enabled);
+        assert_eq!(cfg.sharing.discovery.dns_seed.host, "");
+    }
+
+    #[test]
+    fn rejects_unknown_record_and_mode() {
+        let err = load(
+            r#"
+[sharing]
+mode = "galaxy"
+
+[sharing.discovery.dns_seed]
+host = "seed.example"
+record = "mx"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("sharing.mode"), "{err}");
+
+        let err = load(
+            r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+record = "mx"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("dns_seed.record"), "{err}");
+    }
+
+    #[test]
+    fn rejects_non_literal_server_and_bad_port() {
+        let err = load(
+            r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+server = "dns.example.com"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("IP literal"), "{err}");
+
+        let err = load(
+            r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+server = "192.0.2.1:0"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("non-zero"), "{err}");
+    }
+
+    #[test]
+    fn accepts_ip_literal_server_forms() {
+        let cases = [
+            ("192.0.2.1", "192.0.2.1:53"),
+            ("192.0.2.1:5353", "192.0.2.1:5353"),
+            ("[2001:db8::1]", "[2001:db8::1]:53"),
+            ("[2001:db8::1]:5353", "[2001:db8::1]:5353"),
+        ];
+        for (server, expected) in cases {
+            let cfg = load(&format!(
+                r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+server = "{server}"
+"#
+            ))
+            .unwrap();
+            let expected: SocketAddr = expected.parse().unwrap();
+            assert_eq!(
+                cfg.sharing.discovery.dns_seed.resolver_addr().unwrap(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn clamps_caps_and_rejects_zero_default_port() {
+        let cfg = load(
+            r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+max_endpoints = 0
+
+[sharing.discovery.pex]
+max_peers = 99999
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sharing.discovery.dns_seed.max_endpoints, 1);
+        assert_eq!(cfg.sharing.discovery.pex.max_peers, 4096);
+
+        let err = load(
+            r#"
+[sharing.discovery.dns_seed]
+host = "seed.example"
+default_port = 0
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("default_port"), "{err}");
     }
 }

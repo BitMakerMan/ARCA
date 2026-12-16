@@ -3,6 +3,7 @@ mod adopt;
 mod archive;
 mod config;
 mod control;
+mod discovery;
 mod docs;
 mod engine;
 mod hf;
