@@ -39,6 +39,8 @@ pub struct ExtendedMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtensionHandshake {
     pub ut_pex: Option<u8>,
+    pub ut_metadata: Option<u8>,
+    pub metadata_size: Option<u64>,
 }
 
 pub fn encode_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> [u8; HANDSHAKE_LEN] {
@@ -121,15 +123,34 @@ pub fn decode_extended_message(message: &PeerMessage) -> Result<ExtendedMessage>
 }
 
 pub fn encode_extension_handshake(ut_pex_id: u8) -> Result<Vec<u8>> {
+    encode_extension_handshake_full(Some(ut_pex_id), None, None)
+}
+
+pub fn encode_extension_handshake_full(
+    ut_pex_id: Option<u8>,
+    ut_metadata_id: Option<u8>,
+    metadata_size: Option<u64>,
+) -> Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct ExtensionHandshakeOut<'a> {
         m: BTreeMap<&'a str, u8>,
         v: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata_size: Option<u64>,
     }
 
     let mut m = BTreeMap::new();
-    m.insert("ut_pex", ut_pex_id);
-    bencode_to_vec(&ExtensionHandshakeOut { m, v: "Arca" })
+    if let Some(id) = ut_pex_id {
+        m.insert("ut_pex", id);
+    }
+    if let Some(id) = ut_metadata_id {
+        m.insert("ut_metadata", id);
+    }
+    bencode_to_vec(&ExtensionHandshakeOut {
+        m,
+        v: "Arca",
+        metadata_size,
+    })
 }
 
 pub fn decode_extension_handshake(payload: &[u8]) -> Result<ExtensionHandshake> {
@@ -139,14 +160,28 @@ pub fn decode_extension_handshake(payload: &[u8]) -> Result<ExtensionHandshake> 
         bail!("extension handshake is not a dictionary");
     };
     let mut ut_pex = None;
+    let mut ut_metadata = None;
     if let Some(BencodeValueOwned::Dict(m)) = dict.get(b"m".as_slice()) {
         if let Some(BencodeValueOwned::Integer(id)) = m.get(b"ut_pex".as_slice()) {
             if (1..=u8::MAX as i64).contains(id) {
                 ut_pex = Some(*id as u8);
             }
         }
+        if let Some(BencodeValueOwned::Integer(id)) = m.get(b"ut_metadata".as_slice()) {
+            if (1..=u8::MAX as i64).contains(id) {
+                ut_metadata = Some(*id as u8);
+            }
+        }
     }
-    Ok(ExtensionHandshake { ut_pex })
+    let metadata_size = match dict.get(b"metadata_size".as_slice()) {
+        Some(BencodeValueOwned::Integer(size)) if *size >= 0 => Some(*size as u64),
+        _ => None,
+    };
+    Ok(ExtensionHandshake {
+        ut_pex,
+        ut_metadata,
+        metadata_size,
+    })
 }
 
 pub fn encode_ut_pex(addrs: &[SocketAddr]) -> Result<Vec<u8>> {
@@ -518,17 +553,46 @@ mod tests {
         assert_eq!(
             decoded,
             ExtensionHandshake {
-                ut_pex: Some(UT_PEX_DEFAULT_ID)
+                ut_pex: Some(UT_PEX_DEFAULT_ID),
+                ut_metadata: None,
+                metadata_size: None,
             }
         );
+    }
+
+    #[test]
+    fn extension_handshake_advertises_both_ut_pex_and_ut_metadata() {
+        let payload = encode_extension_handshake_full(Some(1), Some(3), Some(262_144)).unwrap();
+        let decoded = decode_extension_handshake(&payload).unwrap();
+        assert_eq!(
+            decoded,
+            ExtensionHandshake {
+                ut_pex: Some(1),
+                ut_metadata: Some(3),
+                metadata_size: Some(262_144),
+            }
+        );
+
+        let only_metadata =
+            encode_extension_handshake_full(None, Some(2), Some(16 * 1024)).unwrap();
+        let decoded = decode_extension_handshake(&only_metadata).unwrap();
+        assert_eq!(decoded.ut_pex, None);
+        assert_eq!(decoded.ut_metadata, Some(2));
+        assert_eq!(decoded.metadata_size, Some(16 * 1024));
     }
 
     #[test]
     fn extension_handshake_without_ut_pex_is_skipped() {
         let decoded = decode_extension_handshake(b"d1:vi1ee").unwrap();
         assert_eq!(decoded.ut_pex, None);
+        assert_eq!(decoded.ut_metadata, None);
+        assert_eq!(decoded.metadata_size, None);
         let reserved = decode_extension_handshake(b"d1:md6:ut_pexi0eee").unwrap();
         assert_eq!(reserved.ut_pex, None);
+        let reserved_metadata = decode_extension_handshake(b"d1:md11:ut_metadatai0eee").unwrap();
+        assert_eq!(reserved_metadata.ut_metadata, None);
+        let negative_size = decode_extension_handshake(b"d13:metadata_sizei-1ee").unwrap();
+        assert_eq!(negative_size.metadata_size, None);
         assert!(decode_extension_handshake(b"i1e").is_err());
     }
 
