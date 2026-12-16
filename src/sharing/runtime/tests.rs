@@ -1,7 +1,8 @@
 use super::*;
 use crate::archive::{FileEntry, Lock};
-use crate::discovery::{Endpoint, Source};
+use crate::discovery::{pex, Endpoint, Source};
 use crate::metainfo::{derive_swarm_key, piece_count};
+use crate::sharing::metadata::{decode_message, encode_request, MetadataAssembler};
 use crate::sharing::piece::{PieceBitmap, ResumeBitmap};
 use crate::sharing::session::{encode_bitfield, SessionConfig};
 use crate::sharing::transport::connection::{Connection, Limits};
@@ -436,6 +437,7 @@ async fn run_seed_case(name: &str, read_only: bool) {
     std::fs::write(item_root.join("f"), &data).unwrap();
     lock.write_lock_only(&root).unwrap();
     let lock_bytes = std::fs::read(lock_path(&root, "demo")).unwrap();
+    let info = crate::metainfo::info_dict_bytes(&lock).unwrap();
 
     let listeners = crate::sharing::transport::Listeners::bind(
         &transport(),
@@ -463,6 +465,69 @@ async fn run_seed_case(name: &str, read_only: bool) {
         .unwrap();
 
     let mut client = connector().connect(addr, key, [3u8; 20]).await.unwrap();
+    let client_metadata_id = 7u8;
+    let handshake =
+        pex::encode_extension_handshake_full(None, Some(client_metadata_id), None).unwrap();
+    client
+        .send(&Message::Extended {
+            extended_id: pex::EXTENSION_HANDSHAKE_ID,
+            payload: handshake,
+        })
+        .await
+        .unwrap();
+
+    let mut server_metadata_id = None;
+    let mut metadata_size = None;
+    for _ in 0..50 {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Message::Extended {
+            extended_id,
+            payload,
+        } = message
+        {
+            if extended_id == pex::EXTENSION_HANDSHAKE_ID {
+                let handshake = pex::decode_extension_handshake(&payload).unwrap();
+                server_metadata_id = handshake.ut_metadata;
+                metadata_size = handshake.metadata_size;
+                break;
+            }
+        }
+    }
+    let server_metadata_id = server_metadata_id.expect("seed advertises ut_metadata");
+    assert_eq!(metadata_size, Some(info.len() as u64));
+
+    let mut assembler = MetadataAssembler::new(info.len()).unwrap();
+    for piece in 0..assembler.piece_count() as u32 {
+        let payload = encode_request(piece).unwrap();
+        client
+            .send(&Message::Extended {
+                extended_id: server_metadata_id,
+                payload,
+            })
+            .await
+            .unwrap();
+    }
+    while !assembler.is_complete() {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Message::Extended {
+            extended_id,
+            payload,
+        } = message
+        {
+            if extended_id == client_metadata_id {
+                let message = decode_message(&payload).unwrap();
+                assembler.insert_message(&message).unwrap();
+            }
+        }
+    }
+    assert_eq!(assembler.finalize(&key).unwrap(), info);
+
     client.send(&Message::Interested).await.unwrap();
     let mut unchoked = false;
     for _ in 0..50 {

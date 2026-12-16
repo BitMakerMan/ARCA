@@ -878,6 +878,14 @@ mod tests {
         pieces: Vec<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         length: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<FixtureFile>>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct FixtureFile {
+        length: u64,
+        path: Vec<String>,
     }
 
     fn fixture_binary<S>(value: &[u8], serializer: S) -> std::result::Result<S::Ok, S::Error>
@@ -897,6 +905,34 @@ mod tests {
             piece_length: piece_size,
             pieces,
             length: Some(data.len() as u64),
+            files: None,
+        })
+        .unwrap()
+    }
+
+    fn fixture_multi_metadata(name: &str, files: &[(&str, &[u8])], piece_size: u32) -> Vec<u8> {
+        let mut stream = Vec::new();
+        for (_, data) in files {
+            stream.extend_from_slice(data);
+        }
+        let pieces = stream
+            .chunks(piece_size as usize)
+            .flat_map(|chunk| Sha1::digest(chunk).to_vec())
+            .collect();
+        serde_bencode::to_bytes(&FixtureInfo {
+            name: name.to_string(),
+            piece_length: piece_size,
+            pieces,
+            length: None,
+            files: Some(
+                files
+                    .iter()
+                    .map(|(path, data)| FixtureFile {
+                        length: data.len() as u64,
+                        path: path.split('/').map(str::to_string).collect(),
+                    })
+                    .collect(),
+            ),
         })
         .unwrap()
     }
@@ -1252,6 +1288,41 @@ mod tests {
         assert_eq!(status.metadata.parse_rejections, 0);
 
         fixture.await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_fails_without_peers_and_writes_nothing() {
+        let root = temp_dir("download-no-peers");
+        let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        let error = manager
+            .download_metadata(VALID_HASH, "demo", "01_modelli/demo")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("metadata fetch"));
+        assert!(!root.join("archive/00_meta/locks/demo.json").exists());
+        assert!(!root.join("archive/01_modelli/demo").exists());
+        assert_eq!(manager.status().metadata.fetches_failed, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_rejects_unsafe_metadata_without_writing() {
+        let root = temp_dir("download-unsafe-metadata");
+        let metadata = fixture_multi_metadata("demo", &[("../escape", b"abc")], 3);
+        let info_hash: [u8; 20] = Sha1::digest(&metadata).into();
+        let (addr, fixture) = spawn_metadata_peer(metadata, info_hash, true).await;
+        let manager =
+            SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        let error = manager
+            .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("fetched metadata"));
+        assert!(!root.join("archive/00_meta/locks/demo.json").exists());
+        assert!(!root.join("archive/01_modelli/demo").exists());
+        assert_eq!(manager.status().metadata.parse_rejections, 1);
+        let _ = fixture.await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }

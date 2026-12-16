@@ -13,6 +13,8 @@ use crate::sharing::transport::connection::ConnectionState;
 use crate::sharing::transport::wire::Message;
 use crate::sharing::transport::wire::MAX_BLOCK_SIZE as WIRE_BLOCK_SIZE;
 use crate::sharing::transport::Connector;
+use sha1::{Digest, Sha1};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -125,11 +127,12 @@ pub enum ReceiveOutcome {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PexOutcome {
     Ignored,
     Handshake { ut_pex: Option<u8> },
     Peers { added: usize, advertised: usize },
+    Metadata { response: Option<Message> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -152,6 +155,8 @@ pub struct SwarmSession {
     state_dir: PathBuf,
     config: SessionConfig,
     state: SessionState,
+    serving_metadata: Option<Vec<u8>>,
+    peer_metadata_ids: HashMap<PeerId, u8>,
 }
 
 impl SwarmSession {
@@ -220,6 +225,8 @@ impl SwarmSession {
             state_dir,
             config,
             state: SessionState::Idle,
+            serving_metadata: None,
+            peer_metadata_ids: HashMap::new(),
         })
     }
 
@@ -255,6 +262,27 @@ impl SwarmSession {
         &self.config
     }
 
+    pub fn set_serving_metadata(&mut self, metadata: Vec<u8>) -> Result<()> {
+        crate::sharing::metadata::codec::piece_count(metadata.len())
+            .map_err(|error| SessionError::InvalidExtension(error.to_string()))?;
+        let digest: [u8; 20] = Sha1::digest(&metadata).into();
+        if &digest != self.key.swarm_key() {
+            return Err(SessionError::InvalidExtension(
+                "serving metadata does not match the swarm key".to_string(),
+            ));
+        }
+        self.serving_metadata = Some(metadata);
+        Ok(())
+    }
+
+    pub fn serving_metadata_size(&self) -> Option<usize> {
+        self.serving_metadata.as_ref().map(Vec::len)
+    }
+
+    pub fn clear_serving_metadata(&mut self) {
+        self.serving_metadata = None;
+    }
+
     pub fn state(&self) -> SessionState {
         self.state
     }
@@ -287,6 +315,7 @@ impl SwarmSession {
             }
         }
         self.peers.clear(now);
+        self.peer_metadata_ids.clear();
         self.state = SessionState::Stopped;
         requeued
     }
@@ -366,8 +395,15 @@ impl SwarmSession {
     }
 
     pub fn extension_handshake_message(&self) -> Result<Message> {
-        let payload = pex::encode_extension_handshake(pex::UT_PEX_DEFAULT_ID)
-            .map_err(|error| SessionError::InvalidExtension(error.to_string()))?;
+        let payload = match self.serving_metadata.as_ref() {
+            Some(metadata) => pex::encode_extension_handshake_full(
+                Some(pex::UT_PEX_DEFAULT_ID),
+                Some(crate::sharing::metadata::LOCAL_UT_METADATA_ID),
+                Some(metadata.len() as u64),
+            ),
+            None => pex::encode_extension_handshake_full(Some(pex::UT_PEX_DEFAULT_ID), None, None),
+        }
+        .map_err(|error| SessionError::InvalidExtension(error.to_string()))?;
         Ok(Message::Extended {
             extended_id: pex::EXTENSION_HANDSHAKE_ID,
             payload,
@@ -578,6 +614,7 @@ impl SwarmSession {
         self.peers.release_requests(peer);
         let requeued = self.scheduler.release_peer(peer).len();
         self.peers.remove_peer(peer);
+        self.peer_metadata_ids.remove(&peer);
         requeued
     }
 
@@ -594,6 +631,14 @@ impl SwarmSession {
         if extended_id == pex::EXTENSION_HANDSHAKE_ID {
             let handshake = pex::decode_extension_handshake(payload)
                 .map_err(|error| SessionError::InvalidExtension(error.to_string()))?;
+            match handshake.ut_metadata {
+                Some(id) => {
+                    self.peer_metadata_ids.insert(peer, id);
+                }
+                None => {
+                    self.peer_metadata_ids.remove(&peer);
+                }
+            }
             Ok(PexOutcome::Handshake {
                 ut_pex: handshake.ut_pex,
             })
@@ -603,9 +648,41 @@ impl SwarmSession {
             let advertised = addrs.len();
             let added = self.discovery.insert_pex(now, &addrs);
             Ok(PexOutcome::Peers { added, advertised })
+        } else if extended_id == crate::sharing::metadata::LOCAL_UT_METADATA_ID {
+            let piece = match crate::sharing::metadata::decode_message(payload) {
+                Ok(crate::sharing::metadata::MetadataMessage::Request { piece }) => piece,
+                _ => return Ok(PexOutcome::Ignored),
+            };
+            let Some(peer_id) = self.peer_metadata_ids.get(&peer).copied() else {
+                return Ok(PexOutcome::Ignored);
+            };
+            let response = self.metadata_response(piece, peer_id);
+            Ok(PexOutcome::Metadata { response })
         } else {
             Ok(PexOutcome::Ignored)
         }
+    }
+
+    fn metadata_response(&self, piece: u32, peer_metadata_id: u8) -> Option<Message> {
+        let response = match self.serving_metadata.as_ref() {
+            Some(metadata) => {
+                let total = metadata.len();
+                match crate::sharing::metadata::codec::expected_piece_len(total, piece as usize) {
+                    Ok(length) => {
+                        let start = piece as usize * crate::sharing::metadata::METADATA_PIECE_SIZE;
+                        let end = start + length;
+                        crate::sharing::metadata::encode_data(piece, total, &metadata[start..end])
+                    }
+                    Err(_) => crate::sharing::metadata::encode_reject(piece),
+                }
+            }
+            None => crate::sharing::metadata::encode_reject(piece),
+        };
+        let payload = response.ok()?;
+        Some(Message::Extended {
+            extended_id: peer_metadata_id,
+            payload,
+        })
     }
 
     pub fn pex_message(&mut self, now: Instant) -> Result<Option<Message>> {
@@ -688,6 +765,10 @@ mod tests {
     use super::*;
     use crate::discovery::{Endpoint, Source};
     use crate::metainfo::{CanonicalFile, CanonicalLayout, Metainfo, PROTOCOL_V1};
+    use crate::sharing::metadata::{
+        decode_message, encode_data, encode_request, MetadataMessage, LOCAL_UT_METADATA_ID,
+        METADATA_PIECE_SIZE,
+    };
     use crate::sharing::piece::PieceBitmap;
     use crate::sharing::transport::connection::Limits;
     use crate::sharing::transport::tcp;
@@ -768,6 +849,25 @@ mod tests {
             state_dir,
             map,
             config,
+            Instant::now(),
+        )
+        .unwrap()
+    }
+
+    fn make_session_keyed(
+        name: &str,
+        files: &[(&str, &[u8])],
+        piece_size: u32,
+        swarm_key: [u8; 20],
+    ) -> SwarmSession {
+        let base = temp_dir(name);
+        let map = make_map(files, piece_size);
+        SwarmSession::new(
+            SessionKey::new(name, swarm_key),
+            base.join("item"),
+            base.join("state"),
+            map,
+            config(),
             Instant::now(),
         )
         .unwrap()
@@ -972,6 +1072,198 @@ mod tests {
         ));
         session.on_peer_disconnected(peer);
         assert!(!session.discovery().pex_active());
+    }
+
+    fn metadata_bytes(total: usize) -> Vec<u8> {
+        (0..total).map(|index| (index % 251) as u8).collect()
+    }
+
+    #[test]
+    fn extension_handshake_advertises_metadata_only_when_serving() {
+        let metadata = metadata_bytes(37);
+        let swarm_key: [u8; 20] = Sha1::digest(&metadata).into();
+        let mut session = make_session_keyed("serving-handshake", &[("f", b"x")], 2, swarm_key);
+
+        let Message::Extended {
+            extended_id,
+            payload,
+        } = session.extension_handshake_message().unwrap()
+        else {
+            panic!("expected an extended handshake");
+        };
+        assert_eq!(extended_id, pex::EXTENSION_HANDSHAKE_ID);
+        let handshake = pex::decode_extension_handshake(&payload).unwrap();
+        assert_eq!(handshake.ut_pex, Some(pex::UT_PEX_DEFAULT_ID));
+        assert_eq!(handshake.ut_metadata, None);
+        assert_eq!(handshake.metadata_size, None);
+
+        session.set_serving_metadata(metadata.clone()).unwrap();
+        assert_eq!(session.key().swarm_key(), &swarm_key);
+        let Message::Extended { payload, .. } = session.extension_handshake_message().unwrap()
+        else {
+            panic!("expected an extended handshake");
+        };
+        let handshake = pex::decode_extension_handshake(&payload).unwrap();
+        assert_eq!(handshake.ut_pex, Some(pex::UT_PEX_DEFAULT_ID));
+        assert_eq!(handshake.ut_metadata, Some(LOCAL_UT_METADATA_ID));
+        assert_eq!(handshake.metadata_size, Some(metadata.len() as u64));
+    }
+
+    #[test]
+    fn serving_metadata_slices_data_for_valid_requests() {
+        let metadata = metadata_bytes(METADATA_PIECE_SIZE + 5);
+        let swarm_key: [u8; 20] = Sha1::digest(&metadata).into();
+        let now = Instant::now();
+        let mut session = make_session_keyed("serving-data", &[("f", b"x")], 2, swarm_key);
+        session.set_serving_metadata(metadata.clone()).unwrap();
+
+        let peer = session
+            .add_peer(now, "127.0.0.1:7601".parse().unwrap(), key(1), true)
+            .unwrap();
+        let peer_metadata_id = 9u8;
+        let handshake = pex::encode_extension_handshake_full(
+            None,
+            Some(peer_metadata_id),
+            Some(metadata.len() as u64),
+        )
+        .unwrap();
+        session
+            .on_extended(peer, pex::EXTENSION_HANDSHAKE_ID, &handshake, now)
+            .unwrap();
+
+        let request = encode_request(1).unwrap();
+        let outcome = session
+            .on_extended(peer, LOCAL_UT_METADATA_ID, &request, now)
+            .unwrap();
+        let PexOutcome::Metadata {
+            response:
+                Some(Message::Extended {
+                    extended_id,
+                    payload,
+                }),
+        } = outcome
+        else {
+            panic!("expected a metadata data response");
+        };
+        assert_eq!(extended_id, peer_metadata_id);
+        match decode_message(&payload).unwrap() {
+            MetadataMessage::Data {
+                piece,
+                total_size,
+                payload,
+            } => {
+                assert_eq!(piece, 1);
+                assert_eq!(total_size, metadata.len());
+                assert_eq!(payload, metadata[METADATA_PIECE_SIZE..]);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        let request = encode_request(0).unwrap();
+        let outcome = session
+            .on_extended(peer, LOCAL_UT_METADATA_ID, &request, now)
+            .unwrap();
+        let PexOutcome::Metadata {
+            response: Some(Message::Extended { payload, .. }),
+        } = outcome
+        else {
+            panic!("expected a metadata data response");
+        };
+        match decode_message(&payload).unwrap() {
+            MetadataMessage::Data { piece, payload, .. } => {
+                assert_eq!(piece, 0);
+                assert_eq!(payload, metadata[..METADATA_PIECE_SIZE]);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+        assert_eq!(session.key().swarm_key(), &swarm_key);
+    }
+
+    #[test]
+    fn serving_metadata_rejects_out_of_range_and_ignores_garbage() {
+        let metadata = metadata_bytes(37);
+        let swarm_key: [u8; 20] = Sha1::digest(&metadata).into();
+        let now = Instant::now();
+        let mut session = make_session_keyed("serving-bounds", &[("f", b"x")], 2, swarm_key);
+        session.set_serving_metadata(metadata.clone()).unwrap();
+
+        let peer = session
+            .add_peer(now, "127.0.0.1:7602".parse().unwrap(), key(2), true)
+            .unwrap();
+        let peer_metadata_id = 9u8;
+        let handshake = pex::encode_extension_handshake_full(
+            None,
+            Some(peer_metadata_id),
+            Some(metadata.len() as u64),
+        )
+        .unwrap();
+        session
+            .on_extended(peer, pex::EXTENSION_HANDSHAKE_ID, &handshake, now)
+            .unwrap();
+
+        let request = encode_request(1).unwrap();
+        let outcome = session
+            .on_extended(peer, LOCAL_UT_METADATA_ID, &request, now)
+            .unwrap();
+        let PexOutcome::Metadata {
+            response:
+                Some(Message::Extended {
+                    extended_id,
+                    payload,
+                }),
+        } = outcome
+        else {
+            panic!("expected a metadata reject response");
+        };
+        assert_eq!(extended_id, peer_metadata_id);
+        assert_eq!(
+            decode_message(&payload).unwrap(),
+            MetadataMessage::Reject { piece: 1 }
+        );
+
+        assert_eq!(
+            session
+                .on_extended(peer, LOCAL_UT_METADATA_ID, b"garbage", now)
+                .unwrap(),
+            PexOutcome::Ignored
+        );
+        let data = encode_data(0, metadata.len(), &metadata).unwrap();
+        assert_eq!(
+            session
+                .on_extended(peer, LOCAL_UT_METADATA_ID, &data, now)
+                .unwrap(),
+            PexOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn requests_without_serving_metadata_are_rejected() {
+        let now = Instant::now();
+        let mut session = make_session("serving-absent", &[("f", b"x")], 2);
+        let peer = session
+            .add_peer(now, "127.0.0.1:7603".parse().unwrap(), key(3), true)
+            .unwrap();
+        let peer_metadata_id = 9u8;
+        let handshake =
+            pex::encode_extension_handshake_full(None, Some(peer_metadata_id), Some(37)).unwrap();
+        session
+            .on_extended(peer, pex::EXTENSION_HANDSHAKE_ID, &handshake, now)
+            .unwrap();
+
+        let request = encode_request(0).unwrap();
+        let outcome = session
+            .on_extended(peer, LOCAL_UT_METADATA_ID, &request, now)
+            .unwrap();
+        let PexOutcome::Metadata {
+            response: Some(Message::Extended { payload, .. }),
+        } = outcome
+        else {
+            panic!("expected a metadata reject response");
+        };
+        assert_eq!(
+            decode_message(&payload).unwrap(),
+            MetadataMessage::Reject { piece: 0 }
+        );
     }
 
     #[test]

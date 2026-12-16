@@ -4,8 +4,8 @@ use super::policy::{PolicyDecision, ShareMode, SharingPolicy};
 use super::stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 use super::{SessionRequest, CONTROL_CANCEL, CONTROL_PAUSE, CONTROL_RUNNING, CONTROL_STOP};
 use crate::metainfo::{
-    canonical_layout, prepare_for_sharing, verify_item, Metainfo, MetainfoStats, PrepareOptions,
-    PrepareResult,
+    canonical_layout, derive_swarm_key, info_dict_bytes, prepare_for_sharing, verify_item,
+    Metainfo, MetainfoStats, PrepareOptions, PrepareResult,
 };
 use crate::sharing::piece::{resolve_item_root, PieceMap, ResumeBitmap};
 use crate::sharing::session::{SessionConfig, SessionKey, SwarmSession};
@@ -420,13 +420,33 @@ impl SharingRuntime {
     ) -> Result<SessionHandle> {
         let session_config = self.limits.bounded_session(session);
         let built = self.build(&lock, &state_dir, &prepared, session_config, mode);
-        let swarm = match built {
+        let mut swarm = match built {
             Ok(swarm) => swarm,
             Err(error) => {
                 self.registry.release(&item_id);
                 return Err(error);
             }
         };
+        if mode == ShareMode::Seed {
+            let mut serving_lock = lock.clone();
+            serving_lock.piece_size = Some(prepared.metainfo.piece_size);
+            serving_lock.pieces = Some(prepared.metainfo.pieces.clone());
+            serving_lock.piece_protocol = Some(prepared.metainfo.protocol.clone());
+            let serving = (|| -> Result<()> {
+                let serving_key = derive_swarm_key(&serving_lock)?;
+                if *serving_key.as_bytes() != prepared.key {
+                    bail!("serving metadata does not match the prepared swarm key");
+                }
+                let bytes = info_dict_bytes(&serving_lock)?;
+                swarm
+                    .set_serving_metadata(bytes)
+                    .map_err(|error| anyhow!(error.to_string()))
+            })();
+            if let Err(error) = serving {
+                self.registry.release(&item_id);
+                return Err(error).context("cannot prepare the served metadata");
+            }
+        }
         if mode == ShareMode::Seed {
             self.stats.bitmap_saved();
         }

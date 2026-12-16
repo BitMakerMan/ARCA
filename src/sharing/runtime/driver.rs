@@ -5,7 +5,9 @@ use super::{
 use crate::archive::Lock;
 use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
-use crate::sharing::session::{PeerConnection, PeerState, ReceiveOutcome, SwarmSession};
+use crate::sharing::session::{
+    PeerConnection, PeerState, PexOutcome, ReceiveOutcome, SwarmSession,
+};
 use crate::sharing::transport::connection::Connection;
 use crate::sharing::transport::wire::Message;
 use crate::sharing::transport::{Connector, Listeners, TransportConfig};
@@ -833,7 +835,12 @@ async fn handle_message(
             extended_id,
             payload,
         } => {
-            let _ = session.on_extended(peer, extended_id, &payload, now);
+            if let Ok(PexOutcome::Metadata {
+                response: Some(response),
+            }) = session.on_extended(peer, extended_id, &payload, now)
+            {
+                outgoing.push(response);
+            }
         }
         Message::Cancel { .. } | Message::KeepAlive => {}
     }

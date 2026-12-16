@@ -311,7 +311,7 @@ fn message_timeout(policy: FetchPolicy, started: Instant) -> Result<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sharing::metadata::codec::{encode_data, METADATA_PIECE_SIZE};
+    use crate::sharing::metadata::codec::{encode_data, MAX_METADATA_SIZE, METADATA_PIECE_SIZE};
     use crate::sharing::transport::connection::Limits;
     use crate::sharing::transport::{EncryptionMode, Protocol};
     use sha1::{Digest, Sha1};
@@ -322,6 +322,7 @@ mod tests {
     enum ServeMode {
         Normal,
         Reject,
+        RejectCount(std::sync::Arc<std::sync::atomic::AtomicU32>),
         Silent,
         WrongTotalSize,
         ProbeThenServe(usize),
@@ -465,6 +466,42 @@ mod tests {
         }
     }
 
+    async fn reject_count_loop(
+        connection: &mut Connection,
+        our_metadata_id: u8,
+        peer_metadata_id: u8,
+        counter: &std::sync::atomic::AtomicU32,
+    ) {
+        loop {
+            match connection.recv().await {
+                Ok(Message::Extended {
+                    extended_id,
+                    payload,
+                }) if extended_id == peer_metadata_id => {
+                    let Ok(MetadataMessage::Request { piece }) = decode_message(&payload) else {
+                        continue;
+                    };
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Ok(encoded) = encode_reject(piece) else {
+                        break;
+                    };
+                    if connection
+                        .send(&Message::Extended {
+                            extended_id: our_metadata_id,
+                            payload: encoded,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
     async fn probe_loop(
         connection: &mut Connection,
         our_metadata_id: u8,
@@ -530,6 +567,9 @@ mod tests {
                 normal_loop(connection, our_metadata_id, peer_metadata_id, metadata).await
             }
             ServeMode::Reject => reject_loop(connection, our_metadata_id, peer_metadata_id).await,
+            ServeMode::RejectCount(counter) => {
+                reject_count_loop(connection, our_metadata_id, peer_metadata_id, &counter).await
+            }
             ServeMode::Silent => drain(connection).await,
             ServeMode::ProbeThenServe(expected) => {
                 probe_loop(
@@ -873,5 +913,120 @@ mod tests {
                 .is_err()
         );
         join(oversized_handle).await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_oversized_advertised_metadata_size_and_falls_back() {
+        let bytes = metadata(64);
+        let hash = info_hash(&bytes);
+        let size = bytes.len() as u64;
+        let oversized = (MAX_METADATA_SIZE + 1) as u64;
+        let (bad, bad_handle) = spawn_peer(
+            hash,
+            bytes.clone(),
+            Some(4),
+            Some(oversized),
+            ServeMode::Normal,
+        )
+        .await;
+        let (serving, serving_handle) =
+            spawn_peer(hash, bytes.clone(), Some(4), Some(size), ServeMode::Normal).await;
+
+        let result = run_fetch(
+            &[bad, serving],
+            hash,
+            test_policy(Duration::from_millis(200)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, bytes);
+
+        join(bad_handle).await;
+        join(serving_handle).await;
+    }
+
+    #[tokio::test]
+    async fn empty_endpoints_fail_closed() {
+        let bytes = metadata(64);
+        let hash = info_hash(&bytes);
+        let error = run_fetch(&[], hash, test_policy(Duration::from_millis(200)))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no peer endpoints"));
+    }
+
+    #[tokio::test]
+    async fn a_reject_storm_fails_closed_within_the_deadline() {
+        let bytes = metadata(64);
+        let hash = info_hash(&bytes);
+        let size = bytes.len() as u64;
+        let mut endpoints = Vec::new();
+        let mut handles = Vec::new();
+        for _ in 0..MAX_METADATA_PEERS {
+            let (addr, handle) =
+                spawn_peer(hash, bytes.clone(), Some(4), Some(size), ServeMode::Reject).await;
+            endpoints.push(addr);
+            handles.push(handle);
+        }
+
+        let started = Instant::now();
+        let result = run_fetch(&endpoints, hash, test_policy(Duration::from_millis(100))).await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        for handle in handles {
+            join(handle).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_each_piece_at_most_three_times() {
+        let bytes = metadata(37);
+        let hash = info_hash(&bytes);
+        let size = bytes.len() as u64;
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (addr, handle) = spawn_peer(
+            hash,
+            bytes,
+            Some(4),
+            Some(size),
+            ServeMode::RejectCount(counter.clone()),
+        )
+        .await;
+
+        let result = run_fetch(&[addr], hash, test_policy(Duration::from_millis(200))).await;
+        assert!(result.is_err());
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_PIECE_RETRIES + 1
+        );
+
+        join(handle).await;
+    }
+
+    #[tokio::test]
+    async fn only_the_configured_number_of_peers_is_attempted() {
+        let bytes = metadata(64);
+        let hash = info_hash(&bytes);
+        let size = bytes.len() as u64;
+        let mut endpoints = Vec::new();
+        let mut handles = Vec::new();
+        for _ in 0..MAX_METADATA_PEERS {
+            let (addr, handle) =
+                spawn_peer(hash, bytes.clone(), Some(4), Some(size), ServeMode::Reject).await;
+            endpoints.push(addr);
+            handles.push(handle);
+        }
+        let (serving, serving_handle) =
+            spawn_peer(hash, bytes.clone(), Some(4), Some(size), ServeMode::Normal).await;
+        endpoints.push(serving);
+
+        let result = run_fetch(&endpoints, hash, test_policy(Duration::from_millis(100))).await;
+        assert!(result.is_err());
+
+        for handle in handles {
+            join(handle).await;
+        }
+        drop(serving_handle);
     }
 }
