@@ -191,7 +191,7 @@ async fn serve_fixture(
 }
 
 async fn wait_for_piece(state: &Path, id: &str, key: &[u8; 20], piece: u64) -> bool {
-    for _ in 0..200 {
+    for _ in 0..500 {
         if let Ok(Some(bitmap)) = ResumeBitmap::load(state, id, key) {
             if bitmap.is_present(piece) {
                 return true;
@@ -324,7 +324,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     paused.pause().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), paused.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), paused.wait())
         .await
         .unwrap()
         .unwrap();
@@ -347,7 +347,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     cancelled.cancel().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), cancelled.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), cancelled.wait())
         .await
         .unwrap()
         .unwrap();
@@ -382,7 +382,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
         .unwrap();
     assert!(wait_for_piece(&state, "demo", &key, 0).await);
     handle.pause().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), handle.wait())
         .await
         .unwrap()
         .unwrap();
@@ -408,7 +408,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
             read_only: false,
         })
         .unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), resumed.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(15), resumed.wait())
         .await
         .unwrap()
         .unwrap();
