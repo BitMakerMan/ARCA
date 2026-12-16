@@ -557,11 +557,29 @@ mod tests {
         dir
     }
 
+    fn toml_string(value: &str) -> String {
+        let mut escaped = String::with_capacity(value.len());
+        for ch in value.chars() {
+            match ch {
+                '\\' => escaped.push_str("\\\\"),
+                '"' => escaped.push_str("\\\""),
+                '\n' => escaped.push_str("\\n"),
+                '\r' => escaped.push_str("\\r"),
+                '\t' => escaped.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    escaped.push_str(&format!("\\u{:04X}", c as u32));
+                }
+                c => escaped.push(c),
+            }
+        }
+        escaped
+    }
+
     fn config(root: &std::path::Path) -> Config {
         let path = root.join("arca.toml");
+        let archive = toml_string(&root.join("archive").display().to_string());
         let body = format!(
-            "[[volumes]]\nid = \"main\"\nroot = \"{}\"\n[sharing]\nenabled = true\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n",
-            root.join("archive").display()
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n",
         );
         std::fs::write(&path, body).unwrap();
         Config::load(&path).unwrap()
