@@ -251,6 +251,17 @@ enum ShareCommand {
         #[arg(long, value_delimiter = ',')]
         id: Vec<String>,
     },
+    /// Fetch metadata for an info hash or magnet and download the item
+    Download {
+        /// 40-hex v1 info hash or a magnet URI with xt=urn:btih:
+        input: String,
+        /// Item id
+        #[arg(long)]
+        id: String,
+        /// Target folder relative to the first writable volume
+        #[arg(long)]
+        target: String,
+    },
 }
 
 #[derive(Args)]
@@ -821,6 +832,44 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
                 std::process::exit(1);
             }
         }
+        ShareCommand::Download { input, id, target } => {
+            let report = manager.download_metadata(&input, &id, &target).await?;
+            println!(
+                "Metadata: {} bytes, {} pieces from {} endpoint(s)",
+                report.metadata_bytes, report.pieces, report.endpoints
+            );
+            println!(
+                "Download: {} -> {} (info hash {})",
+                report.id, report.target, report.info_hash
+            );
+            let stop_path = manager.state_dir_path().join("sharing.stop");
+            let _ = std::fs::remove_file(&stop_path);
+            println!();
+            println!("Sharing foreground running. Press Ctrl+C or run `arcad share stop` to stop.");
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        println!("\nStopping sharing sessions...");
+                        let _ = manager.stop(None);
+                        break;
+                    }
+                    _ = tick.tick() => {
+                        if stop_path.exists() {
+                            let _ = std::fs::remove_file(&stop_path);
+                            println!("Stop requested: stopping sharing sessions...");
+                            let _ = manager.stop(None);
+                            break;
+                        }
+                        if manager.status().sessions.is_empty() {
+                            println!("All sharing sessions finished.");
+                            break;
+                        }
+                    }
+                }
+            }
+            print_sharing_status(&manager.status());
+        }
         ShareCommand::Stop => {
             let path = manager.state_dir_path().join("sharing.stop");
             if let Some(parent) = path.parent() {
@@ -950,6 +999,16 @@ fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
     println!(
         "Locks:   {} written · {} failed · bitmap saves {}",
         stats.lock_written, stats.lock_failed, stats.bitmap_saves
+    );
+    let metadata = &status.metadata;
+    println!(
+        "Metadata: {} started · {} succeeded · {} failed · {} · {} pieces · {} parse rejections",
+        metadata.fetches_started,
+        metadata.fetches_succeeded,
+        metadata.fetches_failed,
+        human_bytes(metadata.metadata_bytes),
+        metadata.parsed_pieces,
+        metadata.parse_rejections
     );
 }
 

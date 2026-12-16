@@ -2,17 +2,21 @@ use crate::archive::Lock;
 use crate::config::{Config, VolumeConfig};
 use crate::discovery::{Endpoint, Source};
 use crate::metainfo::{lock_status, normalize_path, MetainfoStats, MetainfoStatus};
+use crate::sharing::metadata::{
+    fetch_metadata_from_endpoints, parse_info_dict, parse_info_hash, MetadataStats,
+    MetadataStatsSnapshot,
+};
 use crate::sharing::runtime::{
-    CombinedEndpoints, LiveEndpoints, RuntimeLimits, RuntimeStatsSnapshot, SessionHandle,
-    SessionOutcome, SessionProgressSnapshot, SessionRequest, ShareMode, SharingRuntime,
-    StaticEndpoints,
+    CombinedEndpoints, LiveEndpoints, ProvisionalSessionRequest, RuntimeLimits,
+    RuntimeStatsSnapshot, SessionHandle, SessionOutcome, SessionProgressSnapshot, SessionRequest,
+    ShareMode, SharingRuntime, StaticEndpoints,
 };
 use crate::sharing::session::SessionConfig;
 use crate::sharing::state::{ItemMode, SharingState};
 use crate::sharing::transport::{
     utp::UtpTransport, Connector, EncryptionMode, Listeners, Protocol, TransportConfig,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -50,6 +54,17 @@ pub struct SharingStatus {
     pub items: Vec<ShareItemStatus>,
     pub sessions: Vec<ShareSessionStatus>,
     pub stats: RuntimeStatsSnapshot,
+    pub metadata: MetadataStatsSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MetadataDownloadReport {
+    pub id: String,
+    pub target: String,
+    pub info_hash: String,
+    pub metadata_bytes: u64,
+    pub pieces: u64,
+    pub endpoints: usize,
 }
 
 /// Owns the persisted opt-in policy and the Session 005 runtime. Job/CLI
@@ -61,6 +76,7 @@ pub struct SharingManager {
     runtime: Arc<SharingRuntime>,
     state: Mutex<SharingState>,
     handles: Mutex<HashMap<String, SessionHandle>>,
+    metadata_stats: MetadataStats,
 }
 
 impl SharingManager {
@@ -77,6 +93,7 @@ impl SharingManager {
             runtime: Arc::new(runtime),
             state: Mutex::new(state),
             handles: Mutex::new(HashMap::new()),
+            metadata_stats: MetadataStats::new(),
         }))
     }
 
@@ -95,6 +112,7 @@ impl SharingManager {
                     runtime: Arc::new(runtime),
                     state: Mutex::new(SharingState::default()),
                     handles: Mutex::new(HashMap::new()),
+                    metadata_stats: MetadataStats::new(),
                 })
             }
         }
@@ -153,6 +171,7 @@ impl SharingManager {
             items,
             sessions,
             stats: self.runtime.stats(),
+            metadata: self.metadata_stats.snapshot(),
         }
     }
 
@@ -336,6 +355,152 @@ impl SharingManager {
         }
         handles.insert(id.to_string(), handle);
         Ok(mode_name(mode).to_string())
+    }
+
+    pub async fn download_metadata(
+        &self,
+        input: &str,
+        id: &str,
+        target: &str,
+    ) -> Result<MetadataDownloadReport> {
+        let info_hash = parse_info_hash(input)?;
+        let id = id.trim();
+        if id.is_empty() {
+            bail!("an item id is required");
+        }
+        if !crate::archive::safe_id(id) {
+            bail!("unsafe item id: {id:?}");
+        }
+        let target = target.trim();
+        if target.is_empty() {
+            bail!("a target is required");
+        }
+        if let Some((_, lock)) = self.find_lock(id) {
+            bail!("item id {id} already exists with target {}", lock.target);
+        }
+        if self.active_item_ids().iter().any(|active| active == id) {
+            bail!("a sharing session for {id} is already active");
+        }
+        if let Some(owner) = self.lock_target_owner(target) {
+            bail!("target {target} is already used by item {owner}");
+        }
+        if let Some(owner) = self.active_target_conflict(target) {
+            bail!("target {target} is already used by active session {owner}");
+        }
+        let volume = self
+            .config
+            .volumes
+            .iter()
+            .find(|volume| !volume.read_only)
+            .cloned()
+            .ok_or_else(|| anyhow!("no writable volume is configured for a metadata download"))?;
+        crate::engine::safe_join(&volume.root, target)
+            .with_context(|| format!("unsafe target {target:?}"))?;
+
+        {
+            let mut state = self.state();
+            state.enable(id, ItemMode::Download)?;
+            state.save(&self.state_dir)?;
+        }
+        self.runtime.opt_in(id);
+
+        let source = self.endpoints()?;
+        let endpoints = source
+            .endpoints(&info_hash)
+            .await
+            .context("cannot discover peers for the metadata fetch")?;
+        let endpoint_count = endpoints.len();
+        let sharing = &self.config.sharing;
+        let transport = transport_config(sharing)?;
+        let local_peer_id = local_peer_id();
+
+        self.metadata_stats.fetch_started();
+        let metadata = match fetch_metadata_from_endpoints(
+            &endpoints,
+            info_hash,
+            local_peer_id,
+            transport.clone(),
+        )
+        .await
+        {
+            Ok(bytes) => {
+                self.metadata_stats.fetch_succeeded(bytes.len() as u64);
+                bytes
+            }
+            Err(error) => {
+                self.metadata_stats.fetch_failed();
+                return Err(error.context("metadata fetch failed"));
+            }
+        };
+        let metadata_bytes = metadata.len() as u64;
+        let item = match parse_info_dict(&metadata, info_hash) {
+            Ok(item) => {
+                self.metadata_stats.parsed(item.pieces.len() as u64);
+                item
+            }
+            Err(error) => {
+                self.metadata_stats.parse_rejected();
+                return Err(error.context("fetched metadata cannot be used"));
+            }
+        };
+        let pieces = item.pieces.len() as u64;
+
+        let utp = if transport.protocol.includes_utp() {
+            Some(
+                UtpTransport::bind("0.0.0.0:0".parse().expect("valid wildcard address"))
+                    .await
+                    .context("cannot bind the outbound uTP socket")?,
+            )
+        } else {
+            None
+        };
+        let connector = Connector::new(transport.clone(), utp);
+        let listener = self.bind_listener(&transport).await?;
+        let session = SessionConfig {
+            max_peers: sharing.max_connections,
+            upload_slots: sharing.upload_slots,
+            ..SessionConfig::default()
+        };
+        let request = ProvisionalSessionRequest {
+            root: volume.root.clone(),
+            state_dir: self.state_dir.clone(),
+            connector,
+            listener,
+            local_peer_id,
+            endpoints: Box::new(StaticEndpoints::new(endpoints)),
+            session,
+            read_only: volume.read_only,
+            id: id.to_string(),
+            target: target.to_string(),
+            item,
+        };
+        let handle = self.runtime.start_metadata_download(request)?;
+        let mut handles = self.handles();
+        if handles.contains_key(id) {
+            let _ = handle.stop();
+            bail!("a sharing session for {id} is already active");
+        }
+        handles.insert(id.to_string(), handle);
+        Ok(MetadataDownloadReport {
+            id: id.to_string(),
+            target: target.to_string(),
+            info_hash: hex::encode(info_hash),
+            metadata_bytes,
+            pieces,
+            endpoints: endpoint_count,
+        })
+    }
+
+    fn lock_target_owner(&self, target: &str) -> Option<String> {
+        for volume in &self.config.volumes {
+            let Ok(locks) = Lock::load_all(&volume.root) else {
+                continue;
+            };
+            if let Some((id, _)) = locks.iter().find(|(_, lock)| lock.target == target) {
+                return Some(id.clone());
+            }
+        }
+        None
     }
 
     fn find_lock(&self, id: &str) -> Option<(VolumeConfig, Lock)> {
@@ -545,7 +710,19 @@ fn mode_name(mode: ShareMode) -> &'static str {
 mod tests {
     use super::*;
     use crate::archive::FileEntry;
+    use crate::discovery::pex;
+    use crate::sharing::metadata::{
+        decode_message, encode_data, MetadataMessage, METADATA_PIECE_SIZE,
+    };
+    use crate::sharing::piece::PieceBitmap;
+    use crate::sharing::session::encode_bitfield;
+    use crate::sharing::transport::connection::{Connection, Limits};
+    use crate::sharing::transport::wire::Message;
+    use sha1::Sha1;
     use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -647,6 +824,434 @@ mod tests {
         assert!(files_present(&volume, &lock));
         std::fs::write(root.join("01_modelli/demo/a.txt"), b"abcd").unwrap();
         assert!(!files_present(&volume, &lock));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const VALID_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn config_for(root: &std::path::Path, read_only: bool, peers: &[String]) -> Config {
+        let path = root.join("arca.toml");
+        std::fs::create_dir_all(root.join("archive")).unwrap();
+        let archive = toml_string(&root.join("archive").display().to_string());
+        let peers_toml = peers
+            .iter()
+            .map(|peer| format!("\"{}\"", toml_string(peer)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = format!(
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\nread_only = {read_only}\n[sharing]\nenabled = false\nprotocol = \"tcp\"\nencryption = \"disable\"\nlisten = \"127.0.0.1:0\"\npeers = [{peers_toml}]\n\n[sharing.discovery.dns_seed]\nenabled = false\n",
+        );
+        std::fs::write(&path, body).unwrap();
+        Config::load(&path).unwrap()
+    }
+
+    fn write_lock_for(root: &std::path::Path, id: &str, target: &str) -> Lock {
+        let lock = Lock {
+            id: id.to_string(),
+            repo: "demo/tiny".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc".to_string(),
+            revision_requested: "main".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            target: target.to_string(),
+            total_bytes: 3,
+            files: vec![FileEntry {
+                path: "a.txt".to_string(),
+                size: 3,
+                sha256: format!("{:x}", Sha256::digest(b"abc")),
+            }],
+            selection: None,
+            piece_size: Some(262_144),
+            pieces: Some(vec!["a9993e364706816aba3e25717850c26c9cd0d89d".to_string()]),
+            piece_protocol: Some("v1".to_string()),
+        };
+        lock.write_lock_only(root).unwrap();
+        lock
+    }
+
+    #[derive(serde::Serialize)]
+    struct FixtureInfo {
+        name: String,
+        #[serde(rename = "piece length")]
+        piece_length: u32,
+        #[serde(serialize_with = "fixture_binary")]
+        pieces: Vec<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        length: Option<u64>,
+    }
+
+    fn fixture_binary<S>(value: &[u8], serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bytes(value)
+    }
+
+    fn fixture_single_metadata(name: &str, data: &[u8], piece_size: u32) -> Vec<u8> {
+        let pieces = data
+            .chunks(piece_size as usize)
+            .flat_map(|chunk| Sha1::digest(chunk).to_vec())
+            .collect();
+        serde_bencode::to_bytes(&FixtureInfo {
+            name: name.to_string(),
+            piece_length: piece_size,
+            pieces,
+            length: Some(data.len() as u64),
+        })
+        .unwrap()
+    }
+
+    async fn read_our_handshake(connection: &mut Connection) -> Option<u8> {
+        loop {
+            match connection.recv().await {
+                Ok(Message::Extended {
+                    extended_id,
+                    payload,
+                }) if extended_id == pex::EXTENSION_HANDSHAKE_ID => {
+                    return pex::decode_extension_handshake(&payload)
+                        .ok()
+                        .and_then(|handshake| handshake.ut_metadata);
+                }
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    async fn serve_metadata(connection: &mut Connection, our_id: u8, peer_id: u8, metadata: &[u8]) {
+        let chunks: Vec<&[u8]> = metadata.chunks(METADATA_PIECE_SIZE).collect();
+        loop {
+            match connection.recv().await {
+                Ok(Message::Extended {
+                    extended_id,
+                    payload,
+                }) if extended_id == peer_id => {
+                    let Ok(MetadataMessage::Request { piece }) = decode_message(&payload) else {
+                        continue;
+                    };
+                    let Some(chunk) = chunks.get(piece as usize) else {
+                        continue;
+                    };
+                    let Ok(encoded) = encode_data(piece, metadata.len(), chunk) else {
+                        break;
+                    };
+                    if connection
+                        .send(&Message::Extended {
+                            extended_id: our_id,
+                            payload: encoded,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    async fn serve_pieces(connection: &mut Connection, data: &[u8], piece_size: u32) {
+        let pieces = crate::metainfo::piece_count(data.len() as u64, piece_size);
+        let mut bitmap = PieceBitmap::new(pieces).unwrap();
+        for index in 0..pieces {
+            bitmap.set(index).unwrap();
+        }
+        if connection
+            .send(&Message::Bitfield {
+                bits: encode_bitfield(&bitmap),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        if connection.send(&Message::Unchoke).await.is_err() {
+            return;
+        }
+        loop {
+            match connection.recv().await {
+                Ok(Message::Request {
+                    index,
+                    begin,
+                    length,
+                }) => {
+                    let start = index as usize * piece_size as usize + begin as usize;
+                    let end = start + length as usize;
+                    if end > data.len() {
+                        break;
+                    }
+                    let block = data[start..end].to_vec();
+                    if connection
+                        .send(&Message::Piece {
+                            index,
+                            begin,
+                            block,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    async fn spawn_metadata_peer(
+        metadata: Vec<u8>,
+        info_hash: [u8; 20],
+        advertise: bool,
+    ) -> (SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut connection) = Connection::inbound_plain(
+                Box::new(stream),
+                &[info_hash],
+                [9u8; 20],
+                Limits::default(),
+            )
+            .await
+            else {
+                return;
+            };
+            let Some(our_id) = read_our_handshake(&mut connection).await else {
+                let _ = connection.close().await;
+                return;
+            };
+            let ut_metadata = advertise.then_some(4u8);
+            let size = advertise.then_some(metadata.len() as u64);
+            let Ok(payload) = pex::encode_extension_handshake_full(None, ut_metadata, size) else {
+                let _ = connection.close().await;
+                return;
+            };
+            if connection
+                .send(&Message::Extended {
+                    extended_id: pex::EXTENSION_HANDSHAKE_ID,
+                    payload,
+                })
+                .await
+                .is_err()
+            {
+                let _ = connection.close().await;
+                return;
+            }
+            if advertise {
+                serve_metadata(&mut connection, our_id, 4, &metadata).await;
+            } else {
+                while connection.recv().await.is_ok() {}
+            }
+            let _ = connection.close().await;
+        });
+        (addr, handle)
+    }
+
+    async fn spawn_metadata_then_pieces(
+        metadata: Vec<u8>,
+        data: Vec<u8>,
+        piece_size: u32,
+    ) -> (SocketAddr, JoinHandle<()>) {
+        let info_hash: [u8; 20] = Sha1::digest(&metadata).into();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut connection) = Connection::inbound_plain(
+                    Box::new(stream),
+                    &[info_hash],
+                    [9u8; 20],
+                    Limits::default(),
+                )
+                .await
+                {
+                    if let Some(our_id) = read_our_handshake(&mut connection).await {
+                        if let Ok(payload) = pex::encode_extension_handshake_full(
+                            None,
+                            Some(4),
+                            Some(metadata.len() as u64),
+                        ) {
+                            let _ = connection
+                                .send(&Message::Extended {
+                                    extended_id: pex::EXTENSION_HANDSHAKE_ID,
+                                    payload,
+                                })
+                                .await;
+                            serve_metadata(&mut connection, our_id, 4, &metadata).await;
+                        }
+                    }
+                    let _ = connection.close().await;
+                }
+            }
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut connection) = Connection::inbound_plain(
+                    Box::new(stream),
+                    &[info_hash],
+                    [9u8; 20],
+                    Limits::default(),
+                )
+                .await
+                {
+                    serve_pieces(&mut connection, &data, piece_size).await;
+                    let _ = connection.close().await;
+                }
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn metadata_download_rejects_duplicate_id_and_target() {
+        let root = temp_dir("download-duplicate");
+        let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        write_lock_for(&root.join("archive"), "existing", "01_modelli/existing");
+        assert!(manager
+            .download_metadata(VALID_HASH, "existing", "01_modelli/new")
+            .await
+            .is_err());
+        assert!(manager
+            .download_metadata(VALID_HASH, "fresh", "01_modelli/existing")
+            .await
+            .is_err());
+        assert!(!root.join("state").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_rejects_unsafe_input_before_writing() {
+        let root = temp_dir("download-unsafe");
+        let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        assert!(manager
+            .download_metadata("not-an-info-hash", "demo", "01_modelli/demo")
+            .await
+            .is_err());
+        assert!(manager
+            .download_metadata(VALID_HASH, "../escape", "01_modelli/demo")
+            .await
+            .is_err());
+        assert!(manager
+            .download_metadata(VALID_HASH, "demo", "../escape")
+            .await
+            .is_err());
+        assert!(manager
+            .download_metadata(VALID_HASH, "", "01_modelli/demo")
+            .await
+            .is_err());
+        assert!(manager
+            .download_metadata(VALID_HASH, "demo", "")
+            .await
+            .is_err());
+        assert!(!root.join("state").exists());
+        assert!(!root.join("archive").join("00_meta").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_requires_a_writable_volume() {
+        let root = temp_dir("download-read-only");
+        let manager = SharingManager::new(Arc::new(config_for(&root, true, &[]))).unwrap();
+        assert!(manager
+            .download_metadata(VALID_HASH, "demo", "01_modelli/demo")
+            .await
+            .is_err());
+        assert!(!root.join("state").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn manager_construction_stays_inert_with_persisted_opt_ins() {
+        let root = temp_dir("inert");
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        std::fs::write(
+            root.join("state").join("sharing.json"),
+            r#"{"schema":1,"enabled":true,"items":[{"id":"demo","enabled":true,"mode":"download","added_at":"2026-01-01T00:00:00+01:00"}]}"#,
+        )
+        .unwrap();
+        let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        assert_eq!(manager.runtime().active_sessions(), 0);
+        assert!(manager.status().sessions.is_empty());
+        assert!(manager.runtime().is_opted_in("demo"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_reports_a_failed_fetch_without_a_lock() {
+        let root = temp_dir("download-fetch-fail");
+        let data = b"abcdef".to_vec();
+        let metadata = fixture_single_metadata("f", &data, 2);
+        let info_hash: [u8; 20] = Sha1::digest(&metadata).into();
+        let (addr, fixture) = spawn_metadata_peer(metadata, info_hash, false).await;
+        let manager =
+            SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        assert!(manager
+            .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
+            .await
+            .is_err());
+        assert!(!root.join("archive/00_meta/locks/demo.json").exists());
+        assert!(!root.join("archive/01_modelli/demo").exists());
+        assert_eq!(manager.status().metadata.fetches_failed, 1);
+        let _ = fixture.await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_download_runs_end_to_end_and_writes_the_lock_last() {
+        let root = temp_dir("download-e2e");
+        let data = b"0123456789abcdef".to_vec();
+        let metadata = fixture_single_metadata("f", &data, 2);
+        let info_hash: [u8; 20] = Sha1::digest(&metadata).into();
+        let (addr, fixture) = spawn_metadata_then_pieces(metadata.clone(), data.clone(), 2).await;
+        let manager =
+            SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        let report = manager
+            .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
+            .await
+            .unwrap();
+        assert_eq!(report.id, "demo");
+        assert_eq!(report.target, "01_modelli/demo");
+        assert_eq!(report.info_hash, hex::encode(info_hash));
+        assert_eq!(report.metadata_bytes, metadata.len() as u64);
+        assert_eq!(report.pieces, 8);
+        assert_eq!(report.endpoints, 1);
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), manager.wait("demo"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome,
+            SessionOutcome::Completed {
+                pieces: 8,
+                bytes: 16,
+                lock_written: true,
+            }
+        );
+        let item_root = root.join("archive/01_modelli/demo");
+        assert_eq!(std::fs::read(item_root.join("f")).unwrap(), data);
+        assert!(!item_root.join(".incomplete").exists());
+
+        let lock = Lock::load(&root.join("archive"), "demo").unwrap().unwrap();
+        assert_eq!(lock.piece_size, Some(2));
+        assert_eq!(lock.piece_protocol.as_deref(), Some("v1"));
+        assert_eq!(lock.pieces.as_ref().unwrap().len(), 8);
+        assert_eq!(lock.files.len(), 1);
+        assert_eq!(lock.files[0].sha256, format!("{:x}", Sha256::digest(&data)));
+
+        let status = manager.status();
+        assert_eq!(status.metadata.fetches_started, 1);
+        assert_eq!(status.metadata.fetches_succeeded, 1);
+        assert_eq!(status.metadata.fetches_failed, 0);
+        assert_eq!(status.metadata.metadata_bytes, metadata.len() as u64);
+        assert_eq!(status.metadata.parsed_pieces, 8);
+        assert_eq!(status.metadata.parse_rejections, 0);
+
+        fixture.await.unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

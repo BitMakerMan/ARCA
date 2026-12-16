@@ -69,6 +69,41 @@ item or import target) is active, and jobs are refused while a sharing session
 for the item/target is active. One item lives on one volume; a read-only
 volume can seed but cannot receive a download or write a lock.
 
+## Downloading a fresh item from metadata
+
+An item that is not present locally can be started from its BitTorrent v1 info
+hash. Supply a 40-hex info hash or a magnet URI carrying `xt=urn:btih:` (hex or
+32-character base32), plus an explicit item id and target:
+
+```console
+arcad share download 0123456789abcdef0123456789abcdef01234567 --id demo --target 01_modelli/demo
+arcad share download "magnet:?xt=urn:btih:...&dn=demo" --id demo --target 01_modelli/demo
+```
+
+- The id must be a safe item id and must not already exist as a lock; the target
+  must be a safe relative path on the first writable volume and must not be used
+  by another lock or active session. Duplicates are refused before any item file
+  is written.
+- This explicit action is the opt-in: it persists the item in
+  `state/sharing.json` with `mode = download` and starts one session in the
+  foreground. Constructing the server or `SharingManager` never starts metadata
+  exchange or sharing by itself; startup stays inert.
+- Arca discovers bounded peers for the info hash, fetches the metadata over
+  `ut_metadata`, verifies SHA-1 against the info hash, parses the v1 info
+  dictionary with strict path checks, then runs the normal runtime download:
+  verified pieces, per-file SHA-256, and the lock written last.
+
+The command prints the metadata byte count, parsed piece count and endpoint
+count, then the live session status. A failed fetch or parse stops before any
+piece is written and leaves no lock, and `Ctrl+C` or `arcad share stop` ends the
+foreground session. `arcad share status` reports counts-only metadata counters
+(fetches started/succeeded/failed, metadata bytes, parsed pieces, parse
+rejections) alongside the existing runtime counters.
+
+Retrying is safe: rerun the same command. Pieces already written are reused from
+the persisted resume bitmap and only missing pieces are requested; a valid lock
+appears only after every file verifies.
+
 ## Running and stopping
 
 ```console
