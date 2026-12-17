@@ -6,3 +6,4 @@
 *.jpg binary
 *.woff binary
 *.woff2 binary
+fuzz/corpus/** -text

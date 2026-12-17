@@ -12,10 +12,10 @@ use tokio::time::timeout;
 const SSDP_ADDRESS: &str = "239.255.255.250:1900";
 const MAX_HTTP_BYTES: usize = 64 * 1024;
 
-struct HttpUrl {
-    host: Ipv4Addr,
-    port: u16,
-    path: String,
+pub struct HttpUrl {
+    pub host: Ipv4Addr,
+    pub port: u16,
+    pub path: String,
 }
 
 enum SoapOutcome {
@@ -319,7 +319,7 @@ fn upnp_protocol(protocol: PortProtocol) -> &'static str {
     }
 }
 
-fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
+pub fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| MappingError::InvalidInput("gateway URL must use http".to_string()))?;
@@ -373,7 +373,7 @@ fn resolve_control_url(location: &str, control: &str) -> Result<String, MappingE
     Ok(format!("{prefix}/{control}"))
 }
 
-fn parse_ssdp_location(message: &[u8]) -> Option<String> {
+pub fn parse_ssdp_location(message: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(message);
     for line in text.lines() {
         if let Some((name, value)) = line.split_once(':') {
@@ -388,7 +388,7 @@ fn parse_ssdp_location(message: &[u8]) -> Option<String> {
     None
 }
 
-fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+pub fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -396,7 +396,7 @@ fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(xml[start..end].trim())
 }
 
-fn find_service(xml: &str) -> Option<(String, String)> {
+pub fn find_service(xml: &str) -> Option<(String, String)> {
     let mut rest = xml;
     while let Some(start) = rest.find("<service>") {
         let after = &rest[start + "<service>".len()..];
@@ -522,7 +522,7 @@ fn response_complete(buffer: &[u8]) -> bool {
     }
 }
 
-fn parse_http_response(buffer: &[u8]) -> Result<(u16, String), MappingError> {
+pub fn parse_http_response(buffer: &[u8]) -> Result<(u16, String), MappingError> {
     let end = header_end(buffer).ok_or(MappingError::MalformedResponse)?;
     let headers = String::from_utf8_lossy(&buffer[..end]);
     let status = headers

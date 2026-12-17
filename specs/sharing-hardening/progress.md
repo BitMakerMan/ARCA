@@ -1,0 +1,102 @@
+# Progress
+
+**Status:** Session 002 done (2026-12-17) — fuzz targets green; Session 003 next
+**Branch:** `feat/sharing-hardening`
+**Created:** 2026-12-16
+
+## Status table
+
+| Session | Scope | Status | Notes |
+|---|---|---|---|
+| 000 | Spec scaffolding | Done | Created this package; docs only, no code changed |
+| 000b | Decision pass Q1–Q8 | Done | All eight resolved; recorded as D15–D22 |
+| 001 | Hardening contract and scope | Done | Clearance decisions recorded as D15–D28; Session 002 is next |
+| 002 | Fuzz harnesses and parser hardening | Done | Five cargo-fuzz targets; two `atoi` overflow findings fixed with a bencode guard |
+| 003 | Interop harness and matrix | Not started | Pinned clients × transports × encryption × features |
+| 004 | Soak/scale and resource verification | Not started | Peers/seeds/sessions, ceilings, rates/quotas |
+| 005 | Crash/restart and persistence recovery | Not started | Kill points, mappings, bitmaps, partials, locks |
+| 006 | Observability, release readiness and acceptance | Not started | Metrics/admin, docs, gates, final evidence |
+
+## Baseline observations
+
+- The full sharing stack is delivered: discovery, metainfo, transport/runtime, metadata exchange and
+  NAT traversal, as a stacked set of PRs.
+- Verification today: unit/inline tests, loopback fixtures, qBittorrent transport and metadata
+  interop, and a Docker-NAT + qBittorrent reachability gate.
+- Before Session 002, no fuzz targets existed for the v1 wire, bencode, `ut_metadata`, UPnP XML/SOAP,
+  NAT-PMP/PCP or path normalization; Session 002 now covers all five parser groups.
+- External interop is proven for one client and a narrow path; there is no pinned matrix.
+- No bounded soak/scale test or resource-ceiling report exists.
+- No crash/restart harness proves mapping cleanup, bitmap/partial recovery or lock-last invariants.
+- Metrics are library-only; there is no operator export or admin dashboard wiring for hardening.
+- Normal CI runs `fmt`, `clippy -D warnings` and `cargo test` on Linux and Windows.
+
+## Session log
+
+- **Session 000 — Spec scaffolding (2026-12-16).** Created the standalone package
+  `specs/sharing-hardening/` with README, context, target architecture, plan, progress, risks,
+  next-session prompt and session-note scaffolding. Scope: fuzzing untrusted parsers, pinned
+  interop matrix, soak/scale and resource ceilings, crash/restart recovery, security review,
+  observability and release gates. No production code, tests or configuration changed.
+- **Session 000b — Decision pass Q1–Q8 (2026-12-16).** Resolved: cargo-fuzz bounded PR + nightly
+  (D15), qBittorrent + Transmission (D16), core transport/encryption cells plus feature spot checks
+  (D17), aggressive soak ~128 peers/16 sessions/30 min (D18), six canonical crash points (D19),
+  admin-plane OpenMetrics + JSON (D20), hard gates with accepted risks (D21), and all layers in PR CI
+  with a longer nightly fuzz run (D22). Updated README, context, target architecture, plan, progress,
+  risks, next-session prompt and Session 001 note. Docs only.
+- **Session 001 — Clearance pass (2026-12-16).** Resolved the operational residuals: parallel PR jobs
+  with strict timeouts (D23), digest-pinned client images (D24), 16 required interop cells (D25),
+  aggressive soak with JSON/timeseries artifacts (D26), accepted risks inline in the PR description
+  (D27), and a 12-signal/100-series metrics cap (D28). Session 001 is cleared; Session 002 is next.
+  No production code changed.
+- **Session 002 — Fuzz harnesses and parser hardening (2026-12-17).** Added the library target, five
+  cargo-fuzz targets (wire, metadata, UPnP, NAT-PMP/PCP, path), deterministic seed corpora, a bounded PR
+  fuzz job and a nightly fuzz workflow. Two `atoi` overflow crashes in `librqbit-bencode` were
+  reproduced and fixed with an additive bencode guard plus regression tests; bounded 30-second runs for
+  all five targets are clean. See `sessions/SESSION-002.md`.
+
+## Questions and resolutions
+
+| ID | Question | Recorded in | Status |
+|---|---|---|---|
+| Q1 | Fuzzing engine, targets and cadence | D15, `target-architecture.md` §2 | Resolved — cargo-fuzz, bounded PR + nightly |
+| Q2 | Interop clients and versions | D16, `target-architecture.md` §3 | Resolved — qBittorrent + Transmission |
+| Q3 | Interop matrix axes | D17, `target-architecture.md` §3 | Resolved — core cells + feature spot checks |
+| Q4 | Soak/scale targets and ceilings | D18, `plan.md` S004 | Resolved — ~128 peers, 16 sessions, 30 min |
+| Q5 | Crash/restart kill points | D19, `plan.md` S005 | Resolved — six canonical points |
+| Q6 | Observability format | D20, `target-architecture.md` §6 | Resolved — admin OpenMetrics + JSON |
+| Q7 | Release gate criteria | D21, `target-architecture.md` §8 | Resolved — hard gates + accepted risks |
+| Q8 | Execution environment and retention | D22, `plan.md` S001/S006 | Resolved — all layers in PR CI, parallel/bounded; fuzz nightly |
+
+### Session 001 clearance details
+
+| ID | Detail | Decision |
+|---|---|---|
+| D23 | PR job layout | Parallel jobs with strict timeouts; fuzz ~5 min/shard, interop ~10, soak ~12, crash ~10; target wall ~20 min |
+| D24 | Client pinning | Images pinned by digest in a versioned manifest |
+| D25 | Required interop cells | 8 per client, 16 total (transfer tcp/utp × 3 modes + metadata/NAT on tcp+prefer) |
+| D26 | Soak artifact | JSON summary + timeseries; RSS ≤ 1 GiB, FDs ≤ 4096, no unbounded growth |
+| D27 | Accepted risks | Inline in the PR description with owner/rationale/evidence/expiry (≤90 days) |
+| D28 | Metrics | Fixed 12 signals, bounded enum labels, ~100-series cap |
+
+## Blockers
+
+- None. Session 002 completed on `feat/sharing-hardening`; both fuzz findings are fixed and all gates
+  pass.
+- D22/D23 keep PR CI heavier; fuzz runs as a separate parallel, bounded, timeout-guarded job (R10/R14).
+- No accepted risks are open from Session 002.
+
+## Verification log
+
+- Sessions 000/000b/001 were docs-only; no build, test or lint command was run for those.
+- Session 002 (2026-12-17):
+  - `cargo fmt --all -- --check` and `cargo fmt --manifest-path fuzz/Cargo.toml -- --check` → pass.
+  - `cargo clippy --all-targets -- -D warnings` → pass.
+  - `cargo test --all-targets` → 471 passed (lib) and 471 passed (bin).
+  - `cargo +nightly fuzz build` → pass.
+  - Bounded 30-second runs: wire 1,580,215; metadata 1,820,000; upnp 1,100,737; natpmp_pcp 8,841,783;
+    path 2,826,847 runs. No crashes.
+  - Two pre-fix crashes (`atoi` overflow in `librqbit-bencode`) were reproduced, fixed by the bencode
+    guard, and covered by regression tests. Retained repros are under `fuzz/artifacts/`.
+- Future sessions must record exact commands and outcomes in `sessions/SESSION-NNN.md` and in the
+  session log above.

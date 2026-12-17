@@ -1,0 +1,4 @@
+HTTP/1.1 500 Error
+Content-Length: 127
+
+<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>714</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>

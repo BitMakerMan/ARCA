@@ -159,11 +159,18 @@ fn encode_header(header: &Header) -> Result<Vec<u8>> {
 }
 
 fn decode_header(payload: &[u8]) -> Result<(Header, &[u8])> {
-    let mut deserializer =
-        BencodeDeserializer::new_from_buf(payload).with_max_depth(MAX_BENCODE_DEPTH);
-    let header = Header::deserialize(&mut deserializer)
-        .map_err(|error| anyhow::anyhow!("cannot decode ut_metadata header: {error:?}"))?;
-    Ok((header, deserializer.into_remaining()))
+    crate::discovery::bencode::guard_bencode(payload)?;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut deserializer =
+            BencodeDeserializer::new_from_buf(payload).with_max_depth(MAX_BENCODE_DEPTH);
+        let header = Header::deserialize(&mut deserializer)
+            .map_err(|error| anyhow::anyhow!("cannot decode ut_metadata header: {error:?}"))?;
+        Ok::<_, anyhow::Error>((header, deserializer.into_remaining()))
+    }));
+    match parsed {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!("bencode parser rejected malformed input")),
+    }
 }
 
 fn validate_piece(piece: u32) -> Result<()> {
@@ -305,6 +312,11 @@ mod tests {
         assert!(decode_message(b"d8:msg_typei0e5:piecei-1ee").is_err());
         assert!(decode_message(b"d8:msg_typei1e5:piecei0ee").is_err());
         assert!(decode_message(b"d8:msg_typei1e5:piecei0e10:total_sizei100ee").is_err());
+    }
+
+    #[test]
+    fn oversized_bencode_numbers_are_rejected_without_panicking() {
+        assert!(decode_message(b"d8:m_gtcy;555555555555555555555pei").is_err());
     }
 
     #[test]

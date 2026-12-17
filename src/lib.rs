@@ -1,0 +1,21 @@
+#![allow(dead_code)]
+
+pub mod admin;
+pub mod adopt;
+pub mod archive;
+pub mod config;
+pub mod control;
+pub mod discovery;
+pub mod docs;
+pub mod engine;
+pub mod hf;
+pub mod import;
+pub mod index;
+pub mod init;
+pub mod jobs;
+pub mod llm;
+pub mod metainfo;
+pub mod planning;
+pub mod scan;
+pub mod server;
+pub mod sharing;

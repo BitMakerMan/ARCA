@@ -191,7 +191,7 @@ fn natpmp_map_request(
     request
 }
 
-fn parse_map_response(
+pub fn parse_map_response(
     bytes: &[u8],
     protocol: PortProtocol,
 ) -> Result<(u16, u16, u16, u32), MappingError> {
@@ -214,7 +214,7 @@ fn parse_map_response(
     Ok((result, internal, external, granted))
 }
 
-fn parse_external_response(bytes: &[u8]) -> Result<(u16, Ipv4Addr), MappingError> {
+pub fn parse_external_response(bytes: &[u8]) -> Result<(u16, Ipv4Addr), MappingError> {
     if bytes.len() < 12 {
         return Err(MappingError::MalformedResponse);
     }

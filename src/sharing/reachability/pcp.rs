@@ -195,7 +195,7 @@ pub fn encode_peer_request(
     Ok(request)
 }
 
-fn parse_map_response(
+pub fn parse_map_response(
     bytes: &[u8],
     nonce: &[u8; 12],
     expected_internal: u16,
@@ -232,7 +232,7 @@ fn parse_map_response(
     Ok((Duration::from_secs(u64::from(lifetime)), external, address))
 }
 
-fn parse_delete_response(
+pub fn parse_delete_response(
     bytes: &[u8],
     nonce: &[u8; 12],
     expected_internal: u16,

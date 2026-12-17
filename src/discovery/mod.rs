@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod bencode;
 pub mod dht;
 pub mod dns;
 pub mod peer_set;

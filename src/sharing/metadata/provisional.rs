@@ -89,11 +89,19 @@ pub fn parse_info_dict(metadata: &[u8], info_hash: [u8; 20]) -> Result<Provision
             metadata.len()
         );
     }
-    let mut deserializer =
-        BencodeDeserializer::new_from_buf(metadata).with_max_depth(MAX_BENCODE_DEPTH);
-    let raw = RawInfo::deserialize(&mut deserializer)
-        .map_err(|error| anyhow!("cannot parse the v1 info dictionary: {error}"))?;
-    let remaining = deserializer.into_remaining();
+    crate::discovery::bencode::guard_bencode(metadata)?;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut deserializer =
+            BencodeDeserializer::new_from_buf(metadata).with_max_depth(MAX_BENCODE_DEPTH);
+        let raw = RawInfo::deserialize(&mut deserializer)
+            .map_err(|error| anyhow!("cannot parse the v1 info dictionary: {error}"))?;
+        let remaining = deserializer.into_remaining();
+        Ok::<_, anyhow::Error>((raw, remaining))
+    }));
+    let (raw, remaining) = match parsed {
+        Ok(result) => result?,
+        Err(_) => bail!("bencode parser rejected malformed input"),
+    };
     if !remaining.is_empty() {
         bail!("v1 info dictionary has {} trailing bytes", remaining.len());
     }
@@ -430,6 +438,11 @@ mod tests {
         nested.extend(vec![b'e'; MAX_BENCODE_DEPTH + 8]);
         nested.push(b'e');
         assert!(parse_info_dict(&nested, [0u8; 20]).is_err());
+    }
+
+    #[test]
+    fn oversized_bencode_numbers_are_rejected_without_panicking() {
+        assert!(parse_info_dict(b"d8:m_gtcy;555555555555555555555pei", [0u8; 20]).is_err());
     }
 
     #[test]
