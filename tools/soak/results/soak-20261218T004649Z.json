@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "tool": "arca-soak",
+  "started_at": "2026-12-18T00:46:49+00:00",
+  "finished_at": "2026-12-18T01:17:21+00:00",
+  "duration_secs": 1800.0,
+  "configuration": {
+    "sessions": 16,
+    "target_peer_connections": 128,
+    "peer_listener_ports": 8,
+    "peers": [
+      "127.0.0.1:41721",
+      "127.0.0.1:38829",
+      "127.0.0.1:39429",
+      "127.0.0.1:45005",
+      "127.0.0.1:41065",
+      "127.0.0.1:38483",
+      "127.0.0.1:32777",
+      "127.0.0.1:36389"
+    ],
+    "max_sessions": 16,
+    "max_connections": 16,
+    "upload_slots": 8,
+    "download_rate_bytes": 65536,
+    "upload_rate_bytes": 65536,
+    "protocol": "tcp",
+    "encryption": "disable",
+    "sample_interval_secs": 5.0,
+    "warmup_secs": 180.0,
+    "hang_window_secs": 180.0,
+    "max_in_flight_per_peer": 8,
+    "ceilings": {
+      "rss_mib": 1024.0,
+      "fds": 4096,
+      "cpu_percent": 350.0,
+      "established": 512,
+      "disk_mib": 512.0
+    }
+  },
+  "arca_version": "arcad 0.2.5",
+  "environment": {
+    "platform": "linux",
+    "python": "3.12.3",
+    "cpu_count": 16
+  },
+  "measurements": {
+    "peak_rss_bytes": 60583936,
+    "peak_rss_mib": 57.78,
+    "peak_fds": 153,
+    "peak_threads": 17,
+    "peak_cpu_percent": 5.4,
+    "peak_established_connections": 128,
+    "peak_listener_sockets": 16,
+    "peak_disk_bytes": 2000731,
+    "sessions_started": 16,
+    "sessions_expected": 16,
+    "peer_driver": {
+      "active_connections": 128,
+      "total_accepted": 128,
+      "bytes_received": 1885339648,
+      "requests_sent": 116096,
+      "pieces_received": 115072,
+      "connection_errors": 0,
+      "unchokes": 128
+    }
+  },
+  "ceilings": {
+    "rss": {
+      "ceiling_bytes": 1073741824.0,
+      "peak_bytes": 60583936,
+      "ok": true
+    },
+    "fds": {
+      "ceiling": 4096,
+      "peak": 153,
+      "ok": true
+    },
+    "cpu": {
+      "ceiling_percent": 350.0,
+      "peak_percent": 5.4,
+      "ok": true
+    },
+    "connections": {
+      "target_peer_connections": 128,
+      "ceiling_established": 512,
+      "peak_established": 128,
+      "ok": true
+    },
+    "sessions": {
+      "expected": 16,
+      "started": 16,
+      "peak_listeners": 16,
+      "ok": true
+    },
+    "rate": {
+      "configured_upload_bytes_per_sec": 65536,
+      "configured_upload_bytes_per_sec_total": 1048576,
+      "observed_upload_bytes_per_sec": 1050328.5,
+      "ok": true
+    },
+    "disk": {
+      "ceiling_bytes": 536870912.0,
+      "peak_bytes": 2000731,
+      "ok": true
+    },
+    "progress": {
+      "bytes_received": 1885339648,
+      "pieces_received": 115072,
+      "requests_sent": 116096,
+      "max_in_flight_per_peer": 8,
+      "ok": true
+    },
+    "growth": {
+      "ok": true,
+      "bounded": true,
+      "early_window_secs": 270.0,
+      "early_rss_bytes": 58875904,
+      "late_rss_bytes": 59064320,
+      "rss_delta_bytes": 188416,
+      "rss_delta_limit_bytes": 67108864,
+      "early_fds": 153,
+      "late_fds": 153,
+      "fd_delta": 0,
+      "fd_delta_limit": 128,
+      "rss_rising_fraction": 0.545
+    }
+  },
+  "samples": 360,
+  "verdict": "pass",
+  "failures": [],
+  "accepted_risks": [],
+  "timeseries": "soak-20261218T004649Z.timeseries.json",
+  "config_snapshot": "soak-20261218T004649Z.config.toml"
+}

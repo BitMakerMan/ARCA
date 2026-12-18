@@ -19,3 +19,6 @@ __pycache__/
 token.txt
 # Interop run artifacts (keep the JSON report)
 /interop/results/*/
+
+# Soak run logs (keep the JSON summary, timeseries and config snapshot)
+/tools/soak/results/*.log

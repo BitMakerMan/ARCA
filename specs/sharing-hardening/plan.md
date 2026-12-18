@@ -84,15 +84,17 @@ are regression-covered.
 ## Session 004 — Soak/scale and resource verification
 
 **Goal:** prove the runtime stays bounded under many peers/seeds/sessions and rate/quota pressure.
+**Status:** Done — 2026-12-18.
 
-- [ ] Build a bounded soak harness for the D18 targets: ~128 peers, 16 sessions, 30 min, RSS ≤ 1 GiB,
+- [x] Build a bounded soak harness for the D18 targets: ~128 peers, 16 sessions, 30 min, RSS ≤ 1 GiB,
       FDs ≤ 4096, under rate/quota pressure.
-- [ ] Assert memory, CPU, file-descriptor, connection, request, rate and disk/space ceilings.
-- [ ] Cover many simultaneous seeds, the shared accept path and rate/quota pressure.
-- [ ] Fail on leaks, unbounded growth or hangs; emit the JSON summary + timeseries artifact (D26).
-- [ ] Tune only where a ceiling is exceeded; do not change protocol semantics.
-- [ ] Evidence: run configuration, ceiling report and artifact.
-- [ ] Record the session note and update `progress.md` and the plan.
+- [x] Assert memory, CPU, file-descriptor, connection, request, rate and disk/space ceilings (the
+      target-side request-queue depth is not exported; recorded as an accepted risk).
+- [x] Cover many simultaneous seeds, the shared accept path and rate/quota pressure.
+- [x] Fail on leaks, unbounded growth or hangs; emit the JSON summary + timeseries artifact (D26).
+- [x] Tune only where a ceiling is exceeded; do not change protocol semantics.
+- [x] Evidence: run configuration, ceiling report and artifact.
+- [x] Record the session note and update `progress.md` and the plan.
 
 **Exit:** the bounded soak run holds its ceilings and is reproducible.
 **Non-goals:** no interop/fuzz work, no feature change, no packaging.

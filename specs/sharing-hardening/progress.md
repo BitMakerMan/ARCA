@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** Session 003 done (2026-12-18) — pinned interop matrix 16/16 green; Session 004 next
+**Status:** Session 004 done (2026-12-18) — full 30-minute soak pass within all ceilings; Session 005 next
 **Branch:** `feat/sharing-hardening`
 **Created:** 2026-12-16
 
@@ -13,7 +13,7 @@
 | 001 | Hardening contract and scope | Done | Clearance decisions recorded as D15–D28; Session 002 is next |
 | 002 | Fuzz harnesses and parser hardening | Done | Five cargo-fuzz targets; two `atoi` overflow findings fixed with a bencode guard |
 | 003 | Interop harness and matrix | Done | Digest-pinned qBittorrent + Transmission harness; all 16 required cells pass |
-| 004 | Soak/scale and resource verification | Not started | Peers/seeds/sessions, ceilings, rates/quotas |
+| 004 | Soak/scale and resource verification | Done | Full 30-min run: 128 connections/16 sessions, RSS 57.8 MiB, FDs 153, CPU 5.4%, bounded growth |
 | 005 | Crash/restart and persistence recovery | Not started | Kill points, mappings, bitmaps, partials, locks |
 | 006 | Observability, release readiness and acceptance | Not started | Metrics/admin, docs, gates, final evidence |
 
@@ -26,7 +26,8 @@
 - Before Session 002, no fuzz targets existed for the v1 wire, bencode, `ut_metadata`, UPnP XML/SOAP,
   NAT-PMP/PCP or path normalization; Session 002 now covers all five parser groups.
 - External interop is proven for one client and a narrow path; there is no pinned matrix.
-- No bounded soak/scale test or resource-ceiling report exists.
+- A bounded soak/scale harness now exists (`tools/soak/`) with a recorded full 30-minute run at the
+  D18 target; the ceilings held and growth stayed bounded.
 - No crash/restart harness proves mapping cleanup, bitmap/partial recovery or lock-last invariants.
 - Metrics are library-only; there is no operator export or admin dashboard wiring for hardening.
 - Normal CI runs `fmt`, `clippy -D warnings` and `cargo test` on Linux and Windows.
@@ -61,6 +62,14 @@
   `interop/results/matrix-20261218T003151Z.json` is 16/16 pass. Added the separate scheduled/manual
   `interop.yml` workflow (30-minute timeout); the fast unit job is unchanged. See
   `sessions/SESSION-003.md`.
+- **Session 004 — Soak/scale and resource verification (2026-12-18).** Added `tools/soak/` (fixture
+  generator, synthetic plain-TCP peer driver, bounded `/proc` soak driver) and a separate
+  timeout-guarded `soak.yml` workflow with a PR smoke job and a scheduled/manual full job. The full D18
+  run (`--duration 1800 --peers 128 --sessions 16`, 2026-12-18T00:46:49Z to 01:17:21Z) passed: 16/16
+  sessions, 128 established connections, peak RSS 57.78 MiB, 153 FDs, 5.4% CPU, upload ~1.05 MB/s,
+  188 KiB RSS growth, 0 FD growth. Artifacts under `tools/soak/results/`. One accepted risk records
+  that the foreground CLI does not export target-side request-queue depth. See
+  `sessions/SESSION-004.md`.
 
 ## Questions and resolutions
 
@@ -88,9 +97,13 @@
 
 ## Blockers
 
-- None. Session 003 completed on `feat/sharing-hardening`; all 16 required interop cells pass and all
-  Rust gates are green.
-- D22/D23 keep PR CI heavier; fuzz and interop run as separate bounded, timeout-guarded jobs (R10/R14).
+- None. Session 004 completed on `feat/sharing-hardening`; the full 30-minute soak held every measured
+  ceiling and all Rust gates are green.
+- D22/D23 keep PR CI heavier; fuzz, interop and the soak smoke/full jobs run as separate bounded,
+  timeout-guarded jobs (R10/R14).
+- Session 004 accepted risk `soak/request-queue-depth` (owner: release engineering, expiry
+  2026-03-18): the foreground CLI does not export live per-session request-queue depth; request pressure
+  is bounded at the synthetic peer and the runtime stayed bounded. See `sessions/SESSION-004.md`.
 - No accepted risks are open from Session 002 or Session 003. The exploratory qBittorrent
   client-forced encryption stall is recorded in `sessions/SESSION-003.md` as outside the 16 required
   cells, not as an accepted risk for a required cell.
@@ -118,5 +131,23 @@
     `interop/results/matrix-20261218T003151Z.json` (2026-12-18T00:31:51Z to 00:34:07Z).
   - Images/versions: qBittorrent `v5.3.1` (digest `sha256:e1f616...d8bf`), Transmission
     `4.1.5 (004527f8d1)` (digest `sha256:1e4550...6a2a`), Arca `arcad 0.2.5`, Docker `29.10.1`.
+- Session 004 (2026-12-18):
+  - `cargo build` → pass (pre-existing `package.homepage` manifest warning only).
+  - `cargo fmt --all` and `cargo fmt --all -- --check` → pass.
+  - `cargo clippy --all-targets -- -D warnings` → pass.
+  - `cargo test --all-targets` → `471 passed; 0 failed` (library) and `471 passed; 0 failed` (binary).
+  - `python3 -m py_compile tools/soak/gen_soak_fixture.py tools/soak/peer_driver.py
+    tools/soak/run_soak.py` → pass; `.github/workflows/soak.yml` parsed with PyYAML → pass.
+  - Smoke: `python3 tools/soak/run_soak.py --duration 60 --peers 16 --sessions 4 ...` → pass; peak RSS
+    32.2 MiB, FDs 29, CPU 1.4%, 4/4 sessions, 16 connections.
+  - Full shape smoke: `--duration 90 --peers 128 --sessions 16` → pass; peak RSS 56.0 MiB, FDs 153,
+    CPU 5.0%, 16/16 sessions, 128 connections.
+  - Full D18 soak: `python3 tools/soak/run_soak.py --duration 1800 --peers 128 --sessions 16 --out
+    tools/soak/results` → pass (2026-12-18T00:46:49Z to 01:17:21Z); 16/16 sessions, 128 established
+    connections, peak RSS 57.78 MiB, 153 FDs, 5.4% CPU, upload 1,050,328.5 B/s, disk 2,000,731 bytes,
+    RSS growth 188,416 bytes over the run, FD growth 0. Report
+    `tools/soak/results/soak-20261218T004649Z.json`.
+  - Final-code full-shape smoke: `--duration 75 --peers 128 --sessions 16 --out /tmp/soak-final-smoke`
+    → pass; peak RSS 52.5 MiB, FDs 153, CPU 5.4%, 16/16 sessions, 128 connections.
 - Future sessions must record exact commands and outcomes in `sessions/SESSION-NNN.md` and in the
   session log above.

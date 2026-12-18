@@ -1,6 +1,6 @@
 # Sharing hardening, interoperability and release readiness
 
-**Status:** Session 003 done (2026-12-18) — pinned interop matrix 16/16 green; Session 004 next
+**Status:** Session 004 done (2026-12-18) — full 30-minute soak pass within all ceilings; Session 005 next
 **Created:** 2026-12-16
 **Scope:** hardening the completed sharing stack for release — fuzzing untrusted parsers, a pinned
 external-client interoperability matrix, soak/scale and resource verification, crash/restart and

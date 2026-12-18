@@ -1,0 +1,101 @@
+name: Soak
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Soak duration in seconds
+        default: "1800"
+        required: false
+      peers:
+        description: Target concurrent peer connections
+        default: "128"
+        required: false
+      sessions:
+        description: Simultaneous seeding sessions
+        default: "16"
+        required: false
+  pull_request:
+    paths:
+      - "tools/soak/**"
+      - "src/sharing/**"
+      - "src/config.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/soak.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: soak smoke
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Syntax check harness
+        run: python3 -m py_compile tools/soak/gen_soak_fixture.py tools/soak/peer_driver.py tools/soak/run_soak.py
+
+      - name: Bounded soak smoke
+        run: timeout 600 python3 tools/soak/run_soak.py --duration 120 --peers 32 --sessions 8 --out tools/soak/results
+
+      - name: Upload soak artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-smoke
+          path: tools/soak/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  full:
+    name: soak full
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Syntax check harness
+        run: python3 -m py_compile tools/soak/gen_soak_fixture.py tools/soak/peer_driver.py tools/soak/run_soak.py
+
+      - name: Full bounded soak
+        env:
+          DURATION: ${{ github.event.inputs.duration || '1800' }}
+          PEERS: ${{ github.event.inputs.peers || '128' }}
+          SESSIONS: ${{ github.event.inputs.sessions || '16' }}
+        run: timeout 2100 python3 tools/soak/run_soak.py --duration "$DURATION" --peers "$PEERS" --sessions "$SESSIONS" --out tools/soak/results
+
+      - name: Upload soak artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-full
+          path: tools/soak/results/
+          if-no-files-found: warn
+          retention-days: 30
