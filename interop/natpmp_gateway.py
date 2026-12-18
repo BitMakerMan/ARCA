@@ -30,10 +30,12 @@ RESPONSE_FLAG = 0x80
 
 
 class Gateway:
-    def __init__(self, bind, external_ip, state_path):
+    def __init__(self, bind, external_ip, state_path, add_delay=0.0, delete_delay=0.0):
         self.bind = bind
         self.external_ip = external_ip
         self.state_path = state_path
+        self.add_delay = add_delay
+        self.delete_delay = delete_delay
         self.lock = threading.Lock()
         self.mappings = {}
         self.adds = 0
@@ -115,10 +117,16 @@ class Gateway:
         if opcode == OP_MAP_UDP:
             return self.map_response(opcode, 5, internal, external, lifetime)
         if lifetime == 0:
+            if self.delete_delay > 0:
+                print(f"gateway: delayed delete port {external}", flush=True)
+                time.sleep(self.delete_delay)
             self.remove_mapping(external)
             return self.map_response(opcode, 0, internal, external, 0)
         if internal == 0 or external == 0:
             return self.map_response(opcode, 2, internal, external, lifetime)
+        if self.add_delay > 0:
+            print(f"gateway: delayed add port {external}", flush=True)
+            time.sleep(self.add_delay)
         self.remove_mapping(external)
         try:
             forward = Forward(self, external, (peer[0], internal))
@@ -128,6 +136,7 @@ class Gateway:
             self.mappings[external] = forward
             self.adds += 1
         self.save()
+        print(f"gateway: mapped port {external}", flush=True)
         response = self.map_response(opcode, 0, internal, external, lifetime)
         return response
 
@@ -137,6 +146,7 @@ class Gateway:
             forward = self.mappings.pop(external, None)
             if forward is not None:
                 self.deletes += 1
+                print(f"gateway: removed port {external}", flush=True)
         if forward is not None:
             forward.stop()
         self.save()
@@ -181,7 +191,15 @@ class Forward:
         self.stopping = threading.Event()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind((gateway.bind, external_port))
+        for attempt in range(40):
+            try:
+                self.listener.bind((gateway.bind, external_port))
+                break
+            except OSError:
+                if attempt == 39:
+                    self.listener.close()
+                    raise
+                time.sleep(0.05)
         self.listener.listen(16)
         self.listener.settimeout(0.2)
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -235,7 +253,7 @@ class Forward:
             self.listener.close()
         except OSError:
             pass
-        self.thread.join(timeout=1)
+        self.thread.join(timeout=0.05)
 
 
 def main():
@@ -243,8 +261,12 @@ def main():
     parser.add_argument("--bind", required=True)
     parser.add_argument("--external-ip", required=True)
     parser.add_argument("--state", required=True)
+    parser.add_argument("--add-delay", type=float, default=0.0)
+    parser.add_argument("--delete-delay", type=float, default=0.0)
     args = parser.parse_args()
-    gateway = Gateway(args.bind, args.external_ip, args.state)
+    gateway = Gateway(
+        args.bind, args.external_ip, args.state, args.add_delay, args.delete_delay
+    )
 
     def shutdown(_signum, _frame):
         gateway.stop()

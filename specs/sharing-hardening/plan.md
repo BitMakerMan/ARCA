@@ -105,13 +105,13 @@ are regression-covered.
 
 **Goal:** prove recovery at every kill point without orphaned mappings, locks or partial state.
 
-- [ ] Implement the kill-point harness for the six canonical points (D19): before mapping, after
+- [x] Implement the kill-point harness for the six canonical points (D19): before mapping, after
       mapping, mid-download, after pieces, during lock write and during shutdown.
-- [ ] Assert no permanent mapping, no early valid lock, safe bitmap/partial resume and no path escape.
-- [ ] Test mapping cleanup, session resume, partial markers, quarantine and lock-last invariants.
-- [ ] Fix any recovery defect minimally with a regression test.
-- [ ] Evidence: per-kill-point result matrix and artifacts.
-- [ ] Record the session note and update `progress.md` and the plan.
+- [x] Assert no permanent mapping, no early valid lock, safe bitmap/partial resume and no path escape.
+- [x] Test mapping cleanup, session resume, partial markers, quarantine and lock-last invariants.
+- [x] Fix any recovery defect minimally with a regression test.
+- [x] Evidence: per-kill-point result matrix and artifacts.
+- [x] Record the session note and update `progress.md` and the plan.
 
 **Exit:** every kill point either recovers safely or fails closed, with no orphaned state.
 **Non-goals:** no new feature, no packaging.

@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** Session 004 done (2026-12-18) — full 30-minute soak pass within all ceilings; Session 005 next
+**Status:** Session 005 done (2026-12-18) — six-point crash/restart matrix 6/6 pass; Session 006 next
 **Branch:** `feat/sharing-hardening`
 **Created:** 2026-12-16
 
@@ -14,7 +14,7 @@
 | 002 | Fuzz harnesses and parser hardening | Done | Five cargo-fuzz targets; two `atoi` overflow findings fixed with a bencode guard |
 | 003 | Interop harness and matrix | Done | Digest-pinned qBittorrent + Transmission harness; all 16 required cells pass |
 | 004 | Soak/scale and resource verification | Done | Full 30-min run: 128 connections/16 sessions, RSS 57.8 MiB, FDs 153, CPU 5.4%, bounded growth |
-| 005 | Crash/restart and persistence recovery | Not started | Kill points, mappings, bitmaps, partials, locks |
+| 005 | Crash/restart and persistence recovery | Done | Six kill points 6/6 pass; multi-piece download and shutdown-cleanup defects fixed; crash workflow added |
 | 006 | Observability, release readiness and acceptance | Not started | Metrics/admin, docs, gates, final evidence |
 
 ## Baseline observations
@@ -70,6 +70,17 @@
   188 KiB RSS growth, 0 FD growth. Artifacts under `tools/soak/results/`. One accepted risk records
   that the foreground CLI does not export target-side request-queue depth. See
   `sessions/SESSION-004.md`.
+- **Session 005 — Crash/restart and persistence recovery (2026-12-18).** Added `tools/crash/` (fixture
+  generator, bounded kill-point driver) and the separate scheduled/manual `crash.yml` workflow. The six
+  D19 kill points ran against the real `arcad` and are 6/6 pass: before mapping, after mapping,
+  mid-download, after pieces, during lock write and during shutdown. The run
+  `tools/crash/results/crash-20261218T034951Z.json` (2026-12-18T03:49:51Z to 03:51:15Z) verified mapping
+  cleanup, lock-last, bitmap resume, file and piece-root verification, path safety and a healthy
+  restart. Two recovery defects were fixed without protocol/archive changes: stale scheduler/peer
+  requests after piece verification (multi-piece downloads failed after the first piece), and foreground
+  shutdown that did not wait for reachability cleanup (SIGTERM/`share stop` could leave a mapping). The
+  fixes have regression tests and the crash workflow is timeout-guarded at 15 minutes. See
+  `sessions/SESSION-005.md`.
 
 ## Questions and resolutions
 
@@ -97,16 +108,17 @@
 
 ## Blockers
 
-- None. Session 004 completed on `feat/sharing-hardening`; the full 30-minute soak held every measured
-  ceiling and all Rust gates are green.
+- None. Session 005 completed on `feat/sharing-hardening`; the six-point crash matrix is 6/6 pass and
+  all Rust gates are green.
 - D22/D23 keep PR CI heavier; fuzz, interop and the soak smoke/full jobs run as separate bounded,
   timeout-guarded jobs (R10/R14).
 - Session 004 accepted risk `soak/request-queue-depth` (owner: release engineering, expiry
   2026-03-18): the foreground CLI does not export live per-session request-queue depth; request pressure
   is bounded at the synthetic peer and the runtime stayed bounded. See `sessions/SESSION-004.md`.
-- No accepted risks are open from Session 002 or Session 003. The exploratory qBittorrent
-  client-forced encryption stall is recorded in `sessions/SESSION-003.md` as outside the 16 required
-  cells, not as an accepted risk for a required cell.
+- No accepted risks are open from Sessions 002, 003 or 005. The exploratory qBittorrent client-forced
+  encryption stall is recorded in `sessions/SESSION-003.md` as outside the 16 required cells, not as an
+  accepted risk for a required cell. Session 005 has no blocked or flaky kill point; the Session 004
+  request-queue-depth accepted risk remains the only open hardening risk.
 
 ## Verification log
 
@@ -149,5 +161,19 @@
     `tools/soak/results/soak-20261218T004649Z.json`.
   - Final-code full-shape smoke: `--duration 75 --peers 128 --sessions 16 --out /tmp/soak-final-smoke`
     → pass; peak RSS 52.5 MiB, FDs 153, CPU 5.4%, 16/16 sessions, 128 connections.
+- Session 005 (2026-12-18):
+  - `cargo build` → pass (pre-existing `package.homepage` manifest warning only).
+  - `cargo fmt --all` and `cargo fmt --all -- --check` → pass.
+  - `cargo clippy --all-targets -- -D warnings` → pass.
+  - `cargo test --all-targets` → `473 passed; 0 failed` (library) and `473 passed; 0 failed` (binary).
+  - `python3 -m py_compile tools/crash/gen_crash_fixture.py tools/crash/run_crash.py
+    interop/natpmp_gateway.py` → pass; `.github/workflows/crash.yml` parsed with PyYAML → pass.
+  - Crash matrix: `python3 tools/crash/run_crash.py --out tools/crash/results` → `6 pass, 0 fail,
+    0 blocked`; report `tools/crash/results/crash-20261218T034951Z.json` (2026-12-18T03:49:51Z to
+    03:51:15Z), `arcad 0.2.5`. Durations: before-mapping 4.37 s, after-mapping 3.42 s,
+    mid-download 5.12 s, after-pieces 20.87 s, during-lock-write 46.35 s, during-shutdown 3.68 s.
+  - New regression tests: `clear_piece_releases_its_tracked_requests`,
+    `late_blocks_for_a_verified_piece_are_unsolicited`; the reachability stop test now uses
+    `stop_and_wait` and verifies the mapping delete.
 - Future sessions must record exact commands and outcomes in `sessions/SESSION-NNN.md` and in the
   session log above.

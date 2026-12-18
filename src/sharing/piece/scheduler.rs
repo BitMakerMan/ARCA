@@ -269,20 +269,31 @@ impl Scheduler {
         cancels
     }
 
-    pub fn clear_piece(&mut self, piece: u32) {
+    pub fn clear_piece(&mut self, piece: u32) -> Vec<ScheduledRequest> {
         let keys: Vec<BlockKey> = self
             .requests
             .keys()
             .filter(|key| key.piece == piece)
             .copied()
             .collect();
+        let mut cleared = Vec::new();
         for key in keys {
             if let Some(assignments) = self.requests.remove(&key) {
+                let length = self.block_length(key.piece, key.begin).unwrap_or(0);
                 for peer in assignments {
                     self.decrement_peer(peer, 1);
+                    cleared.push(ScheduledRequest {
+                        peer,
+                        request: BlockRequest {
+                            index: key.piece,
+                            begin: key.begin,
+                            length,
+                        },
+                    });
                 }
             }
         }
+        cleared
     }
 
     pub fn release_peer(&mut self, peer: PeerId) -> Vec<BlockRequest> {
@@ -523,6 +534,25 @@ mod tests {
             .unwrap();
         assert!(late.is_empty());
         assert_eq!(scheduler.global_in_flight(), 4);
+    }
+
+    #[test]
+    fn clear_piece_releases_its_tracked_requests() {
+        let map = test_map(8, 8);
+        let mut scheduler = Scheduler::new(config(2, 16, 8), &map).unwrap();
+        let now = Instant::now();
+        let missing = present(1, &[]);
+        let peers = vec![peer(1, 1, &[0])];
+        let requests = scheduler.next_requests(&missing, &peers, now).unwrap();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(scheduler.global_in_flight(), 4);
+        assert_eq!(scheduler.peer_in_flight(1), 4);
+
+        let cleared = scheduler.clear_piece(0);
+        assert_eq!(cleared.len(), 4);
+        assert!(cleared.iter().all(|item| item.request.index == 0));
+        assert_eq!(scheduler.global_in_flight(), 0);
+        assert_eq!(scheduler.peer_in_flight(1), 0);
     }
 
     #[test]

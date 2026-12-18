@@ -917,16 +917,20 @@ async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManage
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_requested() => {
                 println!("\nStopping sharing sessions...");
-                let _ = manager.stop(None);
+                let _ = manager
+                    .stop_and_wait(None, Duration::from_secs(10))
+                    .await;
                 break;
             }
             _ = tick.tick() => {
                 if stop_path.exists() {
                     let _ = std::fs::remove_file(&stop_path);
                     println!("Stop requested: stopping sharing sessions...");
-                    let _ = manager.stop(None);
+                    let _ = manager
+                        .stop_and_wait(None, Duration::from_secs(10))
+                        .await;
                     break;
                 }
                 if reprobe_path.exists() {
@@ -1342,8 +1346,37 @@ fn acquire_server_lock(state_dir: &Path) -> Result<std::fs::File> {
 }
 
 async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        warn!("cannot register Ctrl+C: {err}");
-    }
+    shutdown_requested().await;
     info!("shutdown requested");
+}
+
+async fn shutdown_requested() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(err) => {
+                    warn!("cannot register SIGTERM: {err}");
+                    if let Err(err) = tokio::signal::ctrl_c().await {
+                        warn!("cannot register Ctrl+C: {err}");
+                    }
+                    return;
+                }
+            };
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                if let Err(err) = result {
+                    warn!("cannot register Ctrl+C: {err}");
+                }
+            }
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            warn!("cannot register Ctrl+C: {err}");
+        }
+    }
 }

@@ -1,0 +1,62 @@
+{
+  "kill_point": "mid-download",
+  "signal": "SIGKILL",
+  "started_at": "2026-12-18T03:49:58+00:00",
+  "duration_secs": 5.12,
+  "observed_state": {
+    "lock_present": false,
+    "lock_valid_shape": false,
+    "data_bytes": 262144,
+    "incomplete_present": true,
+    "resume_present": true,
+    "resume_present_pieces": 1,
+    "resume_piece_count": 4,
+    "resume_complete": false,
+    "partial_markers": [
+      {
+        "name": ".incomplete",
+        "inside_item_root": true,
+        "path": ".incomplete"
+      }
+    ],
+    "partial_outside_item_root": false
+  },
+  "restart_outcome": "recovered",
+  "invariants": {
+    "no_early_lock": true,
+    "safe_resume": true,
+    "no_path_escape": true,
+    "restart_healthy": true,
+    "lock_and_pieces_verify": true,
+    "mapping_cleaned": true
+  },
+  "outcome": "pass",
+  "reason": "",
+  "evidence": {
+    "log": "mid-download/scenario.log",
+    "gateway_log": null
+  },
+  "final_state": {
+    "lock_present": true,
+    "lock_valid_shape": true,
+    "data_bytes": 1048576,
+    "incomplete_present": false,
+    "resume_present": true,
+    "resume_present_pieces": 4,
+    "resume_piece_count": 4,
+    "resume_complete": true,
+    "partial_markers": [],
+    "partial_outside_item_root": false
+  },
+  "details": {
+    "resume_present_pieces": 4,
+    "resume_piece_count": 4,
+    "resume_complete": true,
+    "lock_present": true,
+    "incomplete_present": false,
+    "total_bytes": 1048576,
+    "piece_size": 262144,
+    "download_rate_bytes": 262144
+  },
+  "finished_at": "2026-12-18T03:50:04+00:00"
+}

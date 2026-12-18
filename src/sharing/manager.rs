@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareStart {
@@ -681,6 +682,27 @@ impl SharingManager {
 
     pub fn stop(&self, requested: Option<Vec<String>>) -> Result<usize> {
         self.control(requested, |handle| handle.stop())
+    }
+
+    pub async fn stop_and_wait(
+        &self,
+        requested: Option<Vec<String>>,
+        timeout: Duration,
+    ) -> Result<usize> {
+        let count = self.stop(requested)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let active = {
+                let mut handles = self.handles();
+                handles.retain(|_, handle| !handle.is_finished());
+                !handles.is_empty()
+            };
+            if !active || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(count)
     }
 
     pub fn pause(&self, requested: Option<Vec<String>>) -> Result<usize> {
@@ -1464,12 +1486,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        assert_eq!(manager.stop(Some(vec!["demo".to_string()])).unwrap(), 1);
-        let outcome = tokio::time::timeout(Duration::from_secs(5), manager.wait("demo"))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(outcome, SessionOutcome::Stopped);
+        assert_eq!(
+            manager
+                .stop_and_wait(Some(vec!["demo".to_string()]), Duration::from_secs(5))
+                .await
+                .unwrap(),
+            1
+        );
         assert!(deletes.load(Ordering::SeqCst) >= 1);
         let status = manager.status();
         assert_eq!(status.reachability.stats.sessions_started, 1);

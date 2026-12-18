@@ -1,6 +1,6 @@
 # Sharing hardening, interoperability and release readiness
 
-**Status:** Session 004 done (2026-12-18) — full 30-minute soak pass within all ceilings; Session 005 next
+**Status:** Session 005 done (2026-12-18) — six-point crash/restart matrix 6/6 pass; Session 006 next
 **Created:** 2026-12-16
 **Scope:** hardening the completed sharing stack for release — fuzzing untrusted parsers, a pinned
 external-client interoperability matrix, soak/scale and resource verification, crash/restart and

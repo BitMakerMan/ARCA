@@ -1,0 +1,34 @@
+[[volumes]]
+id = "main"
+root = "seed/archive"
+
+[admin]
+state_dir = "state"
+
+[sharing]
+enabled = true
+mode = "wide"
+protocol = "tcp"
+encryption = "disable"
+listen = "<ip>:41081"
+peers = []
+max_sessions = 2
+max_connections = 16
+upload_slots = 4
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.discovery.dht]
+enabled = false
+
+[sharing.discovery.pex]
+enabled = false
+
+[sharing.reachability]
+enabled = true
+protocols = ["natpmp"]
+ipv6 = "disable"
+lease_secs = 3600
+renew_secs = 1800
+refresh_secs = 600

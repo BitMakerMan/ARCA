@@ -1,0 +1,48 @@
+name: Crash recovery
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash-recovery
+  cancel-in-progress: false
+
+jobs:
+  crash:
+    name: crash/restart matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Syntax check harness
+        run: |
+          python3 -m py_compile tools/crash/gen_crash_fixture.py tools/crash/run_crash.py interop/natpmp_gateway.py
+
+      - name: Docker information
+        run: docker version
+
+      - name: Run crash matrix
+        run: timeout 840 python3 tools/crash/run_crash.py --out tools/crash/results
+
+      - name: Upload crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-matrix
+          path: tools/crash/results/
+          if-no-files-found: warn
+          retention-days: 14

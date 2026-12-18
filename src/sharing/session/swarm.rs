@@ -501,6 +501,9 @@ impl SwarmSession {
         if !self.peers.complete_request(peer, index, begin, now) {
             return ReceiveOutcome::Unsolicited;
         }
+        if self.store.is_present(index) {
+            return ReceiveOutcome::Unsolicited;
+        }
         let cancels = self.scheduler.block_received(index, begin, peer);
         for cancel in &cancels {
             self.peers.complete_request(
@@ -522,7 +525,7 @@ impl SwarmSession {
             Ok(PieceOutcome::Incomplete { .. }) => ReceiveOutcome::Incomplete { piece: index },
             Ok(PieceOutcome::Mismatch { .. }) => {
                 let _ = self.peers.record_mismatch(peer, now);
-                self.scheduler.clear_piece(index);
+                self.clear_piece_requests(index, now);
                 ReceiveOutcome::Mismatch {
                     piece: index,
                     cancels,
@@ -530,7 +533,7 @@ impl SwarmSession {
             }
             Ok(PieceOutcome::Verified) => {
                 let _ = self.peers.record_verified(peer, now);
-                self.scheduler.clear_piece(index);
+                self.clear_piece_requests(index, now);
                 if self.resume.set_present(index as u64).is_ok() {
                     let _ = self.resume.save(&self.state_dir);
                 }
@@ -545,6 +548,14 @@ impl SwarmSession {
             Err(error) => ReceiveOutcome::Rejected {
                 reason: error.to_string(),
             },
+        }
+    }
+
+    fn clear_piece_requests(&mut self, index: u32, now: Instant) {
+        let cleared = self.scheduler.clear_piece(index);
+        for item in cleared {
+            self.peers
+                .complete_request(item.peer, item.request.index, item.request.begin, now);
         }
     }
 
@@ -1296,6 +1307,33 @@ mod tests {
         session.tick(now);
         let response = session.on_request(peer, 0, 0, 4).unwrap();
         assert!(matches!(response, Some(Message::Choke)));
+    }
+
+    #[test]
+    fn late_blocks_for_a_verified_piece_are_unsolicited() {
+        let now = Instant::now();
+        let mut session = make_session("late-piece", &[("f", b"abcdefgh")], 4);
+        let peer = add_ready_peer(&mut session, now, 7, 2, &[0, 1]);
+
+        session.peers.track_request(peer, 0, 0, now).unwrap();
+        assert!(matches!(
+            session.on_piece(peer, 0, 0, b"ab", now),
+            ReceiveOutcome::Incomplete { .. }
+        ));
+        session.peers.track_request(peer, 0, 2, now).unwrap();
+        assert!(matches!(
+            session.on_piece(peer, 0, 2, b"cd", now),
+            ReceiveOutcome::Verified { .. }
+        ));
+        assert!(session.store().is_present(0));
+
+        session.peers.track_request(peer, 0, 0, now).unwrap();
+        assert_eq!(
+            session.on_piece(peer, 0, 0, b"ab", now),
+            ReceiveOutcome::Unsolicited
+        );
+        assert!(session.store().is_present(0));
+        assert_eq!(session.store().stats().pieces_rejected, 0);
     }
 
     #[tokio::test]
