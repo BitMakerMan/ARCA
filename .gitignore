@@ -17,3 +17,5 @@ __pycache__/
 
 # Secrets
 token.txt
+# Interop run artifacts (keep the JSON report)
+/interop/results/*/

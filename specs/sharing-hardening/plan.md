@@ -64,16 +64,17 @@ are regression-covered.
 ## Session 003 — Interop harness and matrix
 
 **Goal:** make the pinned external-client matrix reproducible and fix compatibility findings.
+**Status:** Done — 2026-12-18.
 
-- [ ] Build a containerized/scripted interop harness for the pinned clients and axes (D16/D17/D24):
+- [x] Build a containerized/scripted interop harness for the pinned clients and axes (D16/D17/D24):
       qBittorrent + Transmission images pinned by digest; 8 required cells per client / 16 total
       (D25): transfer tcp/utp × disable/prefer/require plus metadata/NAT on tcp+prefer.
-- [ ] Cover transfer, metadata exchange and NAT/reachability where required.
-- [ ] Record client version/digest, Arca version, transport/encryption and outcome for every cell.
-- [ ] Fix required-cell failures minimally; record accepted risks for optional cells.
-- [ ] Keep normal CI offline; the heavy matrix runs scheduled/manual.
-- [ ] Evidence: matrix report and artifacts under the agreed retention.
-- [ ] Record the session note and update `progress.md` and the plan.
+- [x] Cover transfer, metadata exchange and NAT/reachability where required.
+- [x] Record client version/digest, Arca version, transport/encryption and outcome for every cell.
+- [x] Fix required-cell failures minimally; record accepted risks for optional cells.
+- [x] Keep normal CI offline; the heavy matrix runs scheduled/manual.
+- [x] Evidence: matrix report and artifacts under the agreed retention.
+- [x] Record the session note and update `progress.md` and the plan.
 
 **Exit:** the required interop matrix passes reproducibly or is explicitly accepted, with evidence.
 **Non-goals:** no new protocol feature, no packaging, no UI redesign.

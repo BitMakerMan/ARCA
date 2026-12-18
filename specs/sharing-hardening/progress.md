@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** Session 002 done (2026-12-17) — fuzz targets green; Session 003 next
+**Status:** Session 003 done (2026-12-18) — pinned interop matrix 16/16 green; Session 004 next
 **Branch:** `feat/sharing-hardening`
 **Created:** 2026-12-16
 
@@ -12,7 +12,7 @@
 | 000b | Decision pass Q1–Q8 | Done | All eight resolved; recorded as D15–D22 |
 | 001 | Hardening contract and scope | Done | Clearance decisions recorded as D15–D28; Session 002 is next |
 | 002 | Fuzz harnesses and parser hardening | Done | Five cargo-fuzz targets; two `atoi` overflow findings fixed with a bencode guard |
-| 003 | Interop harness and matrix | Not started | Pinned clients × transports × encryption × features |
+| 003 | Interop harness and matrix | Done | Digest-pinned qBittorrent + Transmission harness; all 16 required cells pass |
 | 004 | Soak/scale and resource verification | Not started | Peers/seeds/sessions, ceilings, rates/quotas |
 | 005 | Crash/restart and persistence recovery | Not started | Kill points, mappings, bitmaps, partials, locks |
 | 006 | Observability, release readiness and acceptance | Not started | Metrics/admin, docs, gates, final evidence |
@@ -54,6 +54,13 @@
   fuzz job and a nightly fuzz workflow. Two `atoi` overflow crashes in `librqbit-bencode` were
   reproduced and fixed with an additive bencode guard plus regression tests; bounded 30-second runs for
   all five targets are clean. See `sessions/SESSION-002.md`.
+- **Session 003 — Interop harness and matrix (2026-12-18).** Added `interop/matrix.toml` pinning
+  qBittorrent (`v5.3.1`), Transmission (`4.1.5`) and the Arca NAT base image by digest, plus
+  `interop/run_matrix.py` and a tracker fixture. The driver runs all 16 required cells with per-cell
+  timeouts, Web API/RPC adapters, bounded sanitized evidence and a JSON report. The recorded run
+  `interop/results/matrix-20261218T003151Z.json` is 16/16 pass. Added the separate scheduled/manual
+  `interop.yml` workflow (30-minute timeout); the fast unit job is unchanged. See
+  `sessions/SESSION-003.md`.
 
 ## Questions and resolutions
 
@@ -81,10 +88,12 @@
 
 ## Blockers
 
-- None. Session 002 completed on `feat/sharing-hardening`; both fuzz findings are fixed and all gates
-  pass.
-- D22/D23 keep PR CI heavier; fuzz runs as a separate parallel, bounded, timeout-guarded job (R10/R14).
-- No accepted risks are open from Session 002.
+- None. Session 003 completed on `feat/sharing-hardening`; all 16 required interop cells pass and all
+  Rust gates are green.
+- D22/D23 keep PR CI heavier; fuzz and interop run as separate bounded, timeout-guarded jobs (R10/R14).
+- No accepted risks are open from Session 002 or Session 003. The exploratory qBittorrent
+  client-forced encryption stall is recorded in `sessions/SESSION-003.md` as outside the 16 required
+  cells, not as an accepted risk for a required cell.
 
 ## Verification log
 
@@ -98,5 +107,16 @@
     path 2,826,847 runs. No crashes.
   - Two pre-fix crashes (`atoi` overflow in `librqbit-bencode`) were reproduced, fixed by the bencode
     guard, and covered by regression tests. Retained repros are under `fuzz/artifacts/`.
+- Session 003 (2026-12-18):
+  - `cargo build` → pass (pre-existing `package.homepage` manifest warning only).
+  - `cargo fmt --all` and `cargo fmt --all -- --check` → pass.
+  - `cargo clippy --all-targets -- -D warnings` → pass.
+  - `cargo test --all-targets` → `471 passed; 0 failed`.
+  - `python3 -m py_compile` for the four interop Python files, `bash -n` for both interop shell
+    scripts → pass.
+  - `python3 interop/run_matrix.py` → `pass 16, fail 0, blocked 0`; report
+    `interop/results/matrix-20261218T003151Z.json` (2026-12-18T00:31:51Z to 00:34:07Z).
+  - Images/versions: qBittorrent `v5.3.1` (digest `sha256:e1f616...d8bf`), Transmission
+    `4.1.5 (004527f8d1)` (digest `sha256:1e4550...6a2a`), Arca `arcad 0.2.5`, Docker `29.10.1`.
 - Future sessions must record exact commands and outcomes in `sessions/SESSION-NNN.md` and in the
   session log above.

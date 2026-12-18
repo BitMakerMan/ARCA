@@ -1,0 +1,50 @@
+name: Interop matrix
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-matrix
+  cancel-in-progress: false
+
+jobs:
+  matrix:
+    name: pinned client matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Check harness syntax
+        run: |
+          python3 -m py_compile interop/run_matrix.py interop/tracker_fixture.py interop/gen_fixture.py interop/natpmp_gateway.py
+          bash -n interop/run_qbittorrent.sh
+          bash -n interop/run_nat_traversal.sh
+
+      - name: Docker information
+        run: docker version
+
+      - name: Run matrix
+        run: timeout 1500 python3 interop/run_matrix.py --out interop/results/matrix-ci.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-matrix
+          path: interop/results/
+          if-no-files-found: warn
+          retention-days: 14

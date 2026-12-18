@@ -1,6 +1,6 @@
 # Sharing hardening, interoperability and release readiness
 
-**Status:** Session 002 done (2026-12-17) — fuzz targets green; Session 003 next
+**Status:** Session 003 done (2026-12-18) — pinned interop matrix 16/16 green; Session 004 next
 **Created:** 2026-12-16
 **Scope:** hardening the completed sharing stack for release — fuzzing untrusted parsers, a pinned
 external-client interoperability matrix, soak/scale and resource verification, crash/restart and
