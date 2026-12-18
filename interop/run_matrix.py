@@ -1569,6 +1569,7 @@ def main():
     out_dir = Path(args.out) if args.out else RESULTS / ("matrix-" + stamp)
     if out_dir.suffix == ".json":
         out_dir = out_dir.with_suffix("")
+    out_dir = out_dir.resolve()
     RESULTS.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     log = CellLog(out_dir)
