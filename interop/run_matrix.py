@@ -784,7 +784,7 @@ class Runner:
         finally:
             cell_log.close()
         entry["observed_version"] = observed_version or entry["observed_version"]
-        self.sanitize_cell(base)
+        self.sanitize_cell(base, client["image"] if entry["available"] else None)
         row = {
             "cell_id": cell["id"],
             "client": client_key,
@@ -1462,7 +1462,31 @@ class Runner:
             time.sleep(0.2)
         raise CellFailure(message)
 
-    def sanitize_cell(self, base):
+    def make_cell_writable(self, base, image):
+        if not image:
+            return
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-v",
+                    "%s:/work" % base,
+                    "--entrypoint",
+                    "/bin/sh",
+                    image,
+                    "-c",
+                    "chmod -R a+rwX /work",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def sanitize_cell(self, base, image=None):
         base = Path(base)
         pruned = [
             base / relative
@@ -1475,6 +1499,7 @@ class Runner:
                 "down/archive",
             )
         ]
+        self.make_cell_writable(base, image)
         for path in pruned:
             shutil.rmtree(path, ignore_errors=True)
         sensitive = ("password", "secret", "token", "api-key", "apikey")
