@@ -1463,18 +1463,25 @@ class Runner:
         raise CellFailure(message)
 
     def sanitize_cell(self, base):
-        for relative in (
-            "qbt-data",
-            "tr-downloads",
-            "qbt-config/qBittorrent/data",
-            "tr-config/torrents",
-            "seed/archive",
-            "down/archive",
-        ):
-            shutil.rmtree(Path(base) / relative, ignore_errors=True)
+        base = Path(base)
+        pruned = [
+            base / relative
+            for relative in (
+                "qbt-data",
+                "tr-downloads",
+                "qbt-config/qBittorrent/data",
+                "tr-config/torrents",
+                "seed/archive",
+                "down/archive",
+            )
+        ]
+        for path in pruned:
+            shutil.rmtree(path, ignore_errors=True)
         sensitive = ("password", "secret", "token", "api-key", "apikey")
-        for path in Path(base).rglob("*"):
+        for path in base.rglob("*"):
             if not path.is_file():
+                continue
+            if any(path.is_relative_to(root) for root in pruned):
                 continue
             if path.suffix not in {".log", ".txt", ".conf", ".json", ".toml"}:
                 continue
@@ -1487,10 +1494,13 @@ class Runner:
                     for key in list(data):
                         if any(marker in key.lower() for marker in sensitive):
                             data.pop(key)
-                path.write_text(
-                    truncate(sanitize(json.dumps(data, indent=2))) + "\n",
-                    encoding="utf-8",
-                )
+                try:
+                    path.write_text(
+                        truncate(sanitize(json.dumps(data, indent=2))) + "\n",
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    continue
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
@@ -1501,9 +1511,12 @@ class Runner:
                 for line in text.splitlines()
                 if not any(marker in line.lower() for marker in sensitive)
             ]
-            path.write_text(
-                truncate(sanitize("\n".join(lines))) + "\n", encoding="utf-8"
-            )
+            try:
+                path.write_text(
+                    truncate(sanitize("\n".join(lines))) + "\n", encoding="utf-8"
+                )
+            except OSError:
+                continue
 
     def accepted_risks(self):
         risks = []
