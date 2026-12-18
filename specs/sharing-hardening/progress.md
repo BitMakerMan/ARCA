@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** Session 005 done (2026-12-18) — six-point crash/restart matrix 6/6 pass; Session 006 next
+**Status:** Session 006 done (2026-12-18) — hardening program complete; release gate report assembled
 **Branch:** `feat/sharing-hardening`
 **Created:** 2026-12-16
 
@@ -15,7 +15,7 @@
 | 003 | Interop harness and matrix | Done | Digest-pinned qBittorrent + Transmission harness; all 16 required cells pass |
 | 004 | Soak/scale and resource verification | Done | Full 30-min run: 128 connections/16 sessions, RSS 57.8 MiB, FDs 153, CPU 5.4%, bounded growth |
 | 005 | Crash/restart and persistence recovery | Done | Six kill points 6/6 pass; multi-piece download and shutdown-cleanup defects fixed; crash workflow added |
-| 006 | Observability, release readiness and acceptance | Not started | Metrics/admin, docs, gates, final evidence |
+| 006 | Observability, release readiness and acceptance | Done | 12-signal OpenMetrics/100-series cap with tests; docs/changelog/release notes; bounded PR jobs; release gate report |
 
 ## Baseline observations
 
@@ -79,8 +79,18 @@
   restart. Two recovery defects were fixed without protocol/archive changes: stale scheduler/peer
   requests after piece verification (multi-piece downloads failed after the first piece), and foreground
   shutdown that did not wait for reachability cleanup (SIGTERM/`share stop` could leave a mapping). The
-  fixes have regression tests and the crash workflow is timeout-guarded at 15 minutes. See
-  `sessions/SESSION-005.md`.
+fixes have regression tests and the crash workflow is timeout-guarded at 15 minutes. See
+   `sessions/SESSION-005.md`.
+- **Session 006 — Observability, release readiness and acceptance (2026-12-18).** Added
+  `GET /api/admin/sharing/metrics` with a fixed 12-signal counts-only OpenMetrics renderer, bounded label
+  whitelists, `other` for unknown session states and a hard 100-series cap, with four unit tests
+  (families, labels/shape, cap, snapshot values, no ids/addresses/content). Documented the endpoint and
+  contract in `docs/SHARING.md`; added the `Unreleased` changelog entry and `docs/RELEASE-NOTES.md`.
+  Added bounded 10-minute PR jobs for interop and crash while keeping the longer scheduled/manual jobs;
+  added a 20-minute timeout to the Linux/Windows unit job. Assembled `release-gate.md` with gate
+  results, evidence links, accepted risks and finding triage. Local Rust gates are green; Windows CI,
+  the dependency advisory scan and the optional interop observation are recorded as accepted risks.
+  See `sessions/SESSION-006.md`.
 
 ## Questions and resolutions
 
@@ -108,17 +118,20 @@
 
 ## Blockers
 
-- None. Session 005 completed on `feat/sharing-hardening`; the six-point crash matrix is 6/6 pass and
-  all Rust gates are green.
-- D22/D23 keep PR CI heavier; fuzz, interop and the soak smoke/full jobs run as separate bounded,
-  timeout-guarded jobs (R10/R14).
+- None. Session 006 completed the six-session hardening program on `feat/sharing-hardening`; all local
+  Rust gates are green and the release gate report is assembled.
+- D22/D23 keep PR CI heavier; fuzz, interop, the soak smoke/full jobs and the crash PR/full jobs run as
+  separate bounded, timeout-guarded jobs (R10/R14). Interop and crash now also have 10-minute PR jobs.
 - Session 004 accepted risk `soak/request-queue-depth` (owner: release engineering, expiry
   2026-03-18): the foreground CLI does not export live per-session request-queue depth; request pressure
   is bounded at the synthetic peer and the runtime stayed bounded. See `sessions/SESSION-004.md`.
-- No accepted risks are open from Sessions 002, 003 or 005. The exploratory qBittorrent client-forced
-  encryption stall is recorded in `sessions/SESSION-003.md` as outside the 16 required cells, not as an
-  accepted risk for a required cell. Session 005 has no blocked or flaky kill point; the Session 004
-  request-queue-depth accepted risk remains the only open hardening risk.
+- Session 006 accepted risks (expiry 2026-03-18): `security/dependency-audit` (no cargo-audit/RustSec
+  database in the offline environment), `release/windows-ci-observation` (Windows runner/target not
+  available locally; no green Windows result claimed), and the optional/out-of-matrix interop review of
+  the qBittorrent client-forced encryption stall. The status JSON retaining ids and optional external
+  endpoints is an accepted operator-plane limitation. See `release-gate.md`.
+- No findings remain untriaged. Sessions 002 and 005 findings are fixed with regression tests; Session
+  003 required cells have no accepted risk, and Session 005 has no blocked or flaky kill point.
 
 ## Verification log
 
@@ -175,5 +188,20 @@
   - New regression tests: `clear_piece_releases_its_tracked_requests`,
     `late_blocks_for_a_verified_piece_are_unsolicited`; the reachability stop test now uses
     `stop_and_wait` and verifies the mapping delete.
+- Session 006 (2026-12-18):
+  - `cargo build` → pass (pre-existing `package.homepage` manifest warning only).
+  - `cargo fmt --all` and `cargo fmt --all -- --check` → pass.
+  - `cargo clippy --all-targets -- -D warnings` → pass (same pre-existing manifest warning).
+  - `cargo test --all-targets` → `477 passed; 0 failed` (library) and `477 passed; 0 failed` (binary);
+    the four new tests are `admin::metrics_tests::*`.
+  - Metric evidence: exactly 12 `# TYPE` families; fixed label whitelists; 37 series at the fixture
+    values, hard 100-series cap (forced-cap test emits exactly 10); trailing `# EOF`; no ids,
+    addresses, state-path or content leakage; unknown state maps to `other`.
+  - All five `.github/workflows/*.yml` parsed with PyYAML `safe_load` → pass.
+  - `rustup target list --installed` → only `x86_64-unknown-linux-gnu`; no Windows target was
+    available, so no Windows result is claimed.
+  - `cargo audit` → not installed; no dependency advisory scan was executed (accepted risk).
+  - Sessions 002–005 fuzz/interop/soak/crash artifacts were reused as evidence; those harnesses were
+    not re-run in Session 006.
 - Future sessions must record exact commands and outcomes in `sessions/SESSION-NNN.md` and in the
   session log above.

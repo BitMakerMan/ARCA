@@ -1,6 +1,6 @@
 # Sharing hardening, interoperability and release readiness
 
-**Status:** Session 005 done (2026-12-18) — six-point crash/restart matrix 6/6 pass; Session 006 next
+**Status:** Session 006 done (2026-12-18) — hardening program complete; release gate report assembled; see [`release-gate.md`](release-gate.md)
 **Created:** 2026-12-16
 **Scope:** hardening the completed sharing stack for release — fuzzing untrusted parsers, a pinned
 external-client interoperability matrix, soak/scale and resource verification, crash/restart and
@@ -103,6 +103,8 @@ artifacts, accepted risks inline in the PR, and a 12-signal/100-series metrics c
   and cross-session rules.
 - [`progress.md`](progress.md) — status table, baseline observations, session log, questions,
   blockers and verification log.
+- [`release-gate.md`](release-gate.md) — assembled release gates, evidence links, accepted risks and
+  finding triage.
 - [`risks.md`](risks.md) — risks with impact/mitigation/session, and open questions.
 - [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for the next session.
 - [`sessions/`](sessions/) — per-session notes and note-writing instructions.

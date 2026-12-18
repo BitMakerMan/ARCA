@@ -3,6 +3,57 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## Unreleased
+
+Sharing hardening for the delivered swarm stack: fuzzing, a pinned external
+client matrix, bounded soak/scale evidence, crash/restart recovery, security
+review and an operator metrics surface. There is no manifest schema change, no
+public-plane route change, no new protocol feature and no packaging or version
+bump.
+
+### Added
+
+- **Admin OpenMetrics endpoint**: `GET /api/admin/sharing/metrics` exports a
+  fixed 12-signal, counts-only OpenMetrics document with bounded labels and a
+  100-series cap. See `docs/SHARING.md`.
+- **Fuzz harnesses**: five cargo-fuzz targets cover the v1 wire,
+  bencode/`ut_metadata`, UPnP XML/SOAP, NAT-PMP/PCP and path normalization, with
+  a bounded PR job and a longer nightly run.
+- **Pinned interop matrix**: qBittorrent and Transmission images are pinned by
+  digest and exercised across tcp/uTP, encryption modes, metadata exchange and
+  NAT/reachability; the required matrix is 16/16.
+- **Bounded soak/scale harness**: a recorded 30-minute run at ~128 connections
+  and 16 sessions held the RSS, FD, CPU and growth ceilings.
+- **Crash/restart harness**: six canonical kill points verify mapping cleanup,
+  lock-last completion, bitmap/partial resume, file/piece verification and path
+  safety.
+- **Release evidence**: `specs/sharing-hardening/release-gate.md` assembles the
+  parser, interop, soak, crash, security, observability and docs gates.
+
+### Fixed
+
+- Reject bencode integer and string-length tokens that would overflow the
+  dependency parser, with regression tests for the retained fuzz repros.
+- Clear both scheduler and peer in-flight requests after a piece verifies, so
+  multi-piece downloads no longer fail after the first piece.
+- Wait for session and reachability cleanup on foreground shutdown, and handle
+  SIGTERM like Ctrl+C on Unix, so a stop does not leave a port mapping behind.
+
+### Known limitations
+
+- The foreground CLI does not export live per-session request-queue depth. The
+  soak gate bounds request pressure at the synthetic peer and records this as an
+  accepted risk.
+- Admin status JSON retains item/session ids and optional external reachability
+  endpoint addresses for operator display. The metrics endpoint does not.
+- The interop matrix runs on Linux with Docker; Windows behaviour is covered by
+  the unit/CI matrix, not by the containerized clients.
+- qBittorrent with client-forced encryption was observed to stall against Arca
+  `require` in an exploratory run. It is outside the 16 required cells, where
+  the Arca encryption mode is the required axis.
+- Packaging (Docker/Linux image, Windows service) and new protocol features
+  remain out of scope.
+
 ## 0.2.5 - 2026-12-15
 
 ### Added
