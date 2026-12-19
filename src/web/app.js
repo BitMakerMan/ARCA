@@ -1008,8 +1008,8 @@
 
     const license =
       '<div class="license-line"><span class="license-badge ' + redist.cls + '">' + esc(redist.label) + "</span>" +
-      '<span class="license-name">' + esc(item.license || "license n/a") + "</span></div>" +
-      warnings.map(function (text) { return '<p class="warning">' + esc(text) + "</p>"; }).join("") +
+      '<span class="license-name" data-no-i18n>' + esc(item.license || "license n/a") + "</span></div>" +
+      warnings.map(function (text) { return '<p class="warning" data-no-i18n>' + esc(text) + "</p>"; }).join("") +
       (item.notes ? '<p class="panel-caption" data-no-i18n>' + esc(item.notes) + "</p>" : "");
 
     const detailTitle = item.id;
@@ -1018,7 +1018,7 @@
       '<div class="detail-badges">' + badges + "</div>" +
       '<h2 id="detailTitle" data-no-i18n>' + esc(detailTitle) + "</h2>" +
       '<div class="detail-sub">' + sub.join('<span class="dot">·</span>') + "</div>" +
-      (item.role ? '<p class="detail-role">' + esc(item.role) + "</p>" : "") +
+      (item.role ? '<p class="detail-role" data-no-i18n>' + esc(item.role) + "</p>" : "") +
       "</div>" +
       '<div class="detail-grid">' +
       '<div class="detail-main">' +
@@ -1067,9 +1067,9 @@
       if (!slot) return;
       const tags = Array.isArray(doc.tags) ? doc.tags : [];
       slot.innerHTML = '<section class="panel detail-panel detail-docs">' +
-        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note">' +
+        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note" data-no-i18n>' +
         esc((doc.provider || "") + " / " + (doc.model || "")) + "</span></div>" +
-        (doc.summary ? '<p class="detail-doc-summary">' + esc(doc.summary) + "</p>" : "") +
+        (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
         (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("") + "</div>" : "") +
         '<details class="doc-details"><summary>Read the full card</summary><pre class="markdown-view">' +
         esc(doc.markdown || "") + "</pre></details>" +
@@ -3826,7 +3826,7 @@
         '<aside class="detail-side"><section class="panel detail-panel"><h3>Proposed tags</h3><div class="tag-cloud">' +
         (tags.length ? tags.map(function (tag) { return "<span class=\"tag\">" + esc(tag) + "</span>"; }).join("") : '<span class="admin-muted">no tags</span>') +
         "</div>" +
-        (warnings.length ? '<h3 class="mt16">Warnings</h3><ul class="check-list">' + warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") + "</ul>" : "") +
+        (warnings.length ? '<h3 class="mt16">Warnings</h3><ul class="check-list">' + warnings.map(function (w) { return "<li data-no-i18n>" + esc(w) + "</li>"; }).join("") + "</ul>" : "") +
         "</section>" +
         '<section class="panel detail-panel"><h3>Decision</h3>' +
         (proposal.status === "pending" && !isEnglish
