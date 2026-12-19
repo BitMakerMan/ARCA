@@ -10,7 +10,7 @@ a claim can be checked. The release gates themselves are in
 - **Version:** `0.2.6`
 - **Branch:** `release/linux-packaging`, merged to `main` for the tag
 - **CI:** [PR #12 checks](https://github.com/BitMakerMan/ARCA/pull/12/checks)
-  on the release commit, all green
+  on the pull-request head, all green
 - **Documentation:** this record is part of the release tree; user-facing notes
   are in [RELEASE-NOTES.md](RELEASE-NOTES.md)
 
@@ -170,7 +170,7 @@ privileged Ubuntu 24.04 container with Docker-in-Docker and `vfs` storage):
   `arcad 0.2.6`. The result is
   `tools/crash/results/crash-20261219T180648Z.json`.
 
-CI on the release commit is the [PR #12 check
+CI on the pull-request head is the [PR #12 check
 suite](https://github.com/BitMakerMan/ARCA/pull/12/checks): Windows, Ubuntu,
 aarch64 build, native arm64 smoke, five fuzz targets, supply chain, the pinned
 client matrix, crash/restart and the soak smoke.
