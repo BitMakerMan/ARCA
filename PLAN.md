@@ -336,8 +336,7 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.6** is the current release, built on the 0.2.5 line; 0.2.5 was the
-  previous published release. It adds the
+- **0.2.6** is the current release, built on the 0.2.5 line. It adds the
   licence/redistribution guardrails, Linux and Raspberry Pi systemd packaging,
   and the release workflow described in `RELEASE.md`. It remains a portable,
   empty-start server with the native engine, admin console, job queue,
