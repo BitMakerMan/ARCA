@@ -148,6 +148,7 @@
 
   async function init() {
     bindEvents();
+    installProgressWidths();
     paintOrigin();
     paintSkeleton();
 
@@ -885,7 +886,7 @@
           '<span class="sep">·</span><span>' + fmtNum(total) + " items</span>" +
           '<span class="sep">·</span><span>' + fmtBytes(bytes) + " served</span></div>" +
           '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
-          '" aria-label="Volume completion ' + esc(volume.id) + '"><i style="width:' + pct + '%"></i></div>' +
+          '" aria-label="Volume completion ' + esc(volume.id) + '"><i data-progress="' + pct + '"></i></div>' +
           '<div class="volume-foot"><span>' + pct + "% complete</span><span class=\"ro\">read-only</span></div>" +
           "</article>"
         );
@@ -2314,7 +2315,7 @@
       const progressCell = active
         ? "<div>" + fmtNum(present) + " / " + fmtNum(total) + " pieces</div>" +
           '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
-          '"><span style="width:' + pct + '%"></span></div>'
+          '"><span data-progress="' + pct + '"></span></div>'
         : '<span class="admin-muted">—</span>';
       const peers = active
         ? fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting"
@@ -2354,7 +2355,7 @@
         '<td><span class="admin-badge running">' + esc(progress.state || "active") + "</span></td>" +
         "<td>" + fmtNum(present) + " / " + fmtNum(total) + " pieces" +
         (failed ? ' · <span class="admin-badge error">' + fmtNum(failed) + " failed</span>" : "") +
-        '<div class="progress"><span style="width:' + pct + '%"></span></div></td>' +
+        '<div class="progress"><span data-progress="' + pct + '"></span></div></td>' +
         "<td>" + fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting</td>" +
         "<td>" + fmtNum(progress.endpoints) + "</td>" +
         "</tr>";
@@ -3573,7 +3574,7 @@
 
   function jobProgressBarHTML(job, indeterminate) {
     const pct = jobProgressPct(job);
-    return '<div class="progress' + (indeterminate ? " indeterminate" : "") + '"><span style="width:' + pct + '%"></span></div>';
+    return '<div class="progress' + (indeterminate ? " indeterminate" : "") + '"><span data-progress="' + pct + '"></span></div>';
   }
 
   function jobProgressMeasured(job) {
@@ -5016,6 +5017,33 @@
   /* ------------------------------------------------------------------------
      Formatting
      ------------------------------------------------------------------------ */
+
+  function applyProgressWidths(root) {
+    const scope = root && root.querySelectorAll ? root : document;
+    const targets = [];
+    if (root && root.nodeType === 1 && root.matches("[data-progress]")) targets.push(root);
+    const found = scope.querySelectorAll("[data-progress]");
+    for (let i = 0; i < found.length; i++) targets.push(found[i]);
+    targets.forEach(function (el) {
+      const pct = Math.max(0, Math.min(100, Number(el.getAttribute("data-progress")) || 0));
+      el.style.width = pct + "%";
+      el.removeAttribute("data-progress");
+    });
+  }
+
+  function installProgressWidths() {
+    if (typeof MutationObserver !== "function") return;
+    const observer = new MutationObserver(function (mutations) {
+      mutations.forEach(function (mutation) {
+        for (let i = 0; i < mutation.addedNodes.length; i++) {
+          const node = mutation.addedNodes[i];
+          if (node.nodeType === 1) applyProgressWidths(node);
+        }
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    applyProgressWidths(document);
+  }
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {

@@ -26,12 +26,18 @@ curl.exe `
 ```
 
 The admin console is disabled when the server binds to a non-loopback address
-and no admin token is configured. The query-string form of the public token is a
-browser convenience; it can leak through history, logs, and copied links. Scripts
-should use the header.
+and no admin token is configured. Without an admin token, requests from a
+loopback client must also carry a loopback `Host` (`localhost`, `127.0.0.0/8`
+or `::1`); this blocks DNS-rebinding pages that resolve to `127.0.0.1` while
+keeping their own host name. When both a runner token and an admin token are
+configured, admin routes require both headers. The query-string form of the
+public token is a browser convenience; it can leak through history, logs, and
+copied links. Scripts should use the header.
 
 Admin write requests with an `Origin` header are subject to a same-origin check
-against the `Host` header. Arca does not enable permissive CORS.
+against the `Host` header. Arca does not enable permissive CORS. Admin responses
+are sent with `Cache-Control: no-store`. The UI adds a nonce-based CSP and
+baseline security headers; archived files are served under a CSP sandbox.
 
 ### Authentication errors
 
@@ -41,6 +47,7 @@ against the `Host` header. Arca does not enable permissive CORS.
 | `401` | `{"error":"missing or invalid admin token","admin_token_required":true}` | Missing or wrong admin token. |
 | `403` | `{"error":"admin console disabled: non-local listen address without an admin token"}` | Any admin request when the server has a non-loopback bind and no admin token. |
 | `403` | `{"error":"without an admin token the admin console is accessible only from localhost"}` | Admin requested without a token from a non-loopback client. |
+| `403` | `{"error":"without an admin token the admin console requires a loopback Host"}` | Admin requested without a token using a non-loopback `Host` (DNS rebinding). |
 | `403` | `{"error":"origin not allowed for admin"}` | Admin write request with a mismatched `Origin`. |
 
 ## Public endpoints

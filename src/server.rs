@@ -5,7 +5,7 @@ use crate::jobs::JobManager;
 use axum::{
     body::{to_bytes, Body},
     extract::{ConnectInfo, Path, Query, Request, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -60,7 +60,52 @@ pub fn router(state: AppState) -> Router {
                 tracing::info_span!("http", method = %req.method(), path = %req.uri().path())
             }),
         )
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Baseline browser-hardening headers for every response. CSP is added by the
+/// index page (nonce) and the file routes (sandbox); a global CSP would either
+/// block the embedded UI or weaken its nonce policy.
+async fn security_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    if path.starts_with("/api/admin") {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    // Archived files may be HTML/SVG. Keep them displayable as media, but a
+    // document opened from the archive must not run script in the Arca origin.
+    if path.starts_with("/files/")
+        || path.starts_with("/api/models/")
+        || path.starts_with("/api/datasets/")
+    {
+        headers.insert(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static("sandbox; default-src 'none'"),
+        );
+    }
+    response
 }
 
 async fn auth(
@@ -89,7 +134,7 @@ async fn auth(
                 .get("x-arca-admin")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            if supplied != admin_token {
+            if !secret_eq(supplied, admin_token) {
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(json!({
@@ -107,6 +152,27 @@ async fn auth(
                 })),
             )
                 .into_response();
+        } else {
+            // A loopback peer is not enough: DNS rebinding makes a browser
+            // connect to 127.0.0.1 while sending the attacker's Host. Without
+            // a token, only a loopback Host keeps the admin console local.
+            let host = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+                .or_else(|| req.uri().authority().map(|authority| authority.to_string()));
+            if let Some(host) = host {
+                if !is_loopback_host(&host) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "without an admin token the admin console requires a loopback Host"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
         }
 
         if !matches!(req.method().as_str(), "GET" | "HEAD") {
@@ -145,7 +211,7 @@ async fn auth(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| t == state.token.as_str())
+        .map(|t| secret_eq(t, state.token.as_str()))
         .unwrap_or(false);
 
     let query_ok = req
@@ -159,7 +225,10 @@ async fn auth(
                 }
                 it.next()
                     .map(|v| {
-                        percent_decode_str(v).decode_utf8_lossy().as_ref() == state.token.as_str()
+                        secret_eq(
+                            percent_decode_str(v).decode_utf8_lossy().as_ref(),
+                            state.token.as_str(),
+                        )
                     })
                     .unwrap_or(false)
             })
@@ -176,6 +245,60 @@ async fn auth(
         )
             .into_response()
     }
+}
+
+fn secret_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    // Do not return early on a length mismatch: keep the loop and fold the
+    // lengths into the accumulator so the comparison does not branch on the
+    // secret. The loop still runs for max(len) bytes, which is unavoidable
+    // without keyed hashing; token length is not treated as secret.
+    let mut diff = left.len() ^ right.len();
+    let max = left.len().max(right.len());
+    for index in 0..max {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
+fn is_loopback_host(raw: &str) -> bool {
+    let host = raw.trim();
+    if host.is_empty() {
+        return false;
+    }
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((host, _)) => host,
+            None => return false,
+        }
+    } else if host.matches(':').count() == 1 {
+        match host.split_once(':') {
+            Some((host, port)) if port.chars().all(|ch| ch.is_ascii_digit()) => host,
+            _ => host,
+        }
+    } else {
+        host
+    };
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+fn csp_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+    let mut nonce = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(nonce, "{byte:02x}");
+    }
+    nonce
 }
 
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
@@ -763,16 +886,100 @@ const INDEX_CSS: &str = include_str!("web/style.css");
 const INDEX_JS: &str = include_str!("web/app.js");
 
 async fn index_page() -> Response {
+    let nonce = csp_nonce();
     let mut response = Html(
         INDEX_HTML
             .replace("/*{{CSS}}*/", INDEX_CSS)
-            .replace("/*{{JS}}*/", INDEX_JS),
+            .replace("/*{{JS}}*/", INDEX_JS)
+            .replace("{{NONCE}}", &nonce),
     )
     .into_response();
     // The HTML carries the whole UI. Do not let a browser keep an older build
     // in its heuristic cache after the executable is upgraded.
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let policy = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
+         img-src 'self' data:; connect-src 'self'; font-src 'self'; \
+         base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_bytes(policy.as_bytes()).expect("CSP header is ASCII"),
+    );
     response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_accepts_only_loopback_names() {
+        for host in [
+            "localhost",
+            "localhost:8080",
+            "LOCALHOST.",
+            "127.0.0.1",
+            "127.0.0.1:8080",
+            "127.1.2.3:9",
+            "[::1]",
+            "[::1]:8080",
+            "::1",
+        ] {
+            assert!(is_loopback_host(host), "expected loopback: {host}");
+        }
+        for host in [
+            "",
+            "evil.example",
+            "evil.example:8080",
+            "192.168.1.10:8080",
+            "8.8.8.8",
+            "[2001:db8::1]:8080",
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+            "[::1",
+        ] {
+            assert!(!is_loopback_host(host), "expected non-loopback: {host}");
+        }
+    }
+
+    #[test]
+    fn secret_eq_matches_exactly() {
+        assert!(secret_eq("", ""));
+        assert!(secret_eq("token", "token"));
+        assert!(!secret_eq("token", "Token"));
+        assert!(!secret_eq("token", "token "));
+        assert!(!secret_eq("token", "tok"));
+    }
+
+    #[tokio::test]
+    async fn index_page_sets_a_matching_nonce_policy() {
+        let response = index_page().await;
+        let policy = response
+            .headers()
+            .get("content-security-policy")
+            .expect("CSP header")
+            .to_str()
+            .expect("ASCII CSP")
+            .to_string();
+        assert!(policy.contains("default-src 'none'"));
+        assert!(policy.contains("frame-ancestors 'none'"));
+        assert!(policy.contains("script-src 'nonce-"));
+        assert!(policy.contains("style-src 'nonce-"));
+
+        let marker = "script-src 'nonce-";
+        let start = policy.find(marker).expect("script nonce") + marker.len();
+        let end = policy[start..].find('\'').expect("nonce terminator") + start;
+        let nonce = &policy[start..end];
+        assert_eq!(nonce.len(), 32);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("index body");
+        let html = String::from_utf8(body.to_vec()).expect("UTF-8 index");
+        assert!(html.contains(&format!("<style nonce=\"{nonce}\">")));
+        assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
+        assert!(!html.contains("{{NONCE}}"));
+    }
 }

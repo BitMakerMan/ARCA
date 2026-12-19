@@ -30,11 +30,18 @@ Arca is designed for a trusted local network and a single administrator.
   endpoints are read-only. They never write to a volume.
 - **Admin plane.** Administration lives behind a separate token
   (`[admin] token` or `ARCA_ADMIN_TOKEN`). A runner token does not grant admin
-  access. When no admin token is configured, admin routes are available only
-  from loopback.
+  access; when both tokens are configured, admin routes require both. When no
+  admin token is configured, admin routes are available only from loopback and
+  only with a loopback `Host`, so a DNS-rebinding page cannot reach them.
 - **Tokens.** The runner token is optional. It is accepted as
-  `Authorization: Bearer ...` or `?token=...`. Tokens are compared exactly and
-  are never logged.
+  `Authorization: Bearer ...` or `?token=...`. Tokens are compared in constant
+  time, are never logged, and the query form is a convenience for media players:
+  URLs can leak through history, logs and copied links.
+- **Browser hardening.** The UI is served with a nonce-based
+  `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
+  `Permissions-Policy`. Files from the archive are served under a CSP sandbox,
+  so an archived HTML or SVG document cannot run script in the Arca origin.
 - **No telemetry.** Arca does not call home. The UI loads no external assets.
 - **Downloads.** Remote content is fetched from the configured Hugging Face
   endpoint over TLS, verified by SHA256 and published atomically. Partial files
@@ -52,8 +59,31 @@ Arca is designed for a trusted local network and a single administrator.
 - Run the process as a dedicated user with read access to the volumes and write
   access only to the configuration directory.
 - Back up `config/` and the manifests before migrations.
-- Torrent sharing is not implemented. When it arrives it will be opt-in,
-  per-item and LAN-first.
+- Torrent sharing is opt-in and inert at startup. It binds no port and makes no
+  network request until an item is enabled and a session is started. The info
+  hash is the swarm capability; MSE/PE encryption is not peer authentication.
+  Keep discovery and wide-network reachability off unless you need them.
+
+## Residual risks
+
+No system can be guaranteed 100% secure. The current known residual risks are:
+
+- Arca speaks plain HTTP. On a LAN, traffic can be read or modified unless it is
+  behind a TLS-terminating reverse proxy.
+- The admin token is kept in browser `sessionStorage`. A successful script
+  injection in the Arca origin could read it; the CSP and the nonce-based UI
+  reduce that surface but do not make it impossible.
+- The `?token=` form of the runner token can leak through browser history,
+  proxy logs and copied links. Use the `Authorization` header for scripts.
+- `ringbuf 0.4.8` carries RUSTSEC-2026-0293. It is used through `librqbit-utp`
+  with `u8` elements, whose `Drop` cannot panic, so the vulnerable path is not
+  reachable here. `cargo-deny` records the exception and the reason.
+- `chrono 0.4.46` is unmaintained (RUSTSEC-2026-0543). There is no fixed release;
+  the dependency predates the sharing stack and is tracked for migration.
+- Rate limiting and resource-exhaustion protection are not global. A trusted-LAN
+  deployment is assumed; do not expose Arca directly to the Internet.
+- BitTorrent MSE/PE encryption obfuscates traffic but does not authenticate
+  peers. The info hash acts as the swarm capability.
 
 ## Out of scope
 

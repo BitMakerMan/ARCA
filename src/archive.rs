@@ -3,7 +3,7 @@ use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const MANIFEST_SCHEMA: u32 = 1;
 pub const DEFAULT_BUDGET_GB: f64 = 1600.0;
@@ -571,6 +571,51 @@ pub fn safe_id(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
         && value != "."
         && value != ".."
+        && !value.ends_with('.')
+        && !windows_reserved_name(value)
+}
+
+/// Windows device names (and their `name.ext` forms) are aliases for devices
+/// even inside a directory. They must never reach a filesystem write.
+fn windows_reserved_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or("");
+    let stem = stem.trim_end_matches([' ', '.']).to_ascii_lowercase();
+    if matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$"
+    ) {
+        return true;
+    }
+    if let Some(digit) = stem
+        .strip_prefix("com")
+        .or_else(|| stem.strip_prefix("lpt"))
+    {
+        // Windows also treats the superscript digits as device digits.
+        if matches!(
+            digit,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn safe_path_component(component: &str) -> bool {
+    if component == ".." {
+        return false;
+    }
+    if component
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    // Win32 drops trailing dots and spaces, so "a." and "a " alias "a".
+    if component.ends_with('.') || component.ends_with(' ') {
+        return false;
+    }
+    !windows_reserved_name(component)
 }
 
 pub fn safe_relative(path: &Path) -> bool {
@@ -579,8 +624,9 @@ pub fn safe_relative(path: &Path) -> bool {
     }
     let raw = path.to_string_lossy();
     // Validate both separators on every platform: a manifest written on Linux
-    // must not contain a Windows drive or UNC path that would become absolute
-    // when the archive is opened on Windows.
+    // must not contain a Windows drive, UNC path, alternate data stream or
+    // device name that would change meaning when the archive is opened on
+    // Windows.
     let normalized = raw.replace('\\', "/");
     if normalized.starts_with('/') {
         return false;
@@ -591,13 +637,17 @@ pub fn safe_relative(path: &Path) -> bool {
             return false;
         }
     }
-    Path::new(&normalized)
-        .components()
-        .all(|component| match component {
-            Component::Normal(value) => !value.is_empty(),
-            Component::CurDir => true,
-            _ => false,
-        })
+    let mut any = false;
+    for component in normalized.split('/') {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        if !safe_path_component(component) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 #[cfg(test)]
@@ -668,6 +718,54 @@ mod tests {
         assert!(!safe_relative(Path::new(r"\\server\share")));
         assert!(!safe_relative(Path::new(r"..\x")));
         assert!(!safe_relative(Path::new("")));
+    }
+
+    #[test]
+    fn path_guards_reject_windows_aliases() {
+        for path in [
+            "a:b",
+            "file.txt:stream",
+            "a/../b",
+            "CON",
+            "con.txt",
+            "AUX",
+            "NUL.log",
+            "COM1",
+            "com9.bin",
+            "LPT1",
+            "COM¹",
+            "lpt².txt",
+            "trailing.",
+            "trailing ",
+            "a/trailing ",
+            "control\x01name",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a<b",
+            "a>b",
+            "a\"b",
+            r"\\server\share",
+        ] {
+            assert!(!safe_relative(Path::new(path)), "expected unsafe: {path:?}");
+        }
+        for path in [
+            "01_modelli/x",
+            "a/b",
+            ".hidden",
+            "name with spaces",
+            "unicode-è",
+            "./a",
+            "a/",
+        ] {
+            assert!(safe_relative(Path::new(path)), "expected safe: {path:?}");
+        }
+        for id in ["CON", "con.txt", "COM1", "lpt9", "demo.", "demo.."] {
+            assert!(!safe_id(id), "expected unsafe id: {id:?}");
+        }
+        for id in ["demo", "a.b-c_d", "com0", "lpt10"] {
+            assert!(safe_id(id), "expected safe id: {id:?}");
+        }
     }
 
     #[test]
