@@ -142,7 +142,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path target/release/arcad.exe -DestinationPath "dist/$asset"
           $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $asset" | Out-File -FilePath "dist/$asset.sha256" -Encoding ascii
+          [IO.File]::WriteAllText("dist/$asset.sha256", "$hash  $asset`n", [System.Text.Encoding]::ASCII)
           Get-Item "dist/$asset", "dist/$asset.sha256" | Format-Table Name, Length
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
