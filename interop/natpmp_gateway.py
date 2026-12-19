@@ -216,6 +216,9 @@ class Forward:
                 continue
             except OSError:
                 break
+            if self.stopping.is_set():
+                client.close()
+                break
             threading.Thread(target=self.serve, args=(client,), daemon=True).start()
 
     def serve(self, client):
@@ -249,11 +252,15 @@ class Forward:
 
     def stop(self):
         self.stopping.set()
+        # On Linux, close() from another thread does not wake a thread blocked
+        # in accept(): the kernel keeps the socket in LISTEN until accept()
+        # returns, so a probe can still connect after cleanup. Wait for the
+        # accept loop to leave before closing the listening socket.
+        self.thread.join(timeout=1.0)
         try:
             self.listener.close()
         except OSError:
             pass
-        self.thread.join(timeout=0.05)
 
 
 def main():
