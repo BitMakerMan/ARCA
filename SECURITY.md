@@ -58,11 +58,25 @@ Arca is designed for a trusted local network and a single administrator.
 - Terminate TLS in a reverse proxy. Arca itself speaks plain HTTP.
 - Run the process as a dedicated user with read access to the volumes and write
   access only to the configuration directory.
-- Back up `config/` and the manifests before migrations.
+- On Linux, use the provided systemd unit. It runs as the unprivileged `arca`
+  user with `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
+  `NoNewPrivileges` and write access limited to the state directory and the
+  archive root. Do not run `arcad` as root to avoid permission problems.
+- Keep the mount guard enabled. The unit must not start when the archive disk is
+  absent; otherwise writes can land on the root filesystem and be hidden by the
+  later mount. `ARCA_ALLOW_UNMOUNTED=1` is a test-only installer option.
+- Protect `/etc/arca/arca.toml`, `/etc/arca/arca.env` and `/var/lib/arca/`.
+  They can contain runner, admin and Hugging Face tokens, job history and
+  provider credentials.
+- Back up the configuration and the manifests before migrations.
+- Verify release assets against the published SHA-256 before installing or
+  upgrading. The release workflow creates a draft for review, but the artifacts
+  are not yet cryptographically signed by a maintainer key.
 - Torrent sharing is opt-in and inert at startup. It binds no port and makes no
   network request until an item is enabled and a session is started. The info
   hash is the swarm capability; MSE/PE encryption is not peer authentication.
-  Keep discovery and wide-network reachability off unless you need them.
+  Keep discovery and wide-network reachability off unless you need them. Do not
+  share with untrusted peers until the Trust layer is implemented.
 
 ## Residual risks
 
@@ -84,6 +98,17 @@ No system can be guaranteed 100% secure. The current known residual risks are:
   deployment is assumed; do not expose Arca directly to the Internet.
 - BitTorrent MSE/PE encryption obfuscates traffic but does not authenticate
   peers. The info hash acts as the swarm capability.
+- Release artifacts carry SHA-256 checksums but are not signed with a maintainer
+  key. A compromise of the GitHub account or the release workflow could replace
+  both an asset and its checksum. Protected `main`, SHA-pinned CI actions, a
+  draft review and a second maintainer reduce but do not eliminate this risk.
+- The Linux installer verifies a downloaded binary against the release
+  `.sha256` file. If `ARCA_SHA256` is not supplied for a local binary, the
+  installer trusts the local file; build from a reviewed checkout.
+- Real Raspberry Pi hardware validation, power-loss testing and restore testing
+  are release gates in `RELEASE.md`. Until the release issue records them, a
+  Raspberry Pi deployment is packaging-supported but not hardware-validated;
+  keep tested backups.
 
 ## Out of scope
 

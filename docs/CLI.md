@@ -1,13 +1,17 @@
 # Command reference
 
-Arca is the executable `arcad.exe`. All commands are available from the same
-binary; there is no separate daemon or worker process.
+Arca is the executable `arcad.exe` on Windows and `arcad` on Linux. All
+commands are available from the same binary; there is no separate daemon or
+worker process.
 
 ```text
 arcad.exe [GLOBAL OPTIONS] <COMMAND> [OPTIONS]
+arcad     [GLOBAL OPTIONS] <COMMAND> [OPTIONS]
 ```
 
-The default HTTP address is `http://127.0.0.1:8080`.
+The default HTTP address is `http://127.0.0.1:8080`. On a systemd installation
+the configuration is `/etc/arca/arca.toml` and the service runs as the `arca`
+user; see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 
 ## Global options
 

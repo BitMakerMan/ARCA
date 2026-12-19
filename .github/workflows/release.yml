@@ -1,0 +1,275 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    # Ubuntu 22.04 glibc 2.35 keeps the binary usable on Raspberry Pi OS
+    # Bookworm and Debian 12 (glibc 2.36). The package step enforces the ceiling
+    # so a runner upgrade cannot silently raise the requirement.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          asset="arcad-${version}-x86_64-unknown-linux-gnu.tar.gz"
+          max_glibc="$(readelf -V target/release/arcad \
+            | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -n1)"
+          echo "maximum required glibc: $max_glibc"
+          [[ "$(printf '%s\n' "$max_glibc" 2.36 | sort -V | tail -n1)" == "2.36" ]] \
+            || { echo "binary requires glibc $max_glibc, above the 2.36 ceiling" >&2; exit 1; }
+          mkdir -p dist
+          tar -C target/release -czf "dist/$asset" arcad
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          file target/release/arcad
+          ls -l "dist/$asset" "dist/$asset.sha256"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  linux-aarch64:
+    name: Linux aarch64
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Add target
+        run: rustup target add aarch64-unknown-linux-gnu
+
+      - name: Install cross
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: cross@0.2.5
+
+      - name: Build
+        run: cross build --locked --release --target aarch64-unknown-linux-gnu
+
+      - name: Smoke test under emulation
+        run: cross run --locked --release --target aarch64-unknown-linux-gnu -- --version
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          asset="arcad-${version}-aarch64-unknown-linux-gnu.tar.gz"
+          bin="target/aarch64-unknown-linux-gnu/release/arcad"
+          readelf -h "$bin" | grep -q 'AArch64'
+          max_glibc="$(readelf -V "$bin" \
+            | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -n1)"
+          echo "maximum required glibc: $max_glibc"
+          [[ "$(printf '%s\n' "$max_glibc" 2.36 | sort -V | tail -n1)" == "2.36" ]] \
+            || { echo "binary requires glibc $max_glibc, above the 2.36 ceiling" >&2; exit 1; }
+          mkdir -p dist
+          tar -C "$(dirname "$bin")" -czf "dist/$asset" arcad
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          file "$bin"
+          ls -l "dist/$asset" "dist/$asset.sha256"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-aarch64
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  windows-x86_64:
+    name: Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $asset = "arcad-$version-x86_64-pc-windows-msvc.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target/release/arcad.exe -DestinationPath "dist/$asset"
+          $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $asset" | Out-File -FilePath "dist/$asset.sha256" -Encoding ascii
+          Get-Item "dist/$asset", "dist/$asset.sha256" | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+
+  installer:
+    name: Linux installer bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Package installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          dir="arca-install-$version"
+          mkdir -p "dist/$dir/systemd"
+          cp packaging/linux/install.sh "dist/$dir/"
+          cp packaging/linux/uninstall.sh "dist/$dir/"
+          cp packaging/linux/arca.toml.example "dist/$dir/"
+          cp packaging/systemd/arcad.service.in "dist/$dir/systemd/"
+          chmod 0755 "dist/$dir/install.sh" "dist/$dir/uninstall.sh"
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+          rm -rf "dist/$dir"
+          (cd dist && sha256sum "$dir.tar.gz" > "$dir.tar.gz.sha256")
+          ls -l "dist/$dir.tar.gz" "dist/$dir.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft release
+    needs: [linux-x86_64, linux-aarch64, windows-x86_64, installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "*"
+          path: dist
+          merge-multiple: true
+
+      - name: Verify checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          found=0
+          for checksum in *.sha256; do
+            [[ -e "$checksum" ]] || continue
+            found=1
+            sha256sum -c "$checksum"
+          done
+          [[ "$found" == 1 ]] || { echo "no checksum files found" >&2; exit 1; }
+          find . -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS' -printf '%f\n' \
+            | sort | xargs -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          # Arca $GITHUB_REF_NAME
+
+          This is a **draft** release generated by CI. Do not publish it until
+          both maintainers have reviewed the assets, checksums and notes, as
+          required by RELEASE.md.
+
+          ## Assets
+
+          - \`arcad-*-x86_64-unknown-linux-gnu.tar.gz\` - Linux x86_64 binary
+          - \`arcad-*-aarch64-unknown-linux-gnu.tar.gz\` - Linux aarch64 binary
+          - \`arcad-*-x86_64-pc-windows-msvc.zip\` - Windows portable binary
+          - \`arca-install-*.tar.gz\` - Linux installer bundle
+          - \`SHA256SUMS\` - checksums for every asset
+
+          ## Verify
+
+          Linux and macOS:
+
+          \`\`\`console
+          sha256sum -c <asset>.sha256
+          \`\`\`
+
+          Windows PowerShell:
+
+          \`\`\`powershell
+          Get-FileHash .\<asset> -Algorithm SHA256
+          \`\`\`
+
+          ## Install
+
+          Linux and Raspberry Pi: see \`docs/INSTALL-LINUX.md\` in the repository
+          and the \`arca-install-*.tar.gz\` bundle. Windows: extract the zip and
+          run \`arcad.exe\`. The public catalog is read-only; sharing is opt-in
+          and disabled by default.
+
+          ## Known limitations
+
+          See \`RELEASE.md\`, \`SECURITY.md\` and \`CHANGELOG.md\` for the supported
+          scope, accepted risks and version-specific notes.
+
+          Do not claim Raspberry Pi hardware validation unless the release issue
+          records the physical test in RELEASE.md.
+          EOF
+
+      - name: Create or update draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$TAG" --json isDraft -q .isDraft)"
+            if [[ "$is_draft" != "true" ]]; then
+              echo "release $TAG is already published; refusing to modify it" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+            echo "updated draft release $TAG"
+          else
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "Arca $TAG" \
+              --notes-file release-notes.md \
+              dist/*
+            echo "created draft release $TAG"
+          fi

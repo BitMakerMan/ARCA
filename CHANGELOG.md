@@ -5,11 +5,12 @@ versioning.
 
 ## Unreleased
 
-Sharing hardening for the delivered swarm stack: fuzzing, a pinned external
-client matrix, bounded soak/scale evidence, crash/restart recovery, security
-review and an operator metrics surface. There is no manifest schema change, no
-public-plane route change, no new protocol feature and no packaging or version
-bump.
+Sharing hardening for the delivered swarm stack, plus Linux and Raspberry Pi
+systemd packaging: fuzzing, a pinned external client matrix, bounded soak/scale
+evidence, crash/restart recovery, security review, an operator metrics surface,
+an installer, a hardened unit and release automation. There is no manifest
+schema change, no public-plane route change and no new protocol feature. The
+version number is chosen at the release gate described in `RELEASE.md`.
 
 ### Added
 
@@ -29,6 +30,20 @@ bump.
   safety.
 - **Release evidence**: `specs/sharing-hardening/release-gate.md` assembles the
   parser, interop, soak, crash, security, observability and docs gates.
+- **Linux and Raspberry Pi packaging**: `packaging/linux/install.sh` and
+  `uninstall.sh`, a hardened `arcad.service` unit, an absolute-path
+  configuration example, and `docs/INSTALL-LINUX.md` covering ext4, `nofail`,
+  the mount guard, LAN/TLS exposure, upgrades, backups and uninstall.
+- **Release workflow**: tag-driven CI builds for Linux x86_64, Linux aarch64
+  and Windows x86_64, an installer bundle, per-asset SHA-256 files, a combined
+  `SHA256SUMS`, and a draft GitHub release for two-person review. Linux builds
+  are checked against a glibc 2.36 ceiling so Debian 12 and Raspberry Pi OS
+  Bookworm stay supported, and the x86_64 job builds on Ubuntu 22.04 rather
+  than linking against a newer glibc.
+- **Release plan**: `RELEASE.md` defines the Arca Local, Trust, Share and Public
+  phases, gates, test matrix, risk register and sign-off checklist.
+- **aarch64 CI check**: pull requests cross-build the Raspberry Pi target,
+  verify the resulting ELF architecture, and run `--version` under emulation.
 
 ### Fixed
 
@@ -53,6 +68,8 @@ bump.
   control characters.
 - Enforce `unsafe_code` denial in the library and binary; the only exception is
   the two Win32 console code-page calls on Windows.
+- Pin GitHub Actions by commit SHA and pin `cargo-fuzz` in CI, reducing the
+  supply-chain surface of the release and fuzz jobs.
 
 ### Known limitations
 
@@ -66,8 +83,13 @@ bump.
 - qBittorrent with client-forced encryption was observed to stall against Arca
   `require` in an exploratory run. It is outside the 16 required cells, where
   the Arca encryption mode is the required axis.
-- Packaging (Docker/Linux image, Windows service) and new protocol features
-  remain out of scope.
+- A Windows service installer and Docker images remain out of scope.
+- Real Raspberry Pi hardware validation with a 10 TB HDD, a power-loss test and
+  a restore test is a release gate in `RELEASE.md`, not a completed claim. The
+  installer and unit are tested on Linux x86_64 and the aarch64 binary is
+  cross-built in CI.
+- Sharing with untrusted peers is not supported until the Trust layer lands.
+  The runtime is opt-in, per-item and disabled by default.
 
 ## 0.2.5 - 2026-12-15
 

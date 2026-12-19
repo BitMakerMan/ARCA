@@ -34,6 +34,42 @@ adopted.
 no-argument launcher) creates `state\` and starts the server. Editing the TOML
 requires a restart.
 
+## Linux and Raspberry Pi layout
+
+The Linux installer uses absolute paths because the service has its own working
+directory:
+
+```text
+/usr/local/bin/arcad          executable, root-owned
+/etc/arca/arca.toml           configuration, root:arca, mode 0640
+/etc/arca/arca.env            optional service environment, root:arca, mode 0640
+/var/lib/arca/                state, cache, jobs and credentials
+/mnt/arca/archivio/           archive root on the data disk
+/etc/systemd/system/arcad.service
+```
+
+The unit runs as the unprivileged `arca` user with `ProtectSystem=strict`,
+`ProtectHome=read-only`, `PrivateTmp`, `NoNewPrivileges` and write access only
+to `/var/lib/arca` and the archive root. It also uses
+`RequiresMountsFor=` and `ConditionPathIsMountPoint=`. The service therefore
+does **not** start if the archive mount point is missing, which prevents writes
+to an empty mount directory that a later mount would hide.
+
+The installer writes `state_dir`, `cache` and the volume `root` as absolute
+paths. Keep them absolute when editing a service configuration. Relative paths
+would be resolved from `/etc/arca` under systemd, not from the archive.
+
+Useful commands:
+
+```console
+systemctl status arcad
+journalctl -u arcad -f
+sudo -u arca /usr/local/bin/arcad --config /etc/arca/arca.toml info
+```
+
+See [INSTALL-LINUX.md](INSTALL-LINUX.md) for disk preparation, the mount guard,
+TLS exposure, upgrades, backups and uninstall.
+
 ## Full TOML example
 
 ```toml
@@ -460,8 +496,12 @@ Back up:
 - `state\` (contains jobs, docs, curation, and provider credentials);
 - each volume's `manifest.json` and `00_meta\` directory.
 
-The model and dataset files can be re-downloaded or imported again, but the
-manifest and locks are what define the archive. Keep them together.
+On the Linux service layout the same files are `/etc/arca/arca.toml`,
+`/var/lib/arca/` and `<volume>/manifest.json` plus `<volume>/00_meta/`. See
+[INSTALL-LINUX.md](INSTALL-LINUX.md#8-backup-and-restore) for a consistent
+stop-copy-start recipe. The model and dataset files can be re-downloaded or
+imported again, but the manifest and locks are what define the archive. Keep
+them together.
 
 ### Migrate a legacy archive
 

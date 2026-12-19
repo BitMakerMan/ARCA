@@ -209,7 +209,7 @@ select-all and one job per item, inherited provenance, and live hash/copy
 progress with a queue view are implemented. Ollama bundle import and
 multi-location deduplication are not.
 
-### Phase 5 — Single package and service (partial)
+### Phase 5 — Single package and service (partial: Linux done)
 
 - No runtime or external script next to the executable: no Python, venv, or
   `.ps1`. Development scripts stay in the repository and are not needed for
@@ -226,8 +226,13 @@ multi-location deduplication are not.
 enough.
 
 Status: the single Windows executable with the static CRT is done, as are
-manifest backups and the single-writer lock. Windows service installation,
-Docker/Linux packaging, and metrics are not implemented.
+manifest backups and the single-writer lock. Linux and Raspberry Pi packaging
+is implemented in `packaging/linux`, `packaging/systemd` and
+`docs/INSTALL-LINUX.md`: an installer, an uninstaller, a hardened systemd unit,
+a mount-point guard, a configuration example and a release workflow. A Windows
+service installer, Docker images and general server metrics are not
+implemented. See `RELEASE.md` for the release gates, including the pending
+real-hardware Raspberry Pi validation.
 
 ### Phase 6 — Torrent between Arca instances (final phase, last)
 
@@ -256,8 +261,13 @@ Design constraints to respect **now**:
 Do not implement this now. First Arca must be a single, portable, reliable
 engine with complete import, planning, and documentation.
 
-Status: not implemented. The lock format already reserves `piece_size` and
-`pieces`.
+Status: the opt-in sharing runtime, per-item controls, discovery, transport,
+admin status/metrics and the web UI exist in the tree and are disabled by
+default. The Trust layer (content roots, signed locks, `.arcalink`, trust
+policy, verification before use and quarantine) is not implemented, so sharing
+with untrusted peers is not supported yet. The lock format already reserves
+`piece_size` and `pieces`. The first release remains Arca Local; see
+`RELEASE.md`.
 
 ---
 
@@ -346,11 +356,18 @@ independent of the phase order: Phase 6 remains the final phase.
 - **Phase 4 in progress:** adoption, single-folder import, local folder browser,
   read-only source scanning, and bulk archive import with inherited provenance
   are available.
-- **Phase 5 partial:** single executable, static CRT, manifest backups, and
-  single-writer protection. Service and container packaging are pending.
-- **Phase 6 not started.**
-- **0.3.0 planned:** Italian/English interface switch and bilingual generated
-  documentation, with per-language review. Not available in 0.2.x.
+- **Phase 5 partial:** single executable, static CRT, manifest backups,
+  single-writer protection, and Linux/Raspberry Pi systemd packaging with an
+  installer, a hardened unit, a mount guard and a release workflow. A Windows
+  service installer, Docker images and general server metrics are pending.
+- **Phase 6 runtime implemented, not release-supported:** opt-in, per-item
+  BitTorrent-compatible v1 transport with piece hashes and `ut_metadata`,
+  discovery, admin controls and metrics, disabled by default. The Trust layer is
+  the gate before sharing with untrusted peers; see `RELEASE.md`.
+- **Bilingual milestone planned:** Italian/English interface switch and
+  bilingual generated documentation, with per-language review. Not available in
+  0.2.x. Its version depends on the first-release decision in `RELEASE.md`
+  (0.3.0 for bilingual, or 0.4.0 if the local release takes 0.3.0).
 
 ## Engines model picker (implemented in 0.2.1)
 
@@ -422,6 +439,6 @@ No pull, delete, or model change was run on the runner. Keep Arca bound to
 - Manifest: full editing from the **Manifest** tab (add, edit, retire, preview,
   budget, backup, audit) and bulk download or verification from **Plan &
   operations** are already available.
-- Sharing: decided as opt-in and per item, in the final phase. Still to choose
-  between BitTorrent v2 and a dedicated Arca protocol, keeping files
-  content-addressed.
+- Sharing: resolved as opt-in and per item, using a BitTorrent-compatible v1
+  wire with content hashes persisted in locks. A public sharing plane waits for
+  the Trust layer; see `RELEASE.md`.

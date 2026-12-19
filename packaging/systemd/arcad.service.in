@@ -1,0 +1,51 @@
+[Unit]
+Description=Arca model archive server
+Documentation=https://github.com/BitMakerMan/ARCA
+After=network-online.target
+Wants=network-online.target
+# ARCA_MOUNT_GUARD_BEGIN
+# Never start with an unmounted archive disk: the empty mount point would
+# receive writes that the later mount hides. The installer removes this block
+# only for an explicit root-filesystem or test-only install.
+RequiresMountsFor=@ARCA_DATA_DIR@
+ConditionPathIsMountPoint=@ARCA_MOUNT_POINT@
+# ARCA_MOUNT_GUARD_END
+
+[Service]
+Type=simple
+User=@ARCA_USER@
+Group=@ARCA_GROUP@
+WorkingDirectory=@ARCA_STATE_DIR@
+ExecStart=@ARCA_BIN@ --config @ARCA_CONFIG@ serve
+EnvironmentFile=-@ARCA_ENV_FILE@
+Environment=RUST_LOG=arcad=info,tower_http=warn
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=65536
+
+# Keep the service unprivileged and make the host read-only except for the
+# archive and the state/cache directory. ReadWritePaths is applied after
+# ProtectSystem/ProtectHome, so these two paths remain writable.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RemoveIPC=true
+ReadWritePaths=@ARCA_STATE_DIR@ @ARCA_DATA_DIR@
+
+[Install]
+WantedBy=multi-user.target
