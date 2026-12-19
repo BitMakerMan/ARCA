@@ -9,6 +9,10 @@ Arca is pre-1.0. Security fixes land on the latest release line.
 | 0.2.x | Yes |
 | Earlier | No |
 
+Supported platforms and their validation status are listed in
+[docs/PLATFORMS.md](docs/PLATFORMS.md). A platform marked as packaging-supported
+but not hardware-validated is not covered by a hardware security claim.
+
 ## Reporting a vulnerability
 
 Please do not open a public issue for a vulnerability. Use GitHub's private

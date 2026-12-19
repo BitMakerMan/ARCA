@@ -68,6 +68,11 @@ is refused so that downloads and manifest edits cannot overlap.
 
 The window is the server console. Keep it open while Arca is running.
 
+The portable executable is the supported Windows path. There is no Windows
+service installer or MSI in this release; the current status and the
+requirements for a future service are in
+[packaging/windows/README.md](packaging/windows/README.md).
+
 ### CLI
 
 ```powershell
@@ -110,7 +115,9 @@ sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
 The full guide covers disk preparation, ext4, `nofail`, the mount guard, LAN
 and TLS exposure, upgrades, backups and uninstall:
 [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md). The release gates and the
-hardware-validation status are in [RELEASE.md](RELEASE.md).
+hardware-validation status are in [RELEASE.md](RELEASE.md). The official
+support matrix, including Windows and unsupported combinations, is in
+[docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## Portable layout
 
@@ -370,7 +377,7 @@ is embedded in the binary with `include_str!`, so there is no Node.js or static
 asset build step.
 
 ```powershell
-cargo build --release
+cargo build --locked --release
 cargo test
 .\build.ps1
 ```
@@ -397,6 +404,7 @@ packaging and a Windows service installer remain on the roadmap.
 | [docs/CLI.md](docs/CLI.md) | Complete command reference, import modes, plan/download/verify behavior |
 | [docs/API.md](docs/API.md) | Public API, Hugging Face compatibility, admin endpoints, authentication |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | TOML reference, tokens, volumes, budget, state, data layout, operations |
+| [docs/PLATFORMS.md](docs/PLATFORMS.md) | Official Windows, Linux and Raspberry Pi support matrix, branch and version policy |
 | [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) | Linux and Raspberry Pi installation, HDD setup, systemd, upgrades, backups |
 | [docs/SHARING.md](docs/SHARING.md) | Opt-in sharing operations, discovery and limits |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
@@ -414,13 +422,18 @@ serving, the Hugging Face-compatible API, the read-only public server, the admin
 console, job queue, documentation pipeline, the folder browser, and an opt-in
 sharing runtime.
 
+One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
+support status and the evidence behind it are in
+[docs/PLATFORMS.md](docs/PLATFORMS.md).
+
 Not implemented yet:
 
 1. Ollama bundle import from local blobs and manifests.
 2. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-3. A Windows service installer and Docker images. Linux/Raspberry Pi systemd
-   packaging is in this release candidate.
+3. A Windows service installer and Docker images. The Windows path is
+   portable-only; the Linux/Raspberry Pi systemd packaging is in this release
+   candidate. See [packaging/windows/README.md](packaging/windows/README.md).
 4. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
    descriptor, trust policy, verification before use and quarantine.
 5. A supported public sharing plane. The sharing runtime exists and is opt-in,

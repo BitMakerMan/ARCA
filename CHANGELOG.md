@@ -45,6 +45,18 @@ version number is chosen at the release gate described in `RELEASE.md`.
 - **aarch64 CI check**: pull requests cross-build the Raspberry Pi target,
   verify the resulting ELF architecture, and run `--version` on a native arm64
   runner.
+- **Platform support matrix**: `docs/PLATFORMS.md` defines the supported
+  Windows, Linux and Raspberry Pi combinations, the status and evidence for
+  each, the single-version/single-branch policy and the requirements for adding
+  a platform.
+- **Windows packaging notes**: `packaging/windows/README.md` documents the
+  portable executable as the supported Windows path and the requirements for a
+  future service installer.
+
+### Changed
+
+- `build.ps1` now uses `cargo build --locked`, matching `build.sh` and the
+  committed `Cargo.lock`.
 
 ### Fixed
 
@@ -84,7 +96,9 @@ version number is chosen at the release gate described in `RELEASE.md`.
 - qBittorrent with client-forced encryption was observed to stall against Arca
   `require` in an exploratory run. It is outside the 16 required cells, where
   the Arca encryption mode is the required axis.
-- A Windows service installer and Docker images remain out of scope.
+- A Windows service installer and Docker images remain out of scope. The
+  portable executable is the only supported Windows path; the future service
+  requirements are in `packaging/windows/README.md`.
 - Real Raspberry Pi hardware validation with a 10 TB HDD, a power-loss test and
   a restore test is a release gate in `RELEASE.md`, not a completed claim. The
   installer and unit are tested on Linux x86_64 and the aarch64 binary is

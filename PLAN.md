@@ -229,10 +229,11 @@ Status: the single Windows executable with the static CRT is done, as are
 manifest backups and the single-writer lock. Linux and Raspberry Pi packaging
 is implemented in `packaging/linux`, `packaging/systemd` and
 `docs/INSTALL-LINUX.md`: an installer, an uninstaller, a hardened systemd unit,
-a mount-point guard, a configuration example and a release workflow. A Windows
-service installer, Docker images and general server metrics are not
-implemented. See `RELEASE.md` for the release gates, including the pending
-real-hardware Raspberry Pi validation.
+a mount-point guard, a configuration example and a release workflow. The
+official support matrix is in `docs/PLATFORMS.md`. A Windows service installer,
+Docker images and general server metrics are not implemented. See `RELEASE.md`
+for the release gates, including the pending real-hardware Raspberry Pi
+validation.
 
 ### Phase 6 — Torrent between Arca instances (final phase, last)
 

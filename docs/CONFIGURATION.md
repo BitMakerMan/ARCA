@@ -68,7 +68,8 @@ sudo -u arca /usr/local/bin/arcad --config /etc/arca/arca.toml info
 ```
 
 See [INSTALL-LINUX.md](INSTALL-LINUX.md) for disk preparation, the mount guard,
-TLS exposure, upgrades, backups and uninstall.
+TLS exposure, upgrades, backups and uninstall, and [PLATFORMS.md](PLATFORMS.md)
+for the support matrix and pending hardware gates.
 
 ## Full TOML example
 

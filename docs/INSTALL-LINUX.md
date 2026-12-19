@@ -458,6 +458,7 @@ supported packaging with pending hardware evidence, and keep backups.
 
 ## See also
 
+- [PLATFORMS.md](PLATFORMS.md) - official support matrix and pending gates
 - [RELEASE.md](../RELEASE.md) - release phases, gates and checklist
 - [CONFIGURATION.md](CONFIGURATION.md) - TOML reference and operations
 - [SECURITY.md](../SECURITY.md) - security model and residual risks

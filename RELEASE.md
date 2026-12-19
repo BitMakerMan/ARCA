@@ -114,6 +114,10 @@ number.
 ## Release model
 
 - `main` is protected. Every change arrives through a pull request.
+- One `main` and one project version cover Windows, Linux and Raspberry Pi.
+  Platform-specific code lives behind `cfg` gates and in `packaging/`; there are
+  no per-platform branches or versions. The matrix and policy are in
+  `docs/PLATFORMS.md`.
 - A release is built from a commit on protected `main`, never from a feature
   branch or a developer machine.
 - The release workflow creates a **draft** GitHub release. A maintainer reviews
@@ -278,6 +282,8 @@ audit, and the release notes must not imply one.
 ### G6 - Documentation and support
 
 - `README.md` matches the actual install paths and platform support.
+- `docs/PLATFORMS.md` matches the support matrix, including unsupported
+  combinations and pending hardware evidence.
 - `docs/INSTALL-LINUX.md` covers disk preparation, mount guard, upgrade,
   backup, uninstall and troubleshooting.
 - `docs/CONFIGURATION.md` covers Linux paths, service operation and tokens.
