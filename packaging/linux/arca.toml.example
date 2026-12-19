@@ -1,0 +1,53 @@
+# Arca configuration for a Linux service installation.
+#
+# The installer writes a completed copy to /etc/arca/arca.toml with generated
+# tokens. This example is for manual installs and for reviewing the schema.
+# Keep the real file private: it can contain runner, admin and HF tokens.
+#
+# Paths in this file are absolute, because the service runs with its own
+# working directory and must never depend on where it was started.
+
+[server]
+bind = "127.0.0.1:8080"
+token = "<RUNNER-TOKEN>"
+refresh_secs = 30
+cache = "/var/lib/arca/arca-index.json"
+
+[admin]
+token = "<ADMIN-TOKEN>"
+state_dir = "/var/lib/arca"
+
+[engine]
+hf_endpoint = "https://huggingface.co"
+hf_token = ""
+hf_token_env = "HF_TOKEN"
+download_jobs = 4
+reserve_gb = 50.0
+
+[[volumes]]
+id = "archivio"
+root = "/mnt/arca/archivio"
+read_only = false
+
+# Sharing is opt-in and disabled by default. Do not enable this block until
+# you have read docs/SHARING.md and docs/INSTALL-LINUX.md.
+#
+# [sharing]
+# enabled = true
+# mode = "lan"
+# protocol = "tcp+utp"
+# encryption = "prefer"
+# listen = "0.0.0.0:6881"
+# peers = []
+# max_sessions = 4
+# max_connections = 64
+# upload_slots = 8
+#
+# [sharing.discovery.dns_seed]
+# enabled = false
+#
+# [sharing.discovery.dht]
+# enabled = false
+#
+# [sharing.discovery.pex]
+# enabled = false

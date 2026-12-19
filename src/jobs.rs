@@ -273,8 +273,15 @@ impl JobManager {
         self.sharing.cancel(requested)
     }
 
-    pub fn sharing_enable(&self, id: &str, mode: ItemMode) -> Result<()> {
-        self.sharing.enable(id, mode)
+    pub fn sharing_enable(
+        &self,
+        id: &str,
+        mode: ItemMode,
+        accept_license_risk: bool,
+    ) -> Result<()> {
+        self.sharing
+            .enable(id, mode, accept_license_risk)
+            .map(|_| ())
     }
 
     pub fn sharing_disable(&self, id: &str) -> Result<bool> {

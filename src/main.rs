@@ -231,6 +231,9 @@ enum ShareCommand {
         /// auto, download or seed
         #[arg(long, default_value = "auto")]
         mode: String,
+        /// Accept the license/redistribution risk for this item
+        #[arg(long)]
+        accept_license_risk: bool,
     },
     /// Opt an item out of sharing and stop its session
     Disable {
@@ -812,10 +815,17 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
     let manager =
         crate::sharing::manager::SharingManager::new(std::sync::Arc::new(config.clone()))?;
     match args.command {
-        ShareCommand::Enable { id, mode } => {
+        ShareCommand::Enable {
+            id,
+            mode,
+            accept_license_risk,
+        } => {
             let mode = crate::sharing::state::ItemMode::parse(&mode)?;
-            manager.enable(&id, mode)?;
+            let recorded = manager.enable(&id, mode, accept_license_risk)?;
             println!("Sharing enabled for {id} (mode {}).", mode.as_str());
+            if recorded {
+                println!("License risk acknowledged and recorded for this item.");
+            }
             println!("Sharing stays inert until you run `arcad share start`.");
         }
         ShareCommand::Disable { id } => {
@@ -896,6 +906,9 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
                     println!("[started] {} ({})", result.id, result.mode);
                 } else {
                     println!("[error] {}: {}", result.id, result.error);
+                }
+                for warning in &result.warnings {
+                    println!("  [warning] {warning}");
                 }
             }
             if !results.iter().any(|result| result.started) {
@@ -1011,12 +1024,20 @@ fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
         println!("Items:");
         for item in &status.items {
             println!(
-                "  {}  {}  mode={}{}",
+                "  {}  {}  mode={}{}{}",
                 item.id,
                 if item.enabled { "on " } else { "off" },
                 item.mode,
-                if item.active { "  active" } else { "" }
+                if item.active { "  active" } else { "" },
+                if item.license_ack {
+                    "  license-risk-accepted"
+                } else {
+                    ""
+                }
             );
+            for warning in &item.warnings {
+                println!("    [warning] {warning}");
+            }
         }
     }
     if !status.sessions.is_empty() {

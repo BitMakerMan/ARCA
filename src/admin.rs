@@ -80,6 +80,10 @@ fn bad(message: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
+fn conflict(value: Value) -> Response {
+    (StatusCode::CONFLICT, Json(value)).into_response()
+}
+
 fn internal(message: impl std::fmt::Display) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1548,8 +1552,40 @@ async fn sharing_enable(State(state): State<AppState>, Json(body): Json<Value>) 
         Ok(mode) => mode,
         Err(err) => return bad(format!("{err:#}")),
     };
+    let accept_license_risk = body
+        .get("accept_license_risk")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     for id in &ids {
-        if let Err(err) = state.jobs.sharing_enable(id, mode) {
+        if let Err(err) = state.jobs.sharing_enable(id, mode, accept_license_risk) {
+            if let Some(ack) = err.downcast_ref::<crate::sharing::policy::LicenseAckRequired>() {
+                return conflict(json!({
+                    "error": "license_ack_required",
+                    "message": ack.to_string(),
+                    "item": {
+                        "id": id,
+                        "license": &ack.facts.license,
+                        "gated": ack.facts.gated,
+                        "redistributable": ack.facts.redistribution,
+                        "fingerprint": &ack.facts.fingerprint,
+                        "warnings": &ack.warnings,
+                    },
+                }));
+            }
+            if let Some(block) = err.downcast_ref::<crate::sharing::policy::SharingBlocked>() {
+                return conflict(json!({
+                    "error": "sharing_blocked",
+                    "message": block.to_string(),
+                    "item": {
+                        "id": id,
+                        "license": &block.facts.license,
+                        "gated": block.facts.gated,
+                        "redistributable": block.facts.redistribution,
+                        "fingerprint": &block.facts.fingerprint,
+                        "warnings": &block.warnings,
+                    },
+                }));
+            }
             return bad(format!("{err:#}"));
         }
     }
@@ -1724,12 +1760,22 @@ mod metrics_tests {
                     enabled: true,
                     mode: "auto".to_string(),
                     active: true,
+                    license: "mit".to_string(),
+                    gated: false,
+                    redistributable: "allowed".to_string(),
+                    license_ack: true,
+                    warnings: Vec::new(),
                 },
                 ShareItemStatus {
                     id: "idle-item-9c1".to_string(),
                     enabled: false,
                     mode: "auto".to_string(),
                     active: false,
+                    license: String::new(),
+                    gated: false,
+                    redistributable: "unknown".to_string(),
+                    license_ack: false,
+                    warnings: Vec::new(),
                 },
             ],
             sessions: vec![

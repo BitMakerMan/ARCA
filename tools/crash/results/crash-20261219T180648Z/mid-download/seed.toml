@@ -1,0 +1,26 @@
+[[volumes]]
+id = "main"
+root = "seed/archive"
+
+[admin]
+state_dir = "seed-state"
+
+[sharing]
+enabled = true
+mode = "lan"
+protocol = "tcp"
+encryption = "disable"
+listen = "127.0.0.1:57801"
+peers = []
+max_sessions = 2
+max_connections = 16
+upload_slots = 4
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.discovery.dht]
+enabled = false
+
+[sharing.discovery.pex]
+enabled = false

@@ -23,7 +23,7 @@ them. The LLM never writes directly to the manifest, locks, or archive files.
 
 ```text
 runner 1 ─┐
-runner 2 ─┼── HTTP ──→ arcad.exe
+runner 2 ─┼── HTTP ──→ arcad(.exe)
 runner 3 ─┘              ├── catalog and files from locks
                          ├── admin plane (localhost or admin token)
                          └── volumes: local archive, additional disks
@@ -33,8 +33,8 @@ runner 3 ─┘              ├── catalog and files from locks
 
 - **One executable.** The HTTP server, web UI, Hugging Face downloader,
   indexing, documentation pipeline, and admin console are compiled into
-  `arcad.exe`. There is no Python, Node.js, database, or Visual C++
-  Redistributable requirement.
+  `arcad.exe` on Windows and `arcad` on Linux. There is no Python, Node.js,
+  database, or Visual C++ Redistributable requirement.
 - **Empty by design.** Arca does not ship a catalog and does not scan disks on
   its own. A volume is used only after it is configured or adopted.
 - **Verifiable content.** A lock is written only after the files have been
@@ -55,9 +55,9 @@ runner 3 ─┘              ├── catalog and files from locks
 
 ### Windows: double-click
 
-Download `arcad.exe` from the
-[latest release](https://github.com/BitMakerMan/ARCA/releases/latest) and
-verify it against the published `arcad.exe.sha256`. The executable is
+Download `arcad-<version>-x86_64-pc-windows-msvc.zip` from the
+[latest release](https://github.com/BitMakerMan/ARCA/releases/latest), verify it
+against the published `.sha256` file, and extract `arcad.exe`. The executable is
 self-contained.
 
 Double-click `arcad.exe`. On first run it creates `config\arca.toml`,
@@ -67,6 +67,11 @@ launcher tries the next ports. A second instance using the same configuration
 is refused so that downloads and manifest edits cannot overlap.
 
 The window is the server console. Keep it open while Arca is running.
+
+The portable executable is the supported Windows path. There is no Windows
+service installer or MSI in this release; the current status and the
+requirements for a future service are in
+[packaging/windows/README.md](packaging/windows/README.md).
 
 ### CLI
 
@@ -91,6 +96,37 @@ To place the archive on another disk, pass `--data-dir` during initialization:
 ```powershell
 .\arcad.exe init --config .\config\arca.toml --data-dir E:\arca-data
 ```
+
+### Linux and Raspberry Pi
+
+Linux and Raspberry Pi use a systemd service and a dedicated `arca` account.
+The installer creates `/etc/arca/arca.toml`, `/var/lib/arca`, the archive root
+and the hardened `arcad.service` unit. It refuses to install while the archive
+mount point is missing, so an unmounted 10 TB disk cannot receive data that the
+later mount would hide.
+
+```console
+# Replace X.Y.Z with the version on the Releases page.
+VERSION=vX.Y.Z
+curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
+curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
+sha256sum -c "arca-install-${VERSION#v}.tar.gz.sha256"
+tar -xzf "arca-install-${VERSION#v}.tar.gz"
+cd "arca-install-${VERSION#v}"
+sudo ARCA_VERSION="$VERSION" ./install.sh
+```
+
+The installer downloads the matching `x86_64` or `aarch64` binary and verifies
+its checksum before replacing anything. To build from source instead, use
+`./build.sh` and pass `ARCA_BINARY=target/release/arcad` to the installer.
+
+The full guide covers disk preparation, ext4, `nofail`, the mount guard, LAN
+and TLS exposure, upgrades, backups and uninstall:
+[docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md). The release gates and the
+hardware-validation status are in [RELEASE.md](RELEASE.md); recorded results
+are in [docs/VALIDATION.md](docs/VALIDATION.md). The official support matrix,
+including Windows and unsupported combinations, is in
+[docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## Portable layout
 
@@ -333,11 +369,18 @@ The compatible routes and their exact behavior are documented in
 - **Arca serves plain HTTP.** There is no built-in TLS. Do not expose it to the
   Internet without a TLS-terminating reverse proxy and authentication.
 - **Licenses still apply.** Model licenses, dataset terms, and gated-repository
-  rules remain in force on a LAN. Arca does not bypass gating.
+  rules remain in force on a LAN. Arca does not bypass gating. Sharing blocks
+  items marked non-redistributable, blocks gated/conditional/undeclared items in
+  wide mode, and requires an explicit per-item acknowledgement before seeding
+  them on a LAN. See [docs/SHARING.md](docs/SHARING.md).
 - **Query-string tokens are a convenience.** They can leak through browser
   history and copied links; scripts should use the `Authorization` header.
 - **The LLM cannot write the archive.** It produces proposals; code validates
   them and a human approves them.
+- **Sharing is opt-in and off by default.** Enabling it is a per-item operator
+  action; no listener or discovery traffic starts otherwise. Sharing with
+  untrusted peers is not supported until the Trust layer in
+  [RELEASE.md](RELEASE.md) is complete.
 
 ## Build from source
 
@@ -346,18 +389,26 @@ is embedded in the binary with `include_str!`, so there is no Node.js or static
 asset build step.
 
 ```powershell
-cargo build --release
+cargo build --locked --release
 cargo test
 .\build.ps1
 ```
 
-`build.ps1` runs the release build and leaves the executable at
-`target\release\arcad.exe`. Nothing in the project directory is copied into a
-distribution; copy only the executable to start a portable instance. On
-Windows the binary uses the static CRT and does not require the Visual C++
-Redistributable.
+```bash
+./build.sh
+```
 
-Docker and Linux packaging are on the roadmap, not part of the current release.
+`build.ps1` and `build.sh` run the locked release build and leave the executable
+at `target\release\arcad.exe` or `target/release/arcad`. Nothing in the project
+directory is copied into a distribution; for Windows, copy only the executable
+to start a portable instance. On Windows the binary uses the static CRT and
+does not require the Visual C++ Redistributable. On Linux, use the installer
+above so the service, paths and permissions are created correctly.
+
+Linux and Raspberry Pi packaging is included in 0.2.6; recorded
+validation is in [docs/VALIDATION.md](docs/VALIDATION.md) and the remaining
+release gates are in [RELEASE.md](RELEASE.md). Docker packaging and a Windows
+service installer remain on the roadmap.
 
 ## Documentation
 
@@ -366,33 +417,58 @@ Docker and Linux packaging are on the roadmap, not part of the current release.
 | [docs/CLI.md](docs/CLI.md) | Complete command reference, import modes, plan/download/verify behavior |
 | [docs/API.md](docs/API.md) | Public API, Hugging Face compatibility, admin endpoints, authentication |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | TOML reference, tokens, volumes, budget, state, data layout, operations |
+| [docs/PLATFORMS.md](docs/PLATFORMS.md) | Official Windows, Linux and Raspberry Pi support matrix, branch and version policy |
+| [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) | Linux and Raspberry Pi installation, HDD setup, systemd, upgrades, backups |
+| [docs/SHARING.md](docs/SHARING.md) | Opt-in sharing operations, licence guardrails, discovery and limits |
+| [docs/DISCOVERY.md](docs/DISCOVERY.md) | Opt-in DNS, DHT and PEX discovery configuration |
+| [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
+| [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
+| [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.2.6, operator surface and known limitations |
+| [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
+| [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
 
-The current release is **0.2.5**. It includes the empty-start portable layout,
+The current release is **0.2.6**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
 archive adoption, bulk import from a read-only source scan, multi-volume
-serving, the Hugging Face-compatible API, the read-only public server, the admin
-console, job queue, documentation pipeline, and the folder browser.
+serving, the Hugging Face-compatible API, the read-only public server, the
+admin console, job queue, documentation pipeline, the folder browser, Linux and
+Raspberry Pi systemd packaging, and an opt-in sharing runtime with
+manifest-based redistribution guardrails.
+
+One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
+support status and the evidence behind it are in
+[docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
+[docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64, the Docker
+interoperability and crash-recovery matrices, and the native arm64 smoke pass;
+the physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak
+gates remain open and are not claimed.
 
 Not implemented yet:
 
 1. Ollama bundle import from local blobs and manifests.
 2. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-3. Windows service installation and Docker/Linux packaging.
-4. Opt-in LAN torrent sharing between Arca instances, as the final phase:
-   per-item sharing flags, only complete and verified items, and piece hashes
-   compatible with existing locks.
+3. A Windows service installer and Docker images. The Windows path is
+   portable-only; the Linux/Raspberry Pi systemd packaging is included in this
+   release. See [packaging/windows/README.md](packaging/windows/README.md).
+4. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
+   descriptor, trust policy, verification before use and quarantine.
+5. A supported public sharing plane. The sharing runtime exists and is opt-in,
+   per-item and disabled by default, but it is not release-supported for
+   untrusted peers until the Trust layer is complete.
 
-The next milestone, **0.3.0**, is planned, not available in 0.2.x: a full
+The next feature milestone is planned, not available in 0.2.x: a full
 Italian/English interface switch and bilingual generated documentation, with
-per-language review in the admin console.
+per-language review in the admin console. Its version is **0.3.0**; the version
+decision is recorded in [RELEASE.md](RELEASE.md).
 
 New items continue to come from Hugging Face, local imports, and adopted
-archives. Sharing will be an additional source, never the only one.
+archives. Sharing is an additional source, never the only one.
 
 ## Contributing
 

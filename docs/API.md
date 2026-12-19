@@ -273,7 +273,7 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
 | `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. |
 | `GET` | `/sharing/metrics` | Prometheus/OpenMetrics text for the sharing runtime. |
-| `POST` | `/sharing/enable` | Opt an item in; `{"id":"demo","mode":"auto"}`; mode is `auto`, `seed`, or `download`. |
+| `POST` | `/sharing/enable` | Opt an item in; `{"id":"demo","mode":"auto","accept_license_risk":false}`; mode is `auto`, `seed`, or `download`. Returns `409 license_ack_required` or `409 sharing_blocked` when policy refuses it. |
 | `POST` | `/sharing/disable` | Opt an item out; `{"id":"demo"}`. |
 | `POST` | `/sharing/start` | Start one item (`{"id":"demo"}`) or every opted-in item (`{}`). |
 | `POST` | `/sharing/stop` | Stop one session or all sessions. |
@@ -523,6 +523,15 @@ exposes the same controls as the CLI; the full runtime contract is in
 `mode` defaults to `auto`: seed when the files are present, download when the
 item has a lock with piece metainfo and needs pieces. `seed` requires complete
 verified files; `download` requires a writable volume and existing metainfo.
+`enable` also evaluates the manifest licence policy. A gated, conditional,
+undeclared or otherwise unverified item needs `"accept_license_risk": true` on
+a LAN and is refused in wide mode; an item marked `redistributable = false` is
+always refused. The policy gate applies only when the opt-in may seed:
+`"mode":"download"` is never refused, and `"mode":"auto"` is treated as seed
+only when a lock with complete files already exists. A missing acknowledgement returns `409` with
+`{"error":"license_ack_required","item":{...}}`; a hard block returns `409` with
+`{"error":"sharing_blocked","item":{...}}`. The same check runs again before
+seeding starts, so a later manifest change cannot reuse an old acknowledgement.
 Every control route accepts `id` for one item or `ids` for several; `enable`
 and `disable` require at least one. Omitting both from `start`, `stop`, `pause`,
 `cancel`, or `resume` applies the action to every opted-in item or active

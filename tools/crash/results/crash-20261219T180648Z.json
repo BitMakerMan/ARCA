@@ -1,0 +1,362 @@
+{
+  "schema": 1,
+  "tool": "arca-crash",
+  "started_at": "2026-12-19T18:06:48+00:00",
+  "finished_at": "2026-12-19T18:07:18+00:00",
+  "arca_version": "arcad 0.2.6",
+  "environment": {
+    "platform": "linux",
+    "python": "3.12.3",
+    "docker": "29.1.3"
+  },
+  "configuration": {
+    "arcad": "/work/target/debug/arcad",
+    "scenarios": [
+      "before-mapping",
+      "after-mapping",
+      "mid-download",
+      "after-pieces",
+      "during-lock-write",
+      "during-shutdown"
+    ],
+    "startup_timeout_secs": 60.0,
+    "state_timeout_secs": 90.0,
+    "hard_timeout_secs": 900.0,
+    "large_fixture_files": 4096,
+    "large_fixture_file_bytes": 1024,
+    "arca_image": "paketobuildpacks/ubuntu-noble-run-tiny:0.0.174@sha256:405f16b1fd888319ee474bc43c6ecb1cd5c050e4d90379d4e96099f33e3ecc5c"
+  },
+  "results": [
+    {
+      "kill_point": "before-mapping",
+      "signal": "SIGKILL",
+      "started_at": "2026-12-19T18:06:48+00:00",
+      "duration_secs": 9.97,
+      "observed_state": {
+        "mapping_present": false,
+        "adds": 0,
+        "deletes": 0,
+        "forwarded_connections": 0,
+        "mappings": [],
+        "artifact": "gateway-before-kill.json",
+        "add_sleeping": true
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "before-mapping/scenario.log",
+        "gateway_log": "before-mapping/gateway.log",
+        "result": "before-mapping/result.json"
+      },
+      "final_state": {
+        "mapping_present": false,
+        "adds": 1,
+        "deletes": 1,
+        "forwarded_connections": 0,
+        "mappings": [],
+        "artifact": "gateway-after-cleanup.json"
+      },
+      "details": {
+        "listen_port": 35103,
+        "verified_files": 4,
+        "verified_pieces": 2,
+        "verified_bytes": 524288
+      },
+      "finished_at": "2026-12-19T18:06:58+00:00"
+    },
+    {
+      "kill_point": "after-mapping",
+      "signal": "SIGKILL",
+      "started_at": "2026-12-19T18:06:58+00:00",
+      "duration_secs": 5.47,
+      "observed_state": {
+        "mapping_present": true,
+        "adds": 1,
+        "deletes": 0,
+        "forwarded_connections": 0,
+        "mappings": [
+          "39871"
+        ],
+        "artifact": "gateway-at-kill.json"
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "after-mapping/scenario.log",
+        "gateway_log": "after-mapping/gateway.log",
+        "result": "after-mapping/result.json"
+      },
+      "final_state": {
+        "mapping_present": false,
+        "adds": 2,
+        "deletes": 2,
+        "forwarded_connections": 0,
+        "mappings": [],
+        "artifact": "gateway-after-cleanup.json"
+      },
+      "details": {
+        "listen_port": 39871,
+        "verified_files": 4,
+        "verified_pieces": 2,
+        "verified_bytes": 524288
+      },
+      "finished_at": "2026-12-19T18:07:04+00:00"
+    },
+    {
+      "kill_point": "mid-download",
+      "signal": "SIGKILL",
+      "started_at": "2026-12-19T18:07:04+00:00",
+      "duration_secs": 3.68,
+      "observed_state": {
+        "lock_present": false,
+        "lock_valid_shape": false,
+        "data_bytes": 262144,
+        "incomplete_present": true,
+        "incomplete_markers": [
+          "64656d6f-985cb6121abf4510dc583651d8b8d9772784ecc0.incomplete"
+        ],
+        "resume_present": true,
+        "resume_present_pieces": 1,
+        "resume_piece_count": 4,
+        "resume_complete": false,
+        "partial_markers": [],
+        "partial_outside_item_root": false
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "mid-download/scenario.log",
+        "gateway_log": null,
+        "result": "mid-download/result.json"
+      },
+      "final_state": {
+        "lock_present": true,
+        "lock_valid_shape": true,
+        "data_bytes": 1048576,
+        "incomplete_present": false,
+        "incomplete_markers": [],
+        "resume_present": true,
+        "resume_present_pieces": 4,
+        "resume_piece_count": 4,
+        "resume_complete": true,
+        "partial_markers": [],
+        "partial_outside_item_root": false
+      },
+      "details": {
+        "resume_present_pieces": 4,
+        "resume_piece_count": 4,
+        "resume_complete": true,
+        "lock_present": true,
+        "incomplete_present": false,
+        "total_bytes": 1048576,
+        "piece_size": 262144,
+        "download_rate_bytes": 262144
+      },
+      "finished_at": "2026-12-19T18:07:08+00:00"
+    },
+    {
+      "kill_point": "after-pieces",
+      "signal": "SIGKILL",
+      "started_at": "2026-12-19T18:07:08+00:00",
+      "duration_secs": 3.05,
+      "observed_state": {
+        "lock_present": false,
+        "lock_valid_shape": false,
+        "data_bytes": 4194304,
+        "incomplete_present": true,
+        "incomplete_markers": [
+          "64656d6f-cf4471d1a72ccb5b55c15d966ee2665bf8896e9a.incomplete"
+        ],
+        "resume_present": true,
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "partial_markers": [],
+        "partial_outside_item_root": false
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "after-pieces/scenario.log",
+        "gateway_log": null,
+        "result": "after-pieces/result.json"
+      },
+      "final_state": {
+        "lock_present": true,
+        "lock_valid_shape": true,
+        "data_bytes": 4194304,
+        "incomplete_present": false,
+        "incomplete_markers": [],
+        "resume_present": true,
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "partial_markers": [],
+        "partial_outside_item_root": false
+      },
+      "details": {
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "lock_present": true,
+        "incomplete_present": false,
+        "total_bytes": 4194304,
+        "piece_size": 262144,
+        "download_rate_bytes": null
+      },
+      "finished_at": "2026-12-19T18:07:11+00:00"
+    },
+    {
+      "kill_point": "during-lock-write",
+      "signal": "SIGKILL",
+      "started_at": "2026-12-19T18:07:11+00:00",
+      "duration_secs": 3.48,
+      "observed_state": {
+        "lock_present": false,
+        "lock_valid_shape": false,
+        "data_bytes": 4194304,
+        "incomplete_present": false,
+        "incomplete_markers": [],
+        "resume_present": true,
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "partial_markers": [],
+        "partial_outside_item_root": false,
+        "lock_tmp_present": true
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "during-lock-write/scenario.log",
+        "gateway_log": null,
+        "result": "during-lock-write/result.json"
+      },
+      "final_state": {
+        "lock_present": true,
+        "lock_valid_shape": true,
+        "data_bytes": 4194304,
+        "incomplete_present": false,
+        "incomplete_markers": [],
+        "resume_present": true,
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "partial_markers": [],
+        "partial_outside_item_root": false
+      },
+      "details": {
+        "resume_present_pieces": 16,
+        "resume_piece_count": 16,
+        "resume_complete": true,
+        "lock_present": true,
+        "incomplete_present": false,
+        "total_bytes": 4194304,
+        "piece_size": 262144,
+        "download_rate_bytes": null
+      },
+      "finished_at": "2026-12-19T18:07:12+00:00"
+    },
+    {
+      "kill_point": "during-shutdown",
+      "signal": "SIGTERM then SIGKILL",
+      "started_at": "2026-12-19T18:07:12+00:00",
+      "duration_secs": 5.69,
+      "observed_state": {
+        "mapping_present": true,
+        "adds": 1,
+        "deletes": 0,
+        "forwarded_connections": 0,
+        "mappings": [
+          "49495"
+        ],
+        "artifact": "gateway-at-kill-shutdown.json",
+        "shutdown_started": true,
+        "shutdown_requested": true,
+        "process_alive_during_cleanup": true
+      },
+      "restart_outcome": "recovered",
+      "invariants": {
+        "no_early_lock": true,
+        "safe_resume": true,
+        "no_path_escape": true,
+        "restart_healthy": true,
+        "lock_and_pieces_verify": true,
+        "mapping_cleaned": true
+      },
+      "outcome": "pass",
+      "reason": "",
+      "evidence": {
+        "log": "during-shutdown/scenario.log",
+        "gateway_log": "during-shutdown/gateway.log",
+        "result": "during-shutdown/result.json"
+      },
+      "final_state": {
+        "mapping_present": false,
+        "adds": 1,
+        "deletes": 1,
+        "forwarded_connections": 0,
+        "mappings": [],
+        "artifact": "gateway-after-cleanup.json"
+      },
+      "details": {
+        "listen_port": 49495,
+        "verified_files": 4,
+        "verified_pieces": 2,
+        "verified_bytes": 524288
+      },
+      "finished_at": "2026-12-19T18:07:18+00:00"
+    }
+  ],
+  "summary": {
+    "total": 6,
+    "pass": 6,
+    "fail": 0,
+    "blocked": 0
+  }
+}

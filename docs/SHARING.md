@@ -56,7 +56,7 @@ The same controls are additive admin routes:
 ```text
 GET  /api/admin/sharing/status
 GET  /api/admin/sharing/metrics
-POST /api/admin/sharing/enable      {"id":"demo","mode":"auto"}
+POST /api/admin/sharing/enable      {"id":"demo","mode":"auto","accept_license_risk":false}
 POST /api/admin/sharing/disable     {"id":"demo"}
 POST /api/admin/sharing/start       {"id":"demo"} or {}
 POST /api/admin/sharing/stop        {"id":"demo"} or {}
@@ -65,6 +65,50 @@ POST /api/admin/sharing/cancel      {"id":"demo"} or {}
 POST /api/admin/sharing/resume      {"id":"demo"} or {}
 POST /api/admin/sharing/backfill    {"ids":["demo"]} or {}
 ```
+
+### License and redistribution policy
+
+Opting in is not redistribution permission. Before an item is written to
+`state/sharing.json`, Arca evaluates the manifest fields `license`, `gated` and
+`redistributable`:
+
+| Manifest state | LAN (`mode = "lan"`) | Wide (`mode = "wide"`) |
+|---|---|---|
+| `redistributable = false` | blocked, no override | blocked |
+| gated, conditional, unknown or undeclared licence | requires a recorded acknowledgement | blocked |
+| non-gated, declared licence, `redistributable = true` | allowed | allowed |
+
+```console
+arcad share enable demo --mode seed --accept-license-risk
+```
+
+The acknowledgement is stored per item in `state/sharing.json` with a
+fingerprint of the evaluated facts. If the licence, gated flag, redistributable
+value or policy version changes, the acknowledgement no longer matches and the
+next start refuses to seed until it is accepted again. `redistributable =
+false` is never overridable. An item without a manifest entry (for example one
+received with `share download`) is treated as unknown: receiving is allowed,
+seeding requires the acknowledgement on a LAN and is blocked in wide mode.
+
+The admin equivalent is `{"id":"demo","mode":"seed",
+"accept_license_risk":true}`. Without the flag the route answers `409` with
+`{"error":"license_ack_required","item":{...}}`; a policy block answers `409`
+with `{"error":"sharing_blocked","item":{...}}`. The item object carries the
+licence, gated flag, redistribution classification and advisory warnings. The
+web console shows a confirmation dialog and retries with the flag only after the
+operator accepts.
+
+The start path re-evaluates the policy, so editing the manifest after opt-in
+takes effect at the next start. The gate applies only to seeding; receiving an
+item from peers is not redistribution. Download-only opt-in (`--mode download`)
+is never refused by this policy, and `--mode auto` is evaluated as seeding only
+when a lock with complete files is already present. Start output and status also show
+advisory warnings for pickle-based formats (`.pt`, `.pth`, `.bin`, `.pkl`,
+`.pickle`, `.ckpt`, `.joblib`, `.npy`, `.npz`): loading such files can execute
+code, so prefer `safetensors` and trusted sources. A warning never changes the
+decision, and the acknowledgement records operator intent; it is not a legal
+permission and Arca cannot verify that the operator has the right to
+redistribute the item.
 
 A swarm download consumed an existing lock with v1 piece metainfo. Use
 `arcad share backfill` on a complete item to derive and persist that metainfo.

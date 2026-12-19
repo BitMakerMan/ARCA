@@ -3,16 +3,28 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## Unreleased
+## 0.2.6 - 2026-12-19
 
-Sharing hardening for the delivered swarm stack: fuzzing, a pinned external
-client matrix, bounded soak/scale evidence, crash/restart recovery, security
-review and an operator metrics surface. There is no manifest schema change, no
-public-plane route change, no new protocol feature and no packaging or version
-bump.
+Sharing hardening for the delivered swarm stack, plus Linux and Raspberry Pi
+systemd packaging: fuzzing, a pinned external client matrix, bounded soak/scale
+evidence, crash/restart recovery, security review, an operator metrics surface,
+an installer, a hardened unit and release automation. There is no manifest
+schema change, no public-plane route change and no new protocol feature. The
+bilingual interface remains planned for 0.3.0.
 
 ### Added
 
+- **License and redistribution guardrails**: `share enable` and the admin route
+  evaluate the manifest `license`, `gated` and `redistributable` fields before
+  opting in. Items marked `redistributable = false` are blocked, gated,
+  conditional, unknown or undeclared items require a fingerprinted per-item
+  acknowledgement on a LAN and are blocked in wide mode, and seeding re-checks
+  the policy at every start. Download-only opt-in stays allowed; the gate is
+  re-applied whenever the item may seed. `--accept-license-risk` records the
+  acknowledgement in `state/sharing.json` without a schema change. Admin
+  responses use structured `409 license_ack_required` and `409 sharing_blocked`
+  errors, the web console confirms and retries, and pickle-based formats produce
+  advisory warnings. See `docs/SHARING.md`.
 - **Admin OpenMetrics endpoint**: `GET /api/admin/sharing/metrics` exports a
   fixed 12-signal, counts-only OpenMetrics document with bounded labels and a
   100-series cap. See `docs/SHARING.md`.
@@ -22,13 +34,55 @@ bump.
 - **Pinned interop matrix**: qBittorrent and Transmission images are pinned by
   digest and exercised across tcp/uTP, encryption modes, metadata exchange and
   NAT/reachability; the required matrix is 16/16.
-- **Bounded soak/scale harness**: a recorded 30-minute run at ~128 connections
-  and 16 sessions held the RSS, FD, CPU and growth ceilings.
+- **Bounded soak/scale harness**: a recorded 30-minute run on the hardening
+  line at ~128 connections and 16 sessions held the RSS, FD, CPU and growth
+  ceilings; 0.2.6 repeats the shorter soak smoke in CI.
 - **Crash/restart harness**: six canonical kill points verify mapping cleanup,
   lock-last completion, bitmap/partial resume, file/piece verification and path
   safety.
 - **Release evidence**: `specs/sharing-hardening/release-gate.md` assembles the
   parser, interop, soak, crash, security, observability and docs gates.
+- **Linux and Raspberry Pi packaging**: `packaging/linux/install.sh` and
+  `uninstall.sh`, a hardened `arcad.service` unit, an absolute-path
+  configuration example, and `docs/INSTALL-LINUX.md` covering ext4, `nofail`,
+  the mount guard, LAN/TLS exposure, upgrades, backups and uninstall.
+- **Release workflow**: tag-driven CI builds for Linux x86_64, Linux aarch64
+  and Windows x86_64, an installer bundle, per-asset SHA-256 files, a combined
+  `SHA256SUMS`, and a draft GitHub release for two-person review. Linux builds
+  are checked against a glibc 2.36 ceiling so Debian 12 and Raspberry Pi OS
+  Bookworm stay supported, and the x86_64 job builds on Ubuntu 22.04 rather
+  than linking against a newer glibc.
+- **Release plan**: `RELEASE.md` defines the Arca Local, Trust, Share and Public
+  phases, gates, test matrix, risk register and sign-off checklist.
+- **aarch64 CI check**: pull requests cross-build the Raspberry Pi target,
+  verify the resulting ELF architecture, and run `--version` on a native arm64
+  runner.
+- **Platform support matrix**: `docs/PLATFORMS.md` defines the supported
+  Windows, Linux and Raspberry Pi combinations, the status and evidence for
+  each, the single-version/single-branch policy and the requirements for adding
+  a platform.
+- **Windows packaging notes**: `packaging/windows/README.md` documents the
+  portable executable as the supported Windows path and the requirements for a
+  future service installer.
+- **Validation record**: `docs/VALIDATION.md` records the 2026-12-19 checks on
+  Windows 11, Ubuntu 24.04.1 under WSL2, the installer lifecycle, the aarch64 CI
+  build and the sharing stack, including the Raspberry Pi hardware, power-loss,
+  restore and long-soak gaps that remain open.
+- **Sharing CLI reference**: `docs/CLI.md` documents every `share` subcommand,
+  `--accept-license-risk`, and the boundary between download-only opt-in and
+  seeding.
+
+### Changed
+
+- `arcad share enable` accepts `--accept-license-risk`; the admin enable body
+  accepts `accept_license_risk`. Sharing status now reports the licence, gated
+  and redistribution facts plus warnings for opted-in items.
+- `build.ps1` now uses `cargo build --locked`, matching `build.sh` and the
+  committed `Cargo.lock`.
+- `README.md`, `PLAN.md`, `docs/PLATFORMS.md`, `docs/INSTALL-LINUX.md`,
+  `docs/CONFIGURATION.md`, `docs/RELEASE-NOTES.md` and the Windows packaging
+  notes now share the same validation date and distinguish packaging support
+  from physical Raspberry Pi validation.
 
 ### Fixed
 
@@ -53,6 +107,8 @@ bump.
   control characters.
 - Enforce `unsafe_code` denial in the library and binary; the only exception is
   the two Win32 console code-page calls on Windows.
+- Pin GitHub Actions by commit SHA and pin `cargo-fuzz` in CI, reducing the
+  supply-chain surface of the release and fuzz jobs.
 
 ### Known limitations
 
@@ -66,8 +122,15 @@ bump.
 - qBittorrent with client-forced encryption was observed to stall against Arca
   `require` in an exploratory run. It is outside the 16 required cells, where
   the Arca encryption mode is the required axis.
-- Packaging (Docker/Linux image, Windows service) and new protocol features
-  remain out of scope.
+- A Windows service installer and Docker images remain out of scope. The
+  portable executable is the only supported Windows path; the future service
+  requirements are in `packaging/windows/README.md`.
+- Real Raspberry Pi hardware validation with a 10 TB HDD, a power-loss test and
+  a restore test is a release gate in `RELEASE.md`, not a completed claim. The
+  installer and unit are tested on Linux x86_64 and the aarch64 binary is
+  cross-built in CI.
+- Sharing with untrusted peers is not supported until the Trust layer lands.
+  The runtime is opt-in, per-item and disabled by default.
 
 ## 0.2.5 - 2026-12-15
 

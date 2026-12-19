@@ -34,6 +34,43 @@ adopted.
 no-argument launcher) creates `state\` and starts the server. Editing the TOML
 requires a restart.
 
+## Linux and Raspberry Pi layout
+
+The Linux installer uses absolute paths because the service has its own working
+directory:
+
+```text
+/usr/local/bin/arcad          executable, root-owned
+/etc/arca/arca.toml           configuration, root:arca, mode 0640
+/etc/arca/arca.env            optional service environment, root:arca, mode 0640
+/var/lib/arca/                state, cache, jobs and credentials
+/mnt/arca/archivio/           archive root on the data disk
+/etc/systemd/system/arcad.service
+```
+
+The unit runs as the unprivileged `arca` user with `ProtectSystem=strict`,
+`ProtectHome=read-only`, `PrivateTmp`, `NoNewPrivileges` and write access only
+to `/var/lib/arca` and the archive root. It also uses
+`RequiresMountsFor=` and `ConditionPathIsMountPoint=`. The service therefore
+does **not** start if the archive mount point is missing, which prevents writes
+to an empty mount directory that a later mount would hide.
+
+The installer writes `state_dir`, `cache` and the volume `root` as absolute
+paths. Keep them absolute when editing a service configuration. Relative paths
+would be resolved from `/etc/arca` under systemd, not from the archive.
+
+Useful commands:
+
+```console
+systemctl status arcad
+journalctl -u arcad -f
+sudo -u arca /usr/local/bin/arcad --config /etc/arca/arca.toml info
+```
+
+See [INSTALL-LINUX.md](INSTALL-LINUX.md) for disk preparation, the mount guard,
+TLS exposure, upgrades, backups and uninstall, and [PLATFORMS.md](PLATFORMS.md)
+for the support matrix and pending hardware gates.
+
 ## Full TOML example
 
 ```toml
@@ -118,6 +155,15 @@ and not the admin token.
 console stores its own engine settings in `state\control.json`, initialized with
 8 jobs and a 50 GB reserve. The **Engines** tab edits those values, and admin
 jobs use them. If you use both CLI and admin downloads, set both places.
+
+## [sharing]
+
+Sharing has an additive, optional `[sharing]` block. It is disabled by default
+and is not required to archive or serve models. Enabling an item and starting a
+session are separate explicit actions; no listener or discovery traffic starts
+before both. Keys, discovery, reachability, limits and the licence gate are
+documented in [SHARING.md](SHARING.md#configuration). The token and volume rules
+above still apply.
 
 ## [[volumes]]
 
@@ -342,7 +388,7 @@ the request:
 | `total_bytes` | Sum of file sizes. |
 | `files` | Array of `path`, `size`, `sha256`. |
 | `selection` | Optional selection rule used for the download. |
-| `piece_size`, `pieces` | Optional fields reserved for future piece-level sharing. Current locks omit them. |
+| `piece_size`, `pieces`, `piece_protocol`, `info_dict` | Optional piece-level metadata for sharing. `share backfill` derives the piece fields for complete locks; the sharing start path also records `info_dict`, the hex-encoded v1 info dictionary. Ordinary downloads and legacy locks omit them. |
 
 Locks are atomic: temporary writes are replaced into place, and the lock is the
 last artifact written. A lock present means the files were complete at that
@@ -460,8 +506,12 @@ Back up:
 - `state\` (contains jobs, docs, curation, and provider credentials);
 - each volume's `manifest.json` and `00_meta\` directory.
 
-The model and dataset files can be re-downloaded or imported again, but the
-manifest and locks are what define the archive. Keep them together.
+On the Linux service layout the same files are `/etc/arca/arca.toml`,
+`/var/lib/arca/` and `<volume>/manifest.json` plus `<volume>/00_meta/`. See
+[INSTALL-LINUX.md](INSTALL-LINUX.md#8-backup-and-restore) for a consistent
+stop-copy-start recipe. The model and dataset files can be re-downloaded or
+imported again, but the manifest and locks are what define the archive. Keep
+them together.
 
 ### Migrate a legacy archive
 
@@ -506,7 +556,9 @@ new empty volume at the same path while locks still refer to the old content.
 - Protect `state\control.json` and `config\arca.toml`; both can contain secrets.
 - `read_only` is enforced by Arca, not by the operating system.
 - Model licenses, dataset terms, and gated-repository conditions still apply to
-  local copies and LAN distribution.
+  local copies and LAN distribution. Sharing evaluates the manifest
+  `license`, `gated` and `redistributable` fields; see [SHARING.md](SHARING.md)
+  for the block and acknowledgement rules.
 
 ## See also
 
