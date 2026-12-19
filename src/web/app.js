@@ -735,9 +735,9 @@
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
       sharingBadgeHTML(item.id) +
       "</div>" +
-      '<div class="card-head"><h3>' + esc(item.id) + "</h3>" +
+      '<div class="card-head"><h3 data-no-i18n>' + esc(item.id) + "</h3>" +
       '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
-      '<p class="role">' + esc(item.role || "No description.") + "</p>" +
+      '<p class="role"' + (item.role ? " data-no-i18n" : "") + ">" + esc(item.role || "No description.") + "</p>" +
       '<div class="card-tags">' +
       (tags.length
         ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
@@ -1010,13 +1010,13 @@
       '<div class="license-line"><span class="license-badge ' + redist.cls + '">' + esc(redist.label) + "</span>" +
       '<span class="license-name">' + esc(item.license || "license n/a") + "</span></div>" +
       warnings.map(function (text) { return '<p class="warning">' + esc(text) + "</p>"; }).join("") +
-      (item.notes ? '<p class="panel-caption">' + esc(item.notes) + "</p>" : "");
+      (item.notes ? '<p class="panel-caption" data-no-i18n>' + esc(item.notes) + "</p>" : "");
 
     const detailTitle = item.id;
     const detailHTML =
       '<div class="detail-top">' +
       '<div class="detail-badges">' + badges + "</div>" +
-      '<h2 id="detailTitle">' + esc(detailTitle) + "</h2>" +
+      '<h2 id="detailTitle" data-no-i18n>' + esc(detailTitle) + "</h2>" +
       '<div class="detail-sub">' + sub.join('<span class="dot">·</span>') + "</div>" +
       (item.role ? '<p class="detail-role">' + esc(item.role) + "</p>" : "") +
       "</div>" +
@@ -2382,7 +2382,7 @@
       if (item.enabled) actions.push(sharingLink("disable", item.id, "Disable", true));
       else actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
       return "<tr>" +
-        "<td><strong>" + esc(item.id) + "</strong>" +
+        "<td><strong data-no-i18n>" + esc(item.id) + "</strong>" +
         '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + policyBadge + "</div></td>" +
         "<td>" + status + "</td>" +
         "<td>" + progressCell + "</td>" +
@@ -2555,7 +2555,7 @@
       const note = annotations[item.id] || {};
       const complete = !!note.complete;
       return "<tr>" +
-        "<td><strong>" + esc(item.id) + '</strong><div class="admin-muted">' + esc(item.repo || "—") + "</div></td>" +
+        "<td><strong data-no-i18n>" + esc(item.id) + '</strong><div class="admin-muted">' + esc(item.repo || "—") + "</div></td>" +
         "<td>" + esc(item.kind || "model") + " · " + esc(item.tier || "core") + "</td>" +
         "<td><code>" + esc(item.target || "—") + "</code></td>" +
         "<td>" + esc(Number(item.size_gb || 0).toLocaleString(uiLocale(), { maximumFractionDigits: 3 })) + " GB</td>" +
@@ -3776,7 +3776,7 @@
       ? proposals.map(function (p) {
           return '<tr><td><span class="admin-badge ' + proposalStatusClass(p.status) + '">' + esc(p.status) + "</span> " +
             '<span class="admin-badge">' + esc(String(p.lang || "en").toUpperCase()) + "</span></td>" +
-            "<td><strong>" + esc(p.item_id) + "</strong><div class=\"admin-muted\">" + esc(p.provider + " / " + p.model) + "</div></td>" +
+            "<td><strong data-no-i18n>" + esc(p.item_id) + "</strong><div class=\"admin-muted\">" + esc(p.provider + " / " + p.model) + "</div></td>" +
             "<td>" + esc(p.summary || "") + (p.stale ? ' <span class="admin-badge warn">stale</span>' : "") + "</td>" +
             "<td>" + esc(fmtDate(p.created_at)) + "</td>" +
             '<td><button class="link-btn" type="button" data-proposal-open="' + esc(p.id) + '">Open</button></td></tr>';
@@ -3804,7 +3804,7 @@
       detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ' + proposalStatusClass(proposal.status) + '">' + esc(proposal.status) + "</span>" +
         '<span class="admin-badge">' + esc(String(proposal.lang || "en").toUpperCase()) + "</span>" +
         (proposal.stale ? '<span class="admin-badge warn">stale</span>' : "") + "</div>" +
-        '<h2 id="detailTitle">' + esc(proposal.item_id) + "</h2>" +
+        '<h2 id="detailTitle" data-no-i18n>' + esc(proposal.item_id) + "</h2>" +
         '<div class="detail-sub"><span>' + esc(proposal.provider + " / " + proposal.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(proposal.created_at)) + "</span></div></div>" +
         '<div class="detail-grid"><div class="detail-main">' +
         '<section class="panel detail-panel"><div class="panel-head"><h3>Markdown preview</h3></div><pre class="markdown-view">' + esc(proposal.markdown || "") + "</pre></section>" +
@@ -3909,7 +3909,7 @@
             return '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
               '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>";
           }).join(" ");
-          return "<tr><td><strong>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
+          return "<tr><td><strong data-no-i18n>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
             "<td>" + fmtBytes(doc.size_bytes) + "</td>" +
             "<td><div class=\"doc-lang-badges\">" + badges + "</div></td>" +
             "<td>" + opens +
@@ -3958,7 +3958,7 @@
       const fallback = doc.lang_fallback ? ' <span class="admin-badge warn">fallback</span>' : "";
       currentDetailId = null;
       detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ok">approved</span>' +
-        '<span class="admin-badge">' + esc(shown) + "</span>" + fallback + '</div><h2 id="detailTitle">' + esc(id) + "</h2>" +
+        '<span class="admin-badge">' + esc(shown) + "</span>" + fallback + '</div><h2 id="detailTitle" data-no-i18n>' + esc(id) + "</h2>" +
         '<div class="detail-sub"><span>' + esc(doc.provider + " / " + doc.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(doc.approved_at)) + "</span></div></div>" +
         '<section class="panel detail-panel"><pre class="markdown-view">' + esc(doc.markdown || "") + "</pre></section>";
       if (!dialog.open) dialog.showModal();
@@ -5332,7 +5332,7 @@
   function translatableParent(node) {
     const parent = node && node.parentElement;
     if (!parent) return null;
-    if (parent.closest("script, style, pre, code, textarea, [data-no-i18n]")) return null;
+    if (parent.closest("script, style, pre, code, textarea, .tag, .repo, .vol, [data-no-i18n]")) return null;
     return parent;
   }
 
@@ -5362,7 +5362,7 @@
 
   function localizeAttr(el, name) {
     if (!el || el.nodeType !== 1 || I18N_ATTRS.indexOf(name) === -1) return;
-    if (el.closest("script, style, pre, code, [data-no-i18n]")) return;
+    if (el.closest("script, style, pre, code, .tag, .repo, .vol, [data-no-i18n]")) return;
     const current = el.getAttribute(name);
     if (current == null) return;
     let last = attrLast.get(el);
