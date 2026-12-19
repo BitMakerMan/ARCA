@@ -25,6 +25,26 @@ pub struct SharingConfig {
     pub enabled: bool,
     #[serde(default = "default_sharing_mode")]
     pub mode: String,
+    #[serde(default = "default_sharing_protocol")]
+    pub protocol: String,
+    #[serde(default = "default_sharing_encryption")]
+    pub encryption: String,
+    #[serde(default = "default_sharing_listen")]
+    pub listen: String,
+    /// Extra peer endpoints for manual interoperability testing or a known
+    /// peer. They are added to every opted-in swarm session.
+    #[serde(default)]
+    pub peers: Vec<String>,
+    #[serde(default = "default_sharing_max_sessions")]
+    pub max_sessions: usize,
+    #[serde(default = "default_sharing_max_connections")]
+    pub max_connections: usize,
+    #[serde(default = "default_sharing_upload_slots")]
+    pub upload_slots: usize,
+    #[serde(default)]
+    pub download_rate_bytes: Option<u64>,
+    #[serde(default)]
+    pub upload_rate_bytes: Option<u64>,
     #[serde(default)]
     pub discovery: DiscoveryConfig,
 }
@@ -34,9 +54,42 @@ impl Default for SharingConfig {
         Self {
             enabled: false,
             mode: default_sharing_mode(),
+            protocol: default_sharing_protocol(),
+            encryption: default_sharing_encryption(),
+            listen: default_sharing_listen(),
+            peers: Vec::new(),
+            max_sessions: default_sharing_max_sessions(),
+            max_connections: default_sharing_max_connections(),
+            upload_slots: default_sharing_upload_slots(),
+            download_rate_bytes: None,
+            upload_rate_bytes: None,
             discovery: DiscoveryConfig::default(),
         }
     }
+}
+
+fn default_sharing_protocol() -> String {
+    "tcp+utp".to_string()
+}
+
+fn default_sharing_encryption() -> String {
+    "prefer".to_string()
+}
+
+fn default_sharing_listen() -> String {
+    "0.0.0.0:6881".to_string()
+}
+
+fn default_sharing_max_sessions() -> usize {
+    4
+}
+
+fn default_sharing_max_connections() -> usize {
+    64
+}
+
+fn default_sharing_upload_slots() -> usize {
+    8
 }
 
 #[allow(dead_code)]
@@ -436,6 +489,36 @@ impl Config {
         }
         seed.max_endpoints = seed.max_endpoints.clamp(1, 4096);
         sharing.discovery.pex.max_peers = sharing.discovery.pex.max_peers.clamp(1, 4096);
+
+        crate::sharing::transport::Protocol::parse(sharing.protocol.trim())?;
+        crate::sharing::transport::EncryptionMode::parse(sharing.encryption.trim())?;
+        sharing.listen = sharing.listen.trim().to_string();
+        if !sharing.listen.is_empty() {
+            sharing.listen.parse::<SocketAddr>().with_context(|| {
+                format!(
+                    "sharing.listen must be an IP:port address (got {:?})",
+                    sharing.listen
+                )
+            })?;
+        }
+        sharing.max_sessions = sharing.max_sessions.clamp(1, 64);
+        sharing.max_connections = sharing.max_connections.clamp(1, 1024);
+        sharing.upload_slots = sharing.upload_slots.clamp(1, 64);
+        let mut peers = Vec::new();
+        let mut seen = HashSet::new();
+        for peer in &sharing.peers {
+            let peer = peer.trim();
+            if peer.is_empty() {
+                continue;
+            }
+            let addr = peer.parse::<SocketAddr>().with_context(|| {
+                format!("sharing.peers entries must be IP:port addresses (got {peer:?})")
+            })?;
+            if seen.insert(addr) {
+                peers.push(addr.to_string());
+            }
+        }
+        sharing.peers = peers;
 
         if sharing.enabled && seed.enabled && seed.host.is_empty() {
             anyhow::bail!(

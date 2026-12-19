@@ -47,6 +47,15 @@ pub fn router() -> Router<AppState> {
         .route("/fs/usage", post(fs_usage))
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
+        .route("/sharing/status", get(sharing_status))
+        .route("/sharing/enable", post(sharing_enable))
+        .route("/sharing/disable", post(sharing_disable))
+        .route("/sharing/start", post(sharing_start))
+        .route("/sharing/stop", post(sharing_stop))
+        .route("/sharing/pause", post(sharing_pause))
+        .route("/sharing/cancel", post(sharing_cancel))
+        .route("/sharing/resume", post(sharing_resume))
+        .route("/sharing/backfill", post(sharing_backfill))
 }
 
 fn ok(value: Value) -> Response {
@@ -280,6 +289,7 @@ async fn status(State(state): State<AppState>) -> Response {
         "docs": docs_count,
         "proposals_pending": pending,
         "jobs": jobs,
+        "sharing": state.jobs.sharing_status(),
     }))
 }
 
@@ -1200,6 +1210,121 @@ fn enqueue_import(state: &AppState, body: Value, dry_run: bool) -> Response {
     {
         Ok(job) => ok(json!({ "ok": true, "job": job })),
         Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+fn share_ids(body: &Value) -> Option<Vec<String>> {
+    let mut ids = string_list(body, "ids");
+    if let Some(id) = body.get("id").and_then(Value::as_str) {
+        let id = id.trim();
+        if !id.is_empty() {
+            ids.push(id.to_string());
+        }
+    }
+    dedupe_ids(&mut ids);
+    if ids.is_empty() {
+        None
+    } else {
+        Some(ids)
+    }
+}
+
+fn share_result(result: anyhow::Result<Value>) -> Response {
+    match result {
+        Ok(value) => ok(value),
+        Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+async fn sharing_status(State(state): State<AppState>) -> Response {
+    ok(json!({ "ok": true, "sharing": state.jobs.sharing_status() }))
+}
+
+async fn sharing_enable(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(ids) = share_ids(&body) else {
+        return bad("missing item id");
+    };
+    let mode = match crate::sharing::state::ItemMode::parse(
+        body.get("mode").and_then(Value::as_str).unwrap_or("auto"),
+    ) {
+        Ok(mode) => mode,
+        Err(err) => return bad(format!("{err:#}")),
+    };
+    for id in &ids {
+        if let Err(err) = state.jobs.sharing_enable(id, mode) {
+            return bad(format!("{err:#}"));
+        }
+    }
+    ok(
+        json!({ "ok": true, "items": ids, "mode": mode.as_str(), "sharing": state.jobs.sharing_status() }),
+    )
+}
+
+async fn sharing_disable(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(ids) = share_ids(&body) else {
+        return bad("missing item id");
+    };
+    for id in &ids {
+        match state.jobs.sharing_disable(id) {
+            Ok(_) => {}
+            Err(err) => return bad(format!("{err:#}")),
+        }
+    }
+    ok(json!({ "ok": true, "items": ids, "sharing": state.jobs.sharing_status() }))
+}
+
+async fn sharing_start(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    match state.jobs.sharing_start(share_ids(&body)).await {
+        Ok(results) => ok(json!({
+            "ok": results.iter().all(|result| result.started),
+            "results": results,
+            "sharing": state.jobs.sharing_status(),
+        })),
+        Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+async fn sharing_stop(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    share_result(
+        state
+            .jobs
+            .sharing_stop(share_ids(&body))
+            .map(|count| json!({ "ok": true, "stopped": count })),
+    )
+}
+
+async fn sharing_pause(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    share_result(
+        state
+            .jobs
+            .sharing_pause(share_ids(&body))
+            .map(|count| json!({ "ok": true, "paused": count })),
+    )
+}
+
+async fn sharing_cancel(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    share_result(
+        state
+            .jobs
+            .sharing_cancel(share_ids(&body))
+            .map(|count| json!({ "ok": true, "cancelled": count })),
+    )
+}
+
+async fn sharing_resume(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    match state.jobs.sharing_start(share_ids(&body)).await {
+        Ok(results) => ok(json!({ "ok": true, "results": results })),
+        Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+async fn sharing_backfill(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let ids = share_ids(&body);
+    let jobs = state.jobs.clone();
+    match tokio::task::spawn_blocking(move || jobs.sharing_backfill(ids)).await {
+        Ok(Ok(summary)) => ok(json!({ "ok": true, "backfill": summary })),
+        Ok(Err(err)) => bad(format!("{err:#}")),
+        Err(err) => internal(format!("backfill task failed: {err}")),
     }
 }
 

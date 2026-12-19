@@ -6,6 +6,8 @@ use crate::hf::{FileProgress, ProgressFn};
 use crate::import::{self, ImportMode, ImportOptions};
 use crate::index::{build, human_bytes, write_cache, ArchiveIndex};
 use crate::scan;
+use crate::sharing::manager::{BackfillSummary, ShareStart, SharingManager, SharingStatus};
+use crate::sharing::state::ItemMode;
 use anyhow::{anyhow, Context, Result};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,7 @@ pub struct JobManager {
     /// Cancellation tokens for native engine jobs, which run
     /// inside the Arca process instead of a separate process.
     cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    sharing: Arc<SharingManager>,
     notify: Notify,
 }
 
@@ -102,6 +105,7 @@ impl JobManager {
                 job.finished_at = now.clone();
             }
         }
+        let sharing = SharingManager::new_or_disabled(config.clone());
         let manager = Arc::new(Self {
             state_dir,
             config,
@@ -110,6 +114,7 @@ impl JobManager {
             index,
             jobs: Mutex::new(jobs),
             cancellations: Mutex::new(HashMap::new()),
+            sharing,
             notify: Notify::new(),
         });
         manager.persist();
@@ -205,6 +210,89 @@ impl JobManager {
         })
     }
 
+    pub fn sharing_status(&self) -> SharingStatus {
+        self.sharing.status()
+    }
+
+    pub async fn sharing_start(&self, requested: Option<Vec<String>>) -> Result<Vec<ShareStart>> {
+        let ids = match requested.clone() {
+            Some(ids) if !ids.is_empty() => ids,
+            _ => self
+                .sharing
+                .state_snapshot()
+                .enabled_items()
+                .into_iter()
+                .map(|item| item.id)
+                .collect(),
+        };
+        if let Some(conflict) = self.active_job_conflict(&ids) {
+            return Err(anyhow!(conflict));
+        }
+        self.sharing.start(requested).await
+    }
+
+    pub fn sharing_stop(&self, requested: Option<Vec<String>>) -> Result<usize> {
+        self.sharing.stop(requested)
+    }
+
+    pub fn sharing_pause(&self, requested: Option<Vec<String>>) -> Result<usize> {
+        self.sharing.pause(requested)
+    }
+
+    pub fn sharing_cancel(&self, requested: Option<Vec<String>>) -> Result<usize> {
+        self.sharing.cancel(requested)
+    }
+
+    pub fn sharing_enable(&self, id: &str, mode: ItemMode) -> Result<()> {
+        self.sharing.enable(id, mode)
+    }
+
+    pub fn sharing_disable(&self, id: &str) -> Result<bool> {
+        self.sharing.disable(id)
+    }
+
+    pub fn sharing_backfill(&self, requested: Option<Vec<String>>) -> Result<BackfillSummary> {
+        self.sharing.backfill(requested)
+    }
+
+    fn active_job_conflict(&self, ids: &[String]) -> Option<String> {
+        let requested_targets: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.sharing.target_for(id))
+            .collect();
+        let jobs = self.lock();
+        for job in jobs.iter() {
+            if !matches!(
+                job.status,
+                JobStatus::Queued | JobStatus::Running | JobStatus::Paused
+            ) {
+                continue;
+            }
+            if !matches!(job.kind.as_str(), "download" | "verify" | "import") {
+                continue;
+            }
+            let import_id = job.params.get("id").and_then(Value::as_str);
+            let job_target = job.params.get("target").and_then(Value::as_str);
+            let conflict = job
+                .item_ids
+                .iter()
+                .any(|id| ids.iter().any(|wanted| wanted == id))
+                || import_id
+                    .map(|id| ids.iter().any(|wanted| wanted == id))
+                    .unwrap_or(false)
+                || job_target
+                    .map(|target| requested_targets.iter().any(|wanted| wanted == target))
+                    .unwrap_or(false);
+            if conflict {
+                return Some(format!(
+                    "job {} ({}) is already active for a conflicting item",
+                    job.id, job.kind
+                ));
+            }
+        }
+        None
+    }
+
     pub fn enqueue(
         &self,
         kind: &str,
@@ -226,6 +314,26 @@ impl JobManager {
         }
         if kind == "import_scan" && params.get("path").and_then(|v| v.as_str()).is_none() {
             return Err(anyhow!("missing path for scan"));
+        }
+        if matches!(kind, "download" | "verify" | "import") {
+            let mut ids = item_ids.clone();
+            if kind == "import" {
+                if let Some(id) = params.get("id").and_then(Value::as_str) {
+                    ids.push(id.to_string());
+                }
+            }
+            if let Some(active) = self.sharing.conflicting_item(&ids) {
+                return Err(anyhow!(
+                    "a sharing session for {active} is active; stop it before queueing this job"
+                ));
+            }
+            if let Some(target) = params.get("target").and_then(Value::as_str) {
+                if let Some(active) = self.sharing.active_target_conflict(target) {
+                    return Err(anyhow!(
+                        "a sharing session for {active} already uses target {target}"
+                    ));
+                }
+            }
         }
         let created = Local::now();
         let id = format!(
