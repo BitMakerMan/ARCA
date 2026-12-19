@@ -9,6 +9,7 @@ use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
 const PCP_VERSION: u8 = 2;
+const INITIAL_RETRY: Duration = Duration::from_millis(500);
 const PCP_OP_MAP: u8 = 1;
 const PCP_OP_PEER: u8 = 2;
 const PCP_RESPONSE_FLAG: u8 = 0x80;
@@ -47,7 +48,7 @@ impl PcpAdapter {
         let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(io_error)?;
         socket.connect(self.gateway).await.map_err(io_error)?;
         let deadline = Instant::now() + self.timeout;
-        let mut wait = Duration::from_millis(50);
+        let mut wait = INITIAL_RETRY;
         let mut buffer = [0u8; 1500];
         for _ in 0..self.max_attempts {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -195,7 +196,7 @@ pub fn encode_peer_request(
     Ok(request)
 }
 
-fn parse_map_response(
+pub fn parse_map_response(
     bytes: &[u8],
     nonce: &[u8; 12],
     expected_internal: u16,
@@ -232,7 +233,7 @@ fn parse_map_response(
     Ok((Duration::from_secs(u64::from(lifetime)), external, address))
 }
 
-fn parse_delete_response(
+pub fn parse_delete_response(
     bytes: &[u8],
     nonce: &[u8; 12],
     expected_internal: u16,

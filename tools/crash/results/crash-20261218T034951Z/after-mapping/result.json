@@ -1,0 +1,46 @@
+{
+  "kill_point": "after-mapping",
+  "signal": "SIGKILL",
+  "started_at": "2026-12-18T03:49:55+00:00",
+  "duration_secs": 3.42,
+  "observed_state": {
+    "mapping_present": true,
+    "adds": 1,
+    "deletes": 0,
+    "forwarded_connections": 0,
+    "mappings": [
+      "51693"
+    ],
+    "artifact": "gateway-at-kill.json"
+  },
+  "restart_outcome": "recovered",
+  "invariants": {
+    "no_early_lock": true,
+    "safe_resume": true,
+    "no_path_escape": true,
+    "restart_healthy": true,
+    "lock_and_pieces_verify": true,
+    "mapping_cleaned": true
+  },
+  "outcome": "pass",
+  "reason": "",
+  "evidence": {
+    "log": "after-mapping/scenario.log",
+    "gateway_log": "after-mapping/gateway.log"
+  },
+  "final_state": {
+    "mapping_present": false,
+    "adds": 2,
+    "deletes": 2,
+    "forwarded_connections": 0,
+    "mappings": [],
+    "artifact": "gateway-after-cleanup.json"
+  },
+  "details": {
+    "listen_port": 51693,
+    "verified_files": 4,
+    "verified_pieces": 2,
+    "verified_bytes": 524288
+  },
+  "finished_at": "2026-12-18T03:49:58+00:00"
+}

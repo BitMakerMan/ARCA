@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod bencode;
 pub mod dht;
 pub mod dns;
 pub mod peer_set;
@@ -20,11 +21,14 @@ pub enum Source {
 
 impl Source {
     pub fn priority(self) -> u8 {
+        // Endpoints from an explicit configuration are the most trusted,
+        // followed by the operator-provided DNS seeds. DHT and especially PEX
+        // are peer-supplied and must not outrank them.
         match self {
-            Source::Pex => 3,
-            Source::Dht => 2,
-            Source::DnsSeed => 1,
-            Source::Static => 0,
+            Source::Static => 3,
+            Source::DnsSeed => 2,
+            Source::Dht => 1,
+            Source::Pex => 0,
         }
     }
 }

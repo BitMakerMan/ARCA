@@ -9,10 +9,14 @@ use std::path::{Path, PathBuf};
 
 pub const PARTIAL_MARKER: &str = ".incomplete";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct StoreConfig {
     pub block_size: u32,
     pub max_assembling_pieces: usize,
+    /// Location of the partial-download marker. It lives in the state
+    /// directory, keyed by item and swarm, so a file named `.incomplete`
+    /// inside the torrent can never be mistaken for the marker.
+    pub marker_path: Option<PathBuf>,
 }
 
 impl Default for StoreConfig {
@@ -20,6 +24,7 @@ impl Default for StoreConfig {
         Self {
             block_size: MAX_BLOCK_SIZE as u32,
             max_assembling_pieces: 4,
+            marker_path: None,
         }
     }
 }
@@ -83,6 +88,21 @@ impl PieceStore {
                 expected: map.piece_count(),
                 actual: present.piece_count() as usize,
             });
+        }
+        // Empty files occupy no bytes and therefore never appear in a piece
+        // span. Create them up front so completion hashing and seeding see the
+        // full layout.
+        for file in &map.layout().files {
+            if file.size == 0 {
+                let path = resolve_file(&item_root, &file.path)?;
+                if path.exists() {
+                    continue;
+                }
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                OpenOptions::new().create(true).append(true).open(&path)?;
+            }
         }
         Ok(Self {
             item_root,
@@ -260,13 +280,25 @@ impl PieceStore {
     }
 
     pub fn mark_incomplete(&self) -> Result<()> {
-        fs::create_dir_all(&self.item_root)?;
-        fs::write(self.item_root.join(PARTIAL_MARKER), [])?;
+        let path = self
+            .config
+            .marker_path
+            .clone()
+            .unwrap_or_else(|| self.item_root.join(PARTIAL_MARKER));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, [])?;
         Ok(())
     }
 
     pub fn clear_incomplete(&self) -> Result<()> {
-        match fs::remove_file(self.item_root.join(PARTIAL_MARKER)) {
+        let path = self
+            .config
+            .marker_path
+            .clone()
+            .unwrap_or_else(|| self.item_root.join(PARTIAL_MARKER));
+        match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(PieceError::Io(error)),
@@ -274,7 +306,11 @@ impl PieceStore {
     }
 
     pub fn has_incomplete(&self) -> bool {
-        self.item_root.join(PARTIAL_MARKER).is_file()
+        self.config
+            .marker_path
+            .clone()
+            .unwrap_or_else(|| self.item_root.join(PARTIAL_MARKER))
+            .is_file()
     }
 
     fn write_spans(&mut self, index: u32, data: &[u8]) -> Result<()> {
@@ -379,9 +415,94 @@ mod tests {
             StoreConfig {
                 block_size,
                 max_assembling_pieces: 4,
+                marker_path: None,
             },
         )
         .unwrap()
+    }
+
+    fn make_store_with_marker(
+        root: &Path,
+        target: &str,
+        files: &[(&str, &[u8])],
+        piece_size: u32,
+        block_size: u32,
+        marker_path: Option<PathBuf>,
+    ) -> PieceStore {
+        let layout = layout(
+            &files
+                .iter()
+                .map(|(path, data)| (*path, data.len() as u64))
+                .collect::<Vec<_>>(),
+        );
+        let meta = roots(files, piece_size);
+        let map = PieceMap::new(layout.clone(), &meta).unwrap();
+        let item_root = super::super::mapping::resolve_item_root(root, target).unwrap();
+        let present = PieceBitmap::new(map.piece_count()).unwrap();
+        PieceStore::new(
+            item_root,
+            map,
+            present,
+            StoreConfig {
+                block_size,
+                max_assembling_pieces: 4,
+                marker_path,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn zero_length_files_are_created_without_pieces() {
+        let root = temp_root("empty-files");
+        let layout = layout(&[("empty.bin", 0), ("f", 3)]);
+        let meta = roots(&[("f", b"abc")], 4);
+        let map = PieceMap::new(layout, &meta).unwrap();
+        let item_root = super::super::mapping::resolve_item_root(&root, "01_modelli/demo").unwrap();
+        let present = PieceBitmap::new(map.piece_count()).unwrap();
+        let store = PieceStore::new(
+            item_root.clone(),
+            map,
+            present,
+            StoreConfig {
+                block_size: 4,
+                max_assembling_pieces: 4,
+                marker_path: Some(root.join("state/incomplete")),
+            },
+        )
+        .unwrap();
+
+        let empty = item_root.join("empty.bin");
+        assert!(empty.is_file());
+        assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
+        assert!(!store.has_incomplete());
+    }
+
+    #[test]
+    fn marker_in_state_dir_never_collides_with_torrent_files() {
+        let root = temp_root("marker-collision");
+        let state = root.join("state/incomplete.marker");
+        let mut store = make_store_with_marker(
+            &root,
+            "01_modelli/demo",
+            &[(".incomplete", b"abc")],
+            4,
+            4,
+            Some(state.clone()),
+        );
+        store.write_block(0, 0, b"abc").unwrap();
+        assert_eq!(store.finish_piece(0).unwrap(), PieceOutcome::Verified);
+        assert_eq!(
+            fs::read(store.item_root().join(".incomplete")).unwrap(),
+            b"abc".to_vec()
+        );
+        assert!(state.is_file());
+        store.clear_incomplete().unwrap();
+        assert!(!state.exists());
+        assert_eq!(
+            fs::read(store.item_root().join(".incomplete")).unwrap(),
+            b"abc".to_vec()
+        );
     }
 
     #[test]
@@ -460,6 +581,7 @@ mod tests {
             StoreConfig {
                 block_size: 4,
                 max_assembling_pieces: 4,
+                marker_path: None,
             },
         )
         .unwrap();
@@ -543,6 +665,7 @@ mod tests {
             StoreConfig {
                 block_size: 2,
                 max_assembling_pieces: 1,
+                marker_path: None,
             },
         )
         .unwrap();

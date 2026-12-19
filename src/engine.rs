@@ -776,6 +776,7 @@ async fn download_hf_item(
         piece_size: None,
         pieces: None,
         piece_protocol: None,
+        info_dict: None,
     };
     lock.write(root)?;
     Ok(Some(lock))
@@ -926,6 +927,7 @@ async fn download_git(
         piece_size: None,
         pieces: None,
         piece_protocol: None,
+        info_dict: None,
     };
     lock.write(root)?;
     Ok(Some(lock))
@@ -1311,6 +1313,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         };
         lock.write(&root).unwrap();
 
@@ -1548,6 +1551,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         };
         lock.write(&root).unwrap();
 

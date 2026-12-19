@@ -1,0 +1,49 @@
+[package]
+name = "arcad-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arcad = { path = ".." }
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upnp"
+path = "fuzz_targets/upnp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "natpmp_pcp"
+path = "fuzz_targets/natpmp_pcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path"
+path = "fuzz_targets/path.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

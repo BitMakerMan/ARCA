@@ -915,18 +915,22 @@ async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManage
         let _ = std::fs::remove_file(path);
     }
     let mut tick = tokio::time::interval(Duration::from_millis(500));
+    // Register the shutdown signals once: rebuilding the futures every loop
+    // iteration can drop a signal delivered between polls.
+    let shutdown = shutdown_requested();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut shutdown => {
                 println!("\nStopping sharing sessions...");
-                let _ = manager.stop(None);
+                stop_sharing(manager).await;
                 break;
             }
             _ = tick.tick() => {
                 if stop_path.exists() {
                     let _ = std::fs::remove_file(&stop_path);
                     println!("Stop requested: stopping sharing sessions...");
-                    let _ = manager.stop(None);
+                    stop_sharing(manager).await;
                     break;
                 }
                 if reprobe_path.exists() {
@@ -947,6 +951,20 @@ async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManage
                 }
             }
         }
+    }
+}
+
+async fn stop_sharing(manager: &crate::sharing::manager::SharingManager) {
+    match manager.stop_and_wait(None, Duration::from_secs(10)).await {
+        Ok(report) if !report.timed_out.is_empty() => {
+            eprintln!(
+                "warning: {} sharing session(s) did not stop in time: {}",
+                report.timed_out.len(),
+                report.timed_out.join(", ")
+            );
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("warning: cannot stop sharing sessions: {error:#}"),
     }
 }
 
@@ -1192,6 +1210,7 @@ async fn cmd_serve(
         index_state.clone(),
     );
     jobs.start();
+    let shutdown_jobs = jobs.clone();
 
     let state = AppState {
         config: config.clone(),
@@ -1311,6 +1330,13 @@ async fn cmd_serve(
     .with_graceful_shutdown(shutdown_signal())
     .await
     .context("HTTP server terminated with an error")?;
+    let stalled = shutdown_jobs.shutdown(Duration::from_secs(5)).await;
+    if !stalled.is_empty() {
+        warn!(
+            sessions = %stalled.join(", "),
+            "sharing sessions did not stop before the shutdown timeout"
+        );
+    }
     Ok(())
 }
 
@@ -1342,8 +1368,37 @@ fn acquire_server_lock(state_dir: &Path) -> Result<std::fs::File> {
 }
 
 async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        warn!("cannot register Ctrl+C: {err}");
-    }
+    shutdown_requested().await;
     info!("shutdown requested");
+}
+
+async fn shutdown_requested() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(err) => {
+                    warn!("cannot register SIGTERM: {err}");
+                    if let Err(err) = tokio::signal::ctrl_c().await {
+                        warn!("cannot register Ctrl+C: {err}");
+                    }
+                    return;
+                }
+            };
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                if let Err(err) = result {
+                    warn!("cannot register Ctrl+C: {err}");
+                }
+            }
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            warn!("cannot register Ctrl+C: {err}");
+        }
+    }
 }

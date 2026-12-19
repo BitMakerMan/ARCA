@@ -55,6 +55,7 @@ The same controls are additive admin routes:
 
 ```text
 GET  /api/admin/sharing/status
+GET  /api/admin/sharing/metrics
 POST /api/admin/sharing/enable      {"id":"demo","mode":"auto"}
 POST /api/admin/sharing/disable     {"id":"demo"}
 POST /api/admin/sharing/start       {"id":"demo"} or {}
@@ -148,6 +149,41 @@ The CLI status process reads the persisted opt-ins and its own (usually empty)
 runtime; when the HTTP server is running, use `/api/admin/sharing/status` for
 the live in-process sessions. A foreground `arcad share start` prints its own
 live status when it stops.
+
+### Admin OpenMetrics endpoint
+
+`GET /api/admin/sharing/metrics` returns Prometheus/OpenMetrics text with
+`Content-Type: application/openmetrics-text; version=1.0.0; charset=utf-8`.
+The body has one `# HELP`/`# TYPE` pair per signal and ends with `# EOF`.
+
+The export is a fixed set of **12 count-only signals**:
+
+| Signal | Type | Labels |
+|---|---|---|
+| `arca_sharing_enabled` | gauge | none (0/1) |
+| `arca_sharing_items_active` | gauge | none |
+| `arca_sharing_sessions` | gauge | `state` = `idle`, `starting`, `running`, `complete`, `paused`, `cancelled`, `stopped`, `failed`, `other` |
+| `arca_sharing_peers` | gauge | `state` = `connecting`, `connected`, `choked`, `interested`, `requesting`, `banned` |
+| `arca_sharing_pieces_present` | gauge | none |
+| `arca_sharing_pieces_verified_total` | counter | none |
+| `arca_sharing_pieces_failed_total` | counter | none |
+| `arca_sharing_bytes_downloaded_total` | counter | none |
+| `arca_sharing_bytes_uploaded_total` | counter | none |
+| `arca_sharing_metadata_fetches_total` | counter | `outcome` = `started`, `succeeded`, `failed` |
+| `arca_sharing_reachability_outcomes_total` | counter | `outcome` = `mapped`, `direct`, `unreachable`, `skipped`, `gateway_missing` |
+| `arca_sharing_mapping_outcomes_total` | counter | `outcome` = `add_ok`, `add_fail`, `renew_ok`, `renew_fail`, `delete_ok`, `delete_fail`, `conflict` |
+
+Label values come only from fixed whitelists. A session state outside the
+whitelist is exported as `other`; the renderer never echoes an arbitrary state
+string. The renderer enforces a hard **100-series cap**, so a malformed or
+unexpected value cannot grow the scrape cardinality.
+
+The metrics contract is **counts-only**: no peer addresses, item ids, info
+hashes, file names, file contents or secrets. The existing
+`GET /api/admin/sharing/status` JSON is unchanged. It deliberately retains item
+and session ids plus optional external reachability endpoint addresses for
+operator display; it never includes file contents or secrets. That endpoint is
+an accepted operator-plane limitation, not a metrics source.
 
 ## Safe retry
 

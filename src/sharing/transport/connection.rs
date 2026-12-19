@@ -42,6 +42,9 @@ pub struct Connection {
     peer_interested: bool,
     in_flight: usize,
     limits: Limits,
+    /// Bytes read from the socket but not yet consumed as a complete frame.
+    /// This makes `recv` cancellation safe inside `tokio::select!`.
+    read_buf: Vec<u8>,
 }
 
 impl Connection {
@@ -58,6 +61,7 @@ impl Connection {
             peer_interested: false,
             in_flight: 0,
             limits,
+            read_buf: Vec::with_capacity(16 * 1024),
         }
     }
 
@@ -176,7 +180,13 @@ impl Connection {
         if self.state == ConnectionState::Closed {
             bail!("cannot receive on a closed peer connection");
         }
-        match wire::read_message(&mut self.io, self.limits.max_message_size).await {
+        match wire::read_message_buffered(
+            &mut self.io,
+            &mut self.read_buf,
+            self.limits.max_message_size,
+        )
+        .await
+        {
             Ok(message) => {
                 self.on_received(&message);
                 Ok(message)
@@ -459,6 +469,24 @@ mod tests {
         assert!(connection.recv().await.is_err());
         assert_eq!(connection.state(), ConnectionState::Closed);
         fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recv_resumes_after_cancellation_without_losing_bytes() {
+        let (mut client, mut server) = plain_pair(hash(1)).await;
+        let frame = Message::Have { piece: 7 }.encode();
+        let split = 8;
+        client.io.write_all(&frame[..split]).await.unwrap();
+        client.io.flush().await.unwrap();
+        let cancelled =
+            tokio::time::timeout(std::time::Duration::from_millis(50), server.recv()).await;
+        assert!(cancelled.is_err());
+        assert_eq!(server.read_buf.len(), split);
+
+        client.io.write_all(&frame[split..]).await.unwrap();
+        client.io.flush().await.unwrap();
+        assert_eq!(server.recv().await.unwrap(), Message::Have { piece: 7 });
+        assert!(server.read_buf.is_empty());
     }
 
     #[tokio::test]

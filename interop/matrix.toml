@@ -1,0 +1,154 @@
+schema = 1
+description = "Pinned external-client interoperability matrix (D16/D17/D24/D25)."
+
+[defaults]
+platform = "linux/amd64"
+pull_timeout_secs = 300
+transfer_timeout_secs = 120
+metadata_timeout_secs = 180
+nat_timeout_secs = 240
+overall_timeout_secs = 1500
+
+[arca]
+base_image = "paketobuildpacks/ubuntu-noble-run-tiny:0.0.174@sha256:405f16b1fd888319ee474bc43c6ecb1cd5c050e4d90379d4e96099f33e3ecc5c"
+base_image_version = "0.0.174"
+
+[clients.qbittorrent]
+name = "qBittorrent"
+adapter = "qbittorrent"
+image = "qbittorrentofficial/qbittorrent-nox:latest@sha256:e1f616788e97894585e831da5a104aa09c6d91526fd00d5d931fff047dc3d8bf"
+version = "5.3.1"
+
+[clients.transmission]
+name = "Transmission"
+adapter = "transmission"
+image = "lscr.io/linuxserver/transmission:latest@sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a"
+version = "4.1.5"
+
+[[cells]]
+id = "qbittorrent-transfer-tcp-disable"
+client = "qbittorrent"
+feature = "transfer"
+transport = "tcp"
+encryption = "disable"
+required = true
+
+[[cells]]
+id = "qbittorrent-transfer-tcp-prefer"
+client = "qbittorrent"
+feature = "transfer"
+transport = "tcp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "qbittorrent-transfer-tcp-require"
+client = "qbittorrent"
+feature = "transfer"
+transport = "tcp"
+encryption = "require"
+required = true
+
+[[cells]]
+id = "qbittorrent-transfer-utp-disable"
+client = "qbittorrent"
+feature = "transfer"
+transport = "utp"
+encryption = "disable"
+required = true
+
+[[cells]]
+id = "qbittorrent-transfer-utp-prefer"
+client = "qbittorrent"
+feature = "transfer"
+transport = "utp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "qbittorrent-transfer-utp-require"
+client = "qbittorrent"
+feature = "transfer"
+transport = "utp"
+encryption = "require"
+required = true
+
+[[cells]]
+id = "qbittorrent-metadata-tcp-prefer"
+client = "qbittorrent"
+feature = "metadata"
+transport = "tcp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "qbittorrent-nat-tcp-prefer"
+client = "qbittorrent"
+feature = "nat"
+transport = "tcp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "transmission-transfer-tcp-disable"
+client = "transmission"
+feature = "transfer"
+transport = "tcp"
+encryption = "disable"
+required = true
+
+[[cells]]
+id = "transmission-transfer-tcp-prefer"
+client = "transmission"
+feature = "transfer"
+transport = "tcp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "transmission-transfer-tcp-require"
+client = "transmission"
+feature = "transfer"
+transport = "tcp"
+encryption = "require"
+required = true
+
+[[cells]]
+id = "transmission-transfer-utp-disable"
+client = "transmission"
+feature = "transfer"
+transport = "utp"
+encryption = "disable"
+required = true
+
+[[cells]]
+id = "transmission-transfer-utp-prefer"
+client = "transmission"
+feature = "transfer"
+transport = "utp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "transmission-transfer-utp-require"
+client = "transmission"
+feature = "transfer"
+transport = "utp"
+encryption = "require"
+required = true
+
+[[cells]]
+id = "transmission-metadata-tcp-prefer"
+client = "transmission"
+feature = "metadata"
+transport = "tcp"
+encryption = "prefer"
+required = true
+
+[[cells]]
+id = "transmission-nat-tcp-prefer"
+client = "transmission"
+feature = "nat"
+transport = "tcp"
+encryption = "prefer"
+required = true

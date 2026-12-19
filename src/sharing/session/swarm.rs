@@ -125,6 +125,11 @@ pub enum ReceiveOutcome {
     Rejected {
         reason: String,
     },
+    /// The peer sent a block whose geometry does not match the request.
+    /// Only the peer is at fault; the session can keep running.
+    PeerFault {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +193,11 @@ impl SwarmSession {
             StoreConfig {
                 block_size: config.block_size,
                 max_assembling_pieces: config.max_assembling_pieces,
+                marker_path: Some(crate::sharing::piece::bitmap::incomplete_path(
+                    &state_dir,
+                    key.item_id(),
+                    key.swarm_key(),
+                )),
             },
         )?;
         let scheduler = Scheduler::new(
@@ -501,6 +511,9 @@ impl SwarmSession {
         if !self.peers.complete_request(peer, index, begin, now) {
             return ReceiveOutcome::Unsolicited;
         }
+        if self.store.is_present(index) {
+            return ReceiveOutcome::Unsolicited;
+        }
         let cancels = self.scheduler.block_received(index, begin, peer);
         for cancel in &cancels {
             self.peers.complete_request(
@@ -514,15 +527,22 @@ impl SwarmSession {
             self.store.discard_piece(index);
             let _ = self.peers.record_mismatch(peer, now);
             self.scheduler.release_peer(peer);
-            return ReceiveOutcome::Rejected {
-                reason: error.to_string(),
+            return if error.is_peer_fault() {
+                ReceiveOutcome::PeerFault {
+                    reason: error.to_string(),
+                }
+            } else {
+                ReceiveOutcome::Rejected {
+                    reason: error.to_string(),
+                }
             };
         }
         match self.store.finish_piece(index) {
             Ok(PieceOutcome::Incomplete { .. }) => ReceiveOutcome::Incomplete { piece: index },
             Ok(PieceOutcome::Mismatch { .. }) => {
                 let _ = self.peers.record_mismatch(peer, now);
-                self.scheduler.clear_piece(index);
+                let mut cancels = cancels;
+                cancels.extend(self.clear_piece_requests(index, now));
                 ReceiveOutcome::Mismatch {
                     piece: index,
                     cancels,
@@ -530,7 +550,8 @@ impl SwarmSession {
             }
             Ok(PieceOutcome::Verified) => {
                 let _ = self.peers.record_verified(peer, now);
-                self.scheduler.clear_piece(index);
+                let mut cancels = cancels;
+                cancels.extend(self.clear_piece_requests(index, now));
                 if self.resume.set_present(index as u64).is_ok() {
                     let _ = self.resume.save(&self.state_dir);
                 }
@@ -546,6 +567,15 @@ impl SwarmSession {
                 reason: error.to_string(),
             },
         }
+    }
+
+    fn clear_piece_requests(&mut self, index: u32, now: Instant) -> Vec<ScheduledRequest> {
+        let cleared = self.scheduler.clear_piece(index);
+        for item in &cleared {
+            self.peers
+                .complete_request(item.peer, item.request.index, item.request.begin, now);
+        }
+        cleared
     }
 
     pub fn next_wire_requests(&mut self, now: Instant) -> Result<Vec<(PeerId, Message)>> {
@@ -1296,6 +1326,75 @@ mod tests {
         session.tick(now);
         let response = session.on_request(peer, 0, 0, 4).unwrap();
         assert!(matches!(response, Some(Message::Choke)));
+    }
+
+    #[test]
+    fn late_blocks_for_a_verified_piece_are_unsolicited() {
+        let now = Instant::now();
+        let mut session = make_session("late-piece", &[("f", b"abcdefgh")], 4);
+        let peer = add_ready_peer(&mut session, now, 7, 2, &[0, 1]);
+
+        session.peers.track_request(peer, 0, 0, now).unwrap();
+        assert!(matches!(
+            session.on_piece(peer, 0, 0, b"ab", now),
+            ReceiveOutcome::Incomplete { .. }
+        ));
+        session.peers.track_request(peer, 0, 2, now).unwrap();
+        assert!(matches!(
+            session.on_piece(peer, 0, 2, b"cd", now),
+            ReceiveOutcome::Verified { .. }
+        ));
+        assert!(session.store().is_present(0));
+
+        session.peers.track_request(peer, 0, 0, now).unwrap();
+        assert_eq!(
+            session.on_piece(peer, 0, 0, b"ab", now),
+            ReceiveOutcome::Unsolicited
+        );
+        assert!(session.store().is_present(0));
+        assert_eq!(session.store().stats().pieces_rejected, 0);
+    }
+
+    #[test]
+    fn malformed_block_geometry_is_a_peer_fault() {
+        let now = Instant::now();
+        let mut session = make_session("peer-fault", &[("f", b"abcdefgh")], 4);
+        let peer = add_ready_peer(&mut session, now, 7, 2, &[0, 1]);
+        session.peers.track_request(peer, 0, 0, now).unwrap();
+
+        let outcome = session.on_piece(peer, 0, 0, b"abc", now);
+        assert!(
+            matches!(outcome, ReceiveOutcome::PeerFault { .. }),
+            "expected a peer fault, got {outcome:?}"
+        );
+        assert!(!session.store().is_present(0));
+        assert_eq!(session.store().stats().pieces_rejected, 0);
+    }
+
+    #[test]
+    fn malformed_bitfield_is_a_peer_fault() {
+        let now = Instant::now();
+        let mut session = make_session("bad-bitfield", &[("f", b"abcdefgh")], 4);
+        let peer = session
+            .add_peer(now, "127.0.0.1:7000".parse().unwrap(), key(7), false)
+            .unwrap();
+        let error = session.on_bitfield(peer, &[0xff, 0xff], now).unwrap_err();
+        assert!(
+            matches!(error, SessionError::InvalidBitfield { .. }),
+            "expected an invalid bitfield error, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn out_of_range_have_is_a_peer_fault() {
+        let now = Instant::now();
+        let mut session = make_session("bad-have", &[("f", b"abcdefgh")], 4);
+        let peer = add_ready_peer(&mut session, now, 7, 2, &[0]);
+        let error = session.on_have(peer, 99, now).unwrap_err();
+        assert!(
+            matches!(error, SessionError::Piece(ref piece) if piece.is_peer_fault()),
+            "expected a peer-fault piece error, got {error:?}"
+        );
     }
 
     #[tokio::test]

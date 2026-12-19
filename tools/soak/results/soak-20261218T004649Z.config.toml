@@ -1,0 +1,25 @@
+[[volumes]]
+id = "main"
+root = "/tmp/arca-soak-o1dx1t5t/archive"
+
+[sharing]
+enabled = true
+mode = "lan"
+protocol = "tcp"
+encryption = "disable"
+listen = "127.0.0.1:0"
+peers = ["127.0.0.1:41721", "127.0.0.1:38829", "127.0.0.1:39429", "127.0.0.1:45005", "127.0.0.1:41065", "127.0.0.1:38483", "127.0.0.1:32777", "127.0.0.1:36389"]
+max_sessions = 16
+max_connections = 16
+upload_slots = 8
+download_rate_bytes = 65536
+upload_rate_bytes = 65536
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.discovery.dht]
+enabled = false
+
+[sharing.discovery.pex]
+enabled = false

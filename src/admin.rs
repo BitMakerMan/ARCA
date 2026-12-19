@@ -6,9 +6,10 @@ use crate::index::human_bytes;
 use crate::jobs::log_tail;
 use crate::llm::{self, ChatRequest};
 use crate::server::AppState;
+use crate::sharing::manager::SharingStatus;
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -48,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
         .route("/sharing/status", get(sharing_status))
+        .route("/sharing/metrics", get(sharing_metrics))
         .route("/sharing/enable", post(sharing_enable))
         .route("/sharing/disable", post(sharing_disable))
         .route("/sharing/start", post(sharing_start))
@@ -1248,6 +1250,294 @@ async fn sharing_status(State(state): State<AppState>) -> Response {
     ok(json!({ "ok": true, "sharing": state.jobs.sharing_status() }))
 }
 
+const SHARING_METRIC_CONTENT_TYPE: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8";
+const SHARING_METRIC_SERIES_CAP: usize = 100;
+
+const SHARING_SESSION_STATES: [&str; 9] = [
+    "idle",
+    "starting",
+    "running",
+    "complete",
+    "paused",
+    "cancelled",
+    "stopped",
+    "failed",
+    "other",
+];
+
+const SHARING_PEER_STATES: [&str; 6] = [
+    "connecting",
+    "connected",
+    "choked",
+    "interested",
+    "requesting",
+    "banned",
+];
+
+const METADATA_FETCH_OUTCOMES: [&str; 3] = ["started", "succeeded", "failed"];
+
+const REACHABILITY_OUTCOMES: [&str; 5] = [
+    "mapped",
+    "direct",
+    "unreachable",
+    "skipped",
+    "gateway_missing",
+];
+
+const MAPPING_OUTCOMES: [&str; 7] = [
+    "add_ok",
+    "add_fail",
+    "renew_ok",
+    "renew_fail",
+    "delete_ok",
+    "delete_fail",
+    "conflict",
+];
+
+fn session_state_label(state: &str) -> &'static str {
+    match state {
+        "idle" => "idle",
+        "starting" => "starting",
+        "running" => "running",
+        "complete" => "complete",
+        "paused" => "paused",
+        "cancelled" => "cancelled",
+        "stopped" => "stopped",
+        "failed" => "failed",
+        _ => "other",
+    }
+}
+
+enum MetricKind {
+    Gauge,
+    Counter,
+}
+
+struct MetricWriter {
+    out: String,
+    series: usize,
+    cap: usize,
+}
+
+impl MetricWriter {
+    fn new(cap: usize) -> Self {
+        Self {
+            out: String::new(),
+            series: 0,
+            cap,
+        }
+    }
+
+    fn family(&mut self, name: &str, help: &str, kind: MetricKind) {
+        if self.series >= self.cap {
+            return;
+        }
+        let kind = match kind {
+            MetricKind::Gauge => "gauge",
+            MetricKind::Counter => "counter",
+        };
+        // OpenMetrics names the family with the base name and keeps the
+        // `_total` suffix on the samples only.
+        let base = name.strip_suffix("_total").unwrap_or(name);
+        self.out
+            .push_str(&format!("# HELP {base} {help}\n# TYPE {base} {kind}\n"));
+    }
+
+    fn sample(&mut self, line: String) {
+        if self.series >= self.cap {
+            return;
+        }
+        self.out.push_str(&line);
+        self.out.push('\n');
+        self.series += 1;
+    }
+
+    fn finish(mut self) -> String {
+        self.out.push_str("# EOF\n");
+        self.out
+    }
+}
+
+fn render_sharing_metrics(status: &SharingStatus) -> String {
+    render_sharing_metrics_with_cap(status, SHARING_METRIC_SERIES_CAP)
+}
+
+fn render_sharing_metrics_with_cap(status: &SharingStatus, cap: usize) -> String {
+    let mut writer = MetricWriter::new(cap);
+
+    writer.family(
+        "arca_sharing_enabled",
+        "Whether sharing is enabled (0 or 1).",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!("arca_sharing_enabled {}", u8::from(status.enabled)));
+
+    let items_active = status.items.iter().filter(|item| item.active).count() as u64;
+    writer.family(
+        "arca_sharing_items_active",
+        "Opted-in items with an active session.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!("arca_sharing_items_active {items_active}"));
+
+    let mut sessions_by_state = [0u64; SHARING_SESSION_STATES.len()];
+    for session in &status.sessions {
+        let label = session_state_label(&session.progress.state);
+        if let Some(index) = SHARING_SESSION_STATES
+            .iter()
+            .position(|state| *state == label)
+        {
+            sessions_by_state[index] += 1;
+        }
+    }
+    writer.family(
+        "arca_sharing_sessions",
+        "Live sharing sessions by bounded state.",
+        MetricKind::Gauge,
+    );
+    for (state, count) in SHARING_SESSION_STATES.iter().zip(sessions_by_state) {
+        writer.sample(format!(
+            "arca_sharing_sessions{{state=\"{state}\"}} {count}"
+        ));
+    }
+
+    let mut peers_by_state = [0u64; SHARING_PEER_STATES.len()];
+    let mut pieces_present = 0u64;
+    for session in &status.sessions {
+        let progress = &session.progress;
+        pieces_present = pieces_present.saturating_add(progress.pieces_present);
+        peers_by_state[0] = peers_by_state[0].saturating_add(progress.peers_connecting);
+        peers_by_state[1] = peers_by_state[1].saturating_add(progress.peers_connected);
+        peers_by_state[2] = peers_by_state[2].saturating_add(progress.peers_choked);
+        peers_by_state[3] = peers_by_state[3].saturating_add(progress.peers_interested);
+        peers_by_state[4] = peers_by_state[4].saturating_add(progress.peers_requesting);
+        peers_by_state[5] = peers_by_state[5].saturating_add(progress.peers_banned);
+    }
+    writer.family(
+        "arca_sharing_peers",
+        "Peer records by bounded state, summed across sessions.",
+        MetricKind::Gauge,
+    );
+    for (state, count) in SHARING_PEER_STATES.iter().zip(peers_by_state) {
+        writer.sample(format!("arca_sharing_peers{{state=\"{state}\"}} {count}"));
+    }
+
+    writer.family(
+        "arca_sharing_pieces_present",
+        "Verified pieces present, summed across sessions.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!("arca_sharing_pieces_present {pieces_present}"));
+
+    writer.family(
+        "arca_sharing_pieces_verified_total",
+        "Pieces verified since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_pieces_verified_total {}",
+        status.stats.pieces_verified
+    ));
+
+    writer.family(
+        "arca_sharing_pieces_failed_total",
+        "Piece verification failures since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_pieces_failed_total {}",
+        status.stats.pieces_failed
+    ));
+
+    writer.family(
+        "arca_sharing_bytes_downloaded_total",
+        "Payload bytes downloaded since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_bytes_downloaded_total {}",
+        status.stats.bytes_downloaded
+    ));
+
+    writer.family(
+        "arca_sharing_bytes_uploaded_total",
+        "Payload bytes uploaded since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_bytes_uploaded_total {}",
+        status.stats.bytes_uploaded
+    ));
+
+    let metadata_counts = [
+        status.metadata.fetches_started,
+        status.metadata.fetches_succeeded,
+        status.metadata.fetches_failed,
+    ];
+    writer.family(
+        "arca_sharing_metadata_fetches_total",
+        "Metadata fetches by bounded outcome.",
+        MetricKind::Counter,
+    );
+    for (outcome, count) in METADATA_FETCH_OUTCOMES.iter().zip(metadata_counts) {
+        writer.sample(format!(
+            "arca_sharing_metadata_fetches_total{{outcome=\"{outcome}\"}} {count}"
+        ));
+    }
+
+    let reachability = &status.reachability.stats;
+    let reachability_counts = [
+        reachability.mapped,
+        reachability.direct,
+        reachability.unreachable,
+        reachability.skipped,
+        reachability.gateway_missing,
+    ];
+    writer.family(
+        "arca_sharing_reachability_outcomes_total",
+        "Reachability outcomes by bounded type.",
+        MetricKind::Counter,
+    );
+    for (outcome, count) in REACHABILITY_OUTCOMES.iter().zip(reachability_counts) {
+        writer.sample(format!(
+            "arca_sharing_reachability_outcomes_total{{outcome=\"{outcome}\"}} {count}"
+        ));
+    }
+
+    let mapping = &status.reachability.mapping;
+    let mapping_counts = [
+        mapping.add_succeeded,
+        mapping.add_failed,
+        mapping.renew_succeeded,
+        mapping.renew_failed,
+        mapping.delete_succeeded,
+        mapping.delete_failed,
+        mapping.conflicts,
+    ];
+    writer.family(
+        "arca_sharing_mapping_outcomes_total",
+        "Port-mapping operations by bounded outcome.",
+        MetricKind::Counter,
+    );
+    for (outcome, count) in MAPPING_OUTCOMES.iter().zip(mapping_counts) {
+        writer.sample(format!(
+            "arca_sharing_mapping_outcomes_total{{outcome=\"{outcome}\"}} {count}"
+        ));
+    }
+
+    writer.finish()
+}
+
+async fn sharing_metrics(State(state): State<AppState>) -> Response {
+    let status = state.jobs.sharing_status();
+    (
+        [(header::CONTENT_TYPE, SHARING_METRIC_CONTENT_TYPE)],
+        render_sharing_metrics(&status),
+    )
+        .into_response()
+}
+
 async fn sharing_enable(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let Some(ids) = share_ids(&body) else {
         return bad("missing item id");
@@ -1394,5 +1684,273 @@ mod usage_tests {
         assert_eq!(scan.errors, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+    use crate::sharing::manager::{
+        ReachabilityReport, SessionReachabilityStatus, ShareItemStatus, ShareSessionStatus,
+    };
+    use crate::sharing::metadata::MetadataStatsSnapshot;
+    use crate::sharing::reachability::service::ReachabilityFamilyView;
+    use crate::sharing::reachability::{
+        MappingMetricsSnapshot, ReachabilityStatsSnapshot, ReachabilityView,
+    };
+    use crate::sharing::runtime::{RuntimeStatsSnapshot, SessionProgressSnapshot};
+
+    fn progress(state: &str, pieces: u64, peers: [u64; 6]) -> SessionProgressSnapshot {
+        SessionProgressSnapshot {
+            state: state.to_string(),
+            pieces_present: pieces,
+            peers_connecting: peers[0],
+            peers_connected: peers[1],
+            peers_choked: peers[2],
+            peers_interested: peers[3],
+            peers_requesting: peers[4],
+            peers_banned: peers[5],
+            ..SessionProgressSnapshot::default()
+        }
+    }
+
+    fn status_fixture() -> SharingStatus {
+        SharingStatus {
+            enabled: true,
+            state_path: "/tmp/secret-state/sharing.json".to_string(),
+            items: vec![
+                ShareItemStatus {
+                    id: "secret-item-7f3".to_string(),
+                    enabled: true,
+                    mode: "auto".to_string(),
+                    active: true,
+                },
+                ShareItemStatus {
+                    id: "idle-item-9c1".to_string(),
+                    enabled: false,
+                    mode: "auto".to_string(),
+                    active: false,
+                },
+            ],
+            sessions: vec![
+                ShareSessionStatus {
+                    id: "session-secret-abc".to_string(),
+                    mode: "auto".to_string(),
+                    finished: false,
+                    progress: progress("running", 10, [1, 2, 0, 3, 4, 1]),
+                },
+                ShareSessionStatus {
+                    id: "session-secret-def".to_string(),
+                    mode: "auto".to_string(),
+                    finished: false,
+                    progress: progress("peer@198.51.100.9", 5, [0, 0, 0, 0, 0, 0]),
+                },
+            ],
+            stats: RuntimeStatsSnapshot {
+                pieces_verified: 7,
+                pieces_failed: 2,
+                bytes_downloaded: 1234,
+                bytes_uploaded: 5678,
+                ..RuntimeStatsSnapshot::default()
+            },
+            metadata: MetadataStatsSnapshot {
+                fetches_started: 5,
+                fetches_succeeded: 2,
+                fetches_failed: 1,
+                ..MetadataStatsSnapshot::default()
+            },
+            reachability: ReachabilityReport {
+                enabled: true,
+                wide: true,
+                ipv6: "disabled".to_string(),
+                reason: None,
+                sessions: vec![SessionReachabilityStatus {
+                    id: "reach-secret-xyz".to_string(),
+                    view: ReachabilityView {
+                        ipv4: ReachabilityFamilyView {
+                            state: "mapped".to_string(),
+                            endpoint: Some("192.0.2.55:6881".to_string()),
+                            endpoint_present: true,
+                            has_mapping: true,
+                        },
+                        ..ReachabilityView::default()
+                    },
+                }],
+                stats: ReachabilityStatsSnapshot {
+                    mapped: 3,
+                    direct: 1,
+                    unreachable: 2,
+                    skipped: 4,
+                    gateway_missing: 5,
+                    ..ReachabilityStatsSnapshot::default()
+                },
+                mapping: MappingMetricsSnapshot {
+                    add_succeeded: 6,
+                    add_failed: 1,
+                    renew_succeeded: 2,
+                    renew_failed: 3,
+                    delete_succeeded: 4,
+                    delete_failed: 5,
+                    conflicts: 1,
+                    ..MappingMetricsSnapshot::default()
+                },
+            },
+        }
+    }
+
+    fn sample_lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|line| line.starts_with("arca_sharing_"))
+            .collect()
+    }
+
+    fn label_value<'a>(line: &'a str, key: &str) -> &'a str {
+        let marker = format!("{key}=\"");
+        let start = line.find(&marker).expect("label present") + marker.len();
+        let rest = &line[start..];
+        &rest[..rest.find('"').expect("label closed")]
+    }
+
+    #[test]
+    fn renderer_emits_twelve_families_with_bounded_labels() {
+        let text = render_sharing_metrics(&status_fixture());
+        let families: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("# TYPE "))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        let expected = [
+            "arca_sharing_enabled",
+            "arca_sharing_items_active",
+            "arca_sharing_sessions",
+            "arca_sharing_peers",
+            "arca_sharing_pieces_present",
+            "arca_sharing_pieces_verified",
+            "arca_sharing_pieces_failed",
+            "arca_sharing_bytes_downloaded",
+            "arca_sharing_bytes_uploaded",
+            "arca_sharing_metadata_fetches",
+            "arca_sharing_reachability_outcomes",
+            "arca_sharing_mapping_outcomes",
+        ];
+        assert_eq!(families.len(), 12, "families: {families:?}");
+        for name in expected {
+            assert!(families.contains(&name), "missing family {name}");
+        }
+        assert!(
+            text.lines()
+                .any(|line| line == "# TYPE arca_sharing_pieces_verified counter"),
+            "counter families must use the base name"
+        );
+
+        let samples = sample_lines(&text);
+        assert!(samples.len() <= SHARING_METRIC_SERIES_CAP);
+        assert!(text.starts_with("# HELP arca_sharing_enabled "));
+        assert!(text.ends_with("# EOF\n"), "missing trailing EOF");
+        for line in &samples {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().expect("metric name");
+            assert!(name.starts_with("arca_sharing_"), "bad name: {line}");
+            let value = parts.next().expect("metric value");
+            assert!(value.parse::<u64>().is_ok(), "bad value: {line}");
+            assert!(parts.next().is_none(), "extra tokens: {line}");
+        }
+
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_sessions{"))
+        {
+            assert!(SHARING_SESSION_STATES.contains(&label_value(line, "state")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_peers{"))
+        {
+            assert!(SHARING_PEER_STATES.contains(&label_value(line, "state")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_metadata_fetches_total{"))
+        {
+            assert!(METADATA_FETCH_OUTCOMES.contains(&label_value(line, "outcome")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_reachability_outcomes_total{"))
+        {
+            assert!(REACHABILITY_OUTCOMES.contains(&label_value(line, "outcome")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_mapping_outcomes_total{"))
+        {
+            assert!(MAPPING_OUTCOMES.contains(&label_value(line, "outcome")));
+        }
+    }
+
+    #[test]
+    fn renderer_enforces_series_cap() {
+        let status = status_fixture();
+        let text = render_sharing_metrics(&status);
+        assert!(sample_lines(&text).len() <= SHARING_METRIC_SERIES_CAP);
+
+        let capped = render_sharing_metrics_with_cap(&status, 10);
+        assert_eq!(sample_lines(&capped).len(), 10);
+        assert!(capped.ends_with("# EOF\n"));
+    }
+
+    #[test]
+    fn renderer_uses_snapshot_values() {
+        let text = render_sharing_metrics(&status_fixture());
+        for expected in [
+            "arca_sharing_enabled 1",
+            "arca_sharing_items_active 1",
+            "arca_sharing_sessions{state=\"running\"} 1",
+            "arca_sharing_sessions{state=\"other\"} 1",
+            "arca_sharing_peers{state=\"connecting\"} 1",
+            "arca_sharing_peers{state=\"connected\"} 2",
+            "arca_sharing_peers{state=\"interested\"} 3",
+            "arca_sharing_peers{state=\"requesting\"} 4",
+            "arca_sharing_peers{state=\"banned\"} 1",
+            "arca_sharing_pieces_present 15",
+            "arca_sharing_pieces_verified_total 7",
+            "arca_sharing_pieces_failed_total 2",
+            "arca_sharing_bytes_downloaded_total 1234",
+            "arca_sharing_bytes_uploaded_total 5678",
+            "arca_sharing_metadata_fetches_total{outcome=\"started\"} 5",
+            "arca_sharing_metadata_fetches_total{outcome=\"succeeded\"} 2",
+            "arca_sharing_metadata_fetches_total{outcome=\"failed\"} 1",
+            "arca_sharing_reachability_outcomes_total{outcome=\"mapped\"} 3",
+            "arca_sharing_reachability_outcomes_total{outcome=\"direct\"} 1",
+            "arca_sharing_reachability_outcomes_total{outcome=\"unreachable\"} 2",
+            "arca_sharing_reachability_outcomes_total{outcome=\"skipped\"} 4",
+            "arca_sharing_reachability_outcomes_total{outcome=\"gateway_missing\"} 5",
+            "arca_sharing_mapping_outcomes_total{outcome=\"add_ok\"} 6",
+            "arca_sharing_mapping_outcomes_total{outcome=\"add_fail\"} 1",
+            "arca_sharing_mapping_outcomes_total{outcome=\"renew_ok\"} 2",
+            "arca_sharing_mapping_outcomes_total{outcome=\"renew_fail\"} 3",
+            "arca_sharing_mapping_outcomes_total{outcome=\"delete_ok\"} 4",
+            "arca_sharing_mapping_outcomes_total{outcome=\"delete_fail\"} 5",
+            "arca_sharing_mapping_outcomes_total{outcome=\"conflict\"} 1",
+        ] {
+            assert!(text.contains(expected), "missing {expected} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn renderer_does_not_echo_ids_addresses_or_content() {
+        let text = render_sharing_metrics(&status_fixture());
+        for value in [
+            "secret-item-7f3",
+            "idle-item-9c1",
+            "session-secret",
+            "reach-secret",
+            "192.0.2.55",
+            "198.51.100.9",
+            "/tmp/secret-state",
+        ] {
+            assert!(!text.contains(value), "leaked {value} in:\n{text}");
+        }
+        assert!(text.contains("arca_sharing_sessions{state=\"other\"} 1"));
     }
 }

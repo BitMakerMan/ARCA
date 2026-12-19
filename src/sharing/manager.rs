@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareStart {
@@ -105,6 +106,15 @@ pub struct SharingManager {
     reachability_builder: Arc<dyn MappingBuilder>,
     reachability_stats: Arc<ReachabilityStats>,
     mapping_metrics: Arc<MappingMetrics>,
+}
+
+/// Outcome of a bounded shutdown wait.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StopReport {
+    /// Sessions that were asked to stop.
+    pub requested: usize,
+    /// Sessions still running when the wait deadline expired.
+    pub timed_out: Vec<String>,
 }
 
 impl SharingManager {
@@ -657,30 +667,43 @@ impl SharingManager {
         let utp_addr = transport.protocol.includes_utp().then_some(configured);
         match Listeners::bind(transport, tcp_addr, utp_addr).await {
             Ok(listeners) => Ok(Some(listeners)),
-            Err(configured_error) => {
-                let tcp_addr = transport
-                    .protocol
-                    .includes_tcp()
-                    .then(|| "127.0.0.1:0".parse().expect("valid loopback address"));
-                let utp_addr = transport
-                    .protocol
-                    .includes_utp()
-                    .then(|| "127.0.0.1:0".parse().expect("valid loopback address"));
-                Listeners::bind(transport, tcp_addr, utp_addr)
-                    .await
-                    .map(Some)
-                    .with_context(|| {
-                        format!(
-                            "cannot bind sharing.listen {listen}: {configured_error:#}; \
-                             an ephemeral loopback listener was not available either"
-                        )
-                    })
+            Err(error) => {
+                Err(error).with_context(|| format!("cannot bind sharing.listen {listen}"))
             }
         }
     }
 
     pub fn stop(&self, requested: Option<Vec<String>>) -> Result<usize> {
         self.control(requested, |handle| handle.stop())
+    }
+
+    pub async fn stop_and_wait(
+        &self,
+        requested: Option<Vec<String>>,
+        timeout: Duration,
+    ) -> Result<StopReport> {
+        let requested = self.stop(requested)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut timed_out = Vec::new();
+        loop {
+            let pending: Vec<String> = {
+                let mut handles = self.handles();
+                handles.retain(|_, handle| !handle.is_finished());
+                handles.keys().cloned().collect()
+            };
+            if pending.is_empty() {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                timed_out = pending;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(StopReport {
+            requested,
+            timed_out,
+        })
     }
 
     pub fn pause(&self, requested: Option<Vec<String>>) -> Result<usize> {
@@ -944,6 +967,7 @@ mod tests {
             piece_size: Some(262_144),
             pieces: Some(vec!["a9993e364706816aba3e25717850c26c9cd0d89d".to_string()]),
             piece_protocol: Some("v1".to_string()),
+            info_dict: None,
         };
         assert!(!files_present(&volume, &lock));
         std::fs::create_dir_all(root.join("01_modelli/demo")).unwrap();
@@ -1070,6 +1094,7 @@ mod tests {
             piece_size: Some(262_144),
             pieces: Some(vec!["a9993e364706816aba3e25717850c26c9cd0d89d".to_string()]),
             piece_protocol: Some("v1".to_string()),
+            info_dict: None,
         };
         lock.write_lock_only(root).unwrap();
         lock
@@ -1464,12 +1489,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        assert_eq!(manager.stop(Some(vec!["demo".to_string()])).unwrap(), 1);
-        let outcome = tokio::time::timeout(Duration::from_secs(5), manager.wait("demo"))
+        let report = manager
+            .stop_and_wait(Some(vec!["demo".to_string()]), Duration::from_secs(5))
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(outcome, SessionOutcome::Stopped);
+        assert_eq!(report.requested, 1);
+        assert!(report.timed_out.is_empty());
         assert!(deletes.load(Ordering::SeqCst) >= 1);
         let status = manager.status();
         assert_eq!(status.reachability.stats.sessions_started, 1);

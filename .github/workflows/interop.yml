@@ -1,0 +1,95 @@
+name: Interop matrix
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "interop/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/interop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-matrix-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  pr:
+    name: pinned client matrix (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Check harness syntax
+        run: |
+          python3 -m py_compile interop/run_matrix.py interop/tracker_fixture.py interop/gen_fixture.py interop/natpmp_gateway.py
+          bash -n interop/run_qbittorrent.sh
+          bash -n interop/run_nat_traversal.sh
+
+      - name: Docker information
+        run: docker version
+
+      - name: Run matrix
+        run: timeout 480 python3 interop/run_matrix.py --out interop/results/matrix-pr.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-matrix-pr
+          path: interop/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  full:
+    name: pinned client matrix (scheduled/manual)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build
+
+      - name: Check harness syntax
+        run: |
+          python3 -m py_compile interop/run_matrix.py interop/tracker_fixture.py interop/gen_fixture.py interop/natpmp_gateway.py
+          bash -n interop/run_qbittorrent.sh
+          bash -n interop/run_nat_traversal.sh
+
+      - name: Docker information
+        run: docker version
+
+      - name: Run matrix
+        run: timeout 1500 python3 interop/run_matrix.py --out interop/results/matrix-ci.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-matrix
+          path: interop/results/
+          if-no-files-found: warn
+          retention-days: 14

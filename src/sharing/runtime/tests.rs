@@ -60,6 +60,7 @@ fn make_lock(id: &str, target: &str, files: &[(&str, &[u8])], piece_size: u32) -
         piece_size: Some(piece_size),
         pieces: Some(pieces),
         piece_protocol: Some("v1".to_string()),
+        info_dict: None,
     }
 }
 
@@ -190,6 +191,32 @@ async fn serve_fixture(
     (addr, handle)
 }
 
+/// Accepts one peer and immediately sends a bitfield whose length does not
+/// match the piece count. A well-behaved session drops this peer and keeps
+/// downloading from the others.
+async fn serve_malformed_bitfield(key: [u8; 20]) -> (std::net::SocketAddr, JoinHandle<()>) {
+    let listener = tcp::Listener::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut connection =
+            Connection::inbound_plain(Box::new(stream), &[key], [8u8; 20], Limits::default())
+                .await
+                .unwrap();
+        connection
+            .send(&Message::Bitfield {
+                bits: vec![0xff, 0xff],
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        connection.close().await;
+    });
+    (addr, handle)
+}
+
 async fn wait_for_piece(state: &Path, id: &str, key: &[u8; 20], piece: u64) -> bool {
     for _ in 0..500 {
         if let Ok(Some(bitmap)) = ResumeBitmap::load(state, id, key) {
@@ -243,8 +270,56 @@ async fn full_download_from_fixture_then_writes_lock() {
     let stored = Lock::load(&root, "demo").unwrap().unwrap();
     assert_eq!(stored.piece_size, Some(2));
     assert_eq!(stored.pieces, lock.pieces);
-    assert!(!root.join("01_modelli/demo/.incomplete").exists());
+    assert!(!crate::sharing::piece::bitmap::incomplete_path(&state, "demo", &key).exists());
     fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_bitfield_drops_only_the_offending_peer() {
+    let root = temp_root("peer-fault-bitfield");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"0123456789abcdef".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let (bad_addr, bad) = serve_malformed_bitfield(key).await;
+    let (good_addr, good) = serve_fixture(data.clone(), key, 2, None, false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            root: root.clone(),
+            lock,
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: Box::new(StaticEndpoints::new(vec![
+                Endpoint::new(bad_addr, Source::Static),
+                Endpoint::new(good_addr, Source::Static),
+            ])),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 8,
+            bytes: 16,
+            lock_written: true,
+        },
+        "a malformed peer must not fail the whole session"
+    );
+    assert!(runtime.stats().malformed_messages >= 1);
+    assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
+    let _ = bad.await;
+    good.await.unwrap();
 }
 
 #[tokio::test]
@@ -329,7 +404,11 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap()
         .unwrap();
     assert_eq!(outcome, SessionOutcome::Paused);
-    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    let key = crate::metainfo::derive_swarm_key(&lock).unwrap();
+    assert!(
+        crate::sharing::piece::bitmap::incomplete_path(&state, "demo", key.as_bytes()).exists()
+    );
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert!(!lock_path(&root, "demo").exists());
 
     let cancelled = runtime
@@ -1040,6 +1119,15 @@ async fn metadata_download_completes_and_writes_hashes_and_piece_fields() {
     assert_eq!(stored.pieces, Some(item.pieces.clone()));
     assert_eq!(stored.piece_protocol.as_deref(), Some("v1"));
     assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    // The completion lock keeps the exact info dictionary received from the
+    // swarm, so a later seed announces the same infohash. The fixture uses a
+    // single-file layout that differs from the canonical multi-file encoding.
+    assert_eq!(
+        stored.info_dict.as_deref(),
+        Some(hex::encode(&metadata).as_str())
+    );
+    assert_eq!(crate::metainfo::info_dict_bytes(&stored).unwrap(), metadata);
+    assert_eq!(swarm_key(&stored), key);
     fixture.await.unwrap();
 }
 
@@ -1129,7 +1217,11 @@ async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
     first.await.unwrap();
 
     assert!(!lock_path(&root, "demo").exists());
-    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    assert!(
+        crate::sharing::piece::bitmap::incomplete_path(&state, "demo", &key).exists(),
+        "the partial marker must live in the state directory"
+    );
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert!(matches!(
         crate::metainfo::verify_files(&root, &provisional),
         Err(crate::metainfo::MetainfoError::MissingSha256(_))
@@ -1166,6 +1258,7 @@ async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
     assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
     let stored = Lock::load(&root, "demo").unwrap().unwrap();
     assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    assert!(!crate::sharing::piece::bitmap::incomplete_path(&state, "demo", &key).exists());
     assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert_eq!(runtime.stats().bytes_downloaded, 8);
     second.await.unwrap();

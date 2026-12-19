@@ -185,6 +185,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         };
         lock.write_lock_only(root).unwrap();
         lock

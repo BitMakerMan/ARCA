@@ -9,6 +9,7 @@ use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
 const NATPMP_VERSION: u8 = 0;
+const INITIAL_RETRY: Duration = Duration::from_millis(500);
 const NATPMP_OP_EXTERNAL: u8 = 0;
 const NATPMP_OP_MAP_UDP: u8 = 1;
 const NATPMP_OP_MAP_TCP: u8 = 2;
@@ -48,7 +49,10 @@ impl NatPmpAdapter {
         let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(io_error)?;
         socket.connect(self.gateway).await.map_err(io_error)?;
         let deadline = Instant::now() + self.timeout;
-        let mut wait = Duration::from_millis(50);
+        // A gateway can be slow to answer while it installs a forwarding rule.
+        // Retrying after only 50 ms causes duplicate add requests, and a stale
+        // retransmission can recreate a mapping after shutdown deleted it.
+        let mut wait = INITIAL_RETRY;
         let mut buffer = [0u8; 1500];
         for _ in 0..self.max_attempts {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -191,7 +195,7 @@ fn natpmp_map_request(
     request
 }
 
-fn parse_map_response(
+pub fn parse_map_response(
     bytes: &[u8],
     protocol: PortProtocol,
 ) -> Result<(u16, u16, u16, u32), MappingError> {
@@ -214,7 +218,7 @@ fn parse_map_response(
     Ok((result, internal, external, granted))
 }
 
-fn parse_external_response(bytes: &[u8]) -> Result<(u16, Ipv4Addr), MappingError> {
+pub fn parse_external_response(bytes: &[u8]) -> Result<(u16, Ipv4Addr), MappingError> {
     if bytes.len() < 12 {
         return Err(MappingError::MalformedResponse);
     }
@@ -324,6 +328,44 @@ mod tests {
             .unwrap();
         assert_eq!(mapped.external, "203.0.113.5:6881".parse().unwrap());
         assert_eq!(mapped.lease, DEFAULT_LEASE);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn slow_gateway_does_not_trigger_a_duplicate_mapping_request() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gateway = socket.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut buffer = [0u8; 1500];
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buffer[1], NATPMP_OP_MAP_TCP);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            socket
+                .send_to(&map_response(NATPMP_OP_MAP_TCP, 0, 6881, 6881), peer)
+                .await
+                .unwrap();
+            let (_, peer) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                buffer[1], NATPMP_OP_EXTERNAL,
+                "the adapter retransmitted the mapping request before the gateway answered"
+            );
+            socket
+                .send_to(&address_response(0, "203.0.113.5".parse().unwrap()), peer)
+                .await
+                .unwrap();
+        });
+        let adapter = NatPmpAdapter::new(gateway, Duration::from_secs(2), 2).unwrap();
+        let mapped = adapter
+            .add(&listener(PortProtocol::Tcp), DEFAULT_LEASE)
+            .await
+            .unwrap();
+        assert_eq!(mapped.external, "203.0.113.5:6881".parse().unwrap());
         server.await.unwrap();
     }
 

@@ -1,5 +1,5 @@
 use super::canonical::{canonical_layout, normalize_path};
-use super::pieces::{hash_files, hash_item, piece_count};
+use super::pieces::{hash_files, piece_count, piece_size_for};
 use super::{MetainfoError, Result};
 use crate::archive::{FileEntry, Lock};
 use sha2::{Digest, Sha256};
@@ -78,10 +78,17 @@ pub fn derive_metainfo(root: &Path, lock: &Lock) -> Result<Metainfo> {
     let item_root = item_root(root, lock)?;
     verify_file_entries(&item_root, &lock.files)?;
     let layout = canonical_layout(&lock.files)?;
-    let hashed = hash_item(&item_root, &layout)?;
+    // Re-verification must hash with the piece size recorded in the lock, not
+    // with the heuristic default, or a torrent created with a different size
+    // would be reported as a conflict.
+    let piece_size = match (lock.pieces.as_ref(), lock.piece_size) {
+        (Some(_), Some(size)) if size > 0 => size,
+        _ => piece_size_for(layout.total_bytes)?,
+    };
+    let pieces = hash_files(&item_root, &layout.files, piece_size)?;
     Ok(Metainfo {
-        piece_size: hashed.piece_size,
-        pieces: hashed.hashes,
+        piece_size,
+        pieces,
         protocol: PROTOCOL_V1.to_string(),
     })
 }
@@ -291,6 +298,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         }
     }
 
@@ -384,6 +392,38 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, EnsureOutcome::Reused);
         assert_eq!(fs::read(lock_path(&root, "demo")).unwrap(), bytes_before);
+    }
+
+    #[test]
+    fn reverify_uses_the_stored_piece_size() {
+        let root = temp_root("stored-piece-size");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        let mut lock = demo_lock("demo", "01_modelli/demo", vec![entry("a.txt", b"abc")]);
+        lock.piece_size = Some(2);
+        lock.pieces = Some(vec![
+            format!("{:x}", sha1::Sha1::digest(b"ab")),
+            format!("{:x}", sha1::Sha1::digest(b"c")),
+        ]);
+        lock.piece_protocol = Some(PROTOCOL_V1.to_string());
+
+        let derived = derive_metainfo(&root, &lock).unwrap();
+        assert_eq!(derived.piece_size, 2);
+        assert_eq!(
+            Some(derived.pieces.clone()),
+            lock.pieces,
+            "reverification must hash with the stored piece size"
+        );
+
+        let outcome = ensure_metainfo(
+            &root,
+            &mut lock,
+            &EnsureOptions {
+                reverify: true,
+                force: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, EnsureOutcome::Reused);
     }
 
     #[test]

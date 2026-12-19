@@ -1,0 +1,57 @@
+{
+  "kill_point": "during-lock-write",
+  "signal": "SIGKILL",
+  "started_at": "2026-12-18T03:50:24+00:00",
+  "duration_secs": 46.35,
+  "observed_state": {
+    "lock_present": false,
+    "lock_valid_shape": false,
+    "data_bytes": 4194304,
+    "incomplete_present": false,
+    "resume_present": true,
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "partial_markers": [],
+    "partial_outside_item_root": false,
+    "lock_tmp_present": true
+  },
+  "restart_outcome": "recovered",
+  "invariants": {
+    "no_early_lock": true,
+    "safe_resume": true,
+    "no_path_escape": true,
+    "restart_healthy": true,
+    "lock_and_pieces_verify": true,
+    "mapping_cleaned": true
+  },
+  "outcome": "pass",
+  "reason": "",
+  "evidence": {
+    "log": "during-lock-write/scenario.log",
+    "gateway_log": null
+  },
+  "final_state": {
+    "lock_present": true,
+    "lock_valid_shape": true,
+    "data_bytes": 4194304,
+    "incomplete_present": false,
+    "resume_present": true,
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "partial_markers": [],
+    "partial_outside_item_root": false
+  },
+  "details": {
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "lock_present": true,
+    "incomplete_present": false,
+    "total_bytes": 4194304,
+    "piece_size": 262144,
+    "download_rate_bytes": null
+  },
+  "finished_at": "2026-12-18T03:51:11+00:00"
+}

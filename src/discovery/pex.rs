@@ -15,6 +15,10 @@ pub const EXTENDED_MESSAGE_ID: u8 = 20;
 pub const EXTENSION_HANDSHAKE_ID: u8 = 0;
 pub const UT_PEX_DEFAULT_ID: u8 = 1;
 pub const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
+/// Discovery only needs the extension handshake and a PEX payload, which are
+/// far smaller than the protocol maximum. A smaller cap bounds the allocation
+/// a malicious peer can trigger during a PEX exchange.
+const PEX_MESSAGE_LIMIT: usize = 256 * 1024;
 pub const PEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +158,7 @@ pub fn encode_extension_handshake_full(
 }
 
 pub fn decode_extension_handshake(payload: &[u8]) -> Result<ExtensionHandshake> {
-    let value: BencodeValueOwned = from_bytes(payload)
+    let value: BencodeValueOwned = decode_bencode(payload)
         .map_err(|error| anyhow::anyhow!("cannot decode the extension handshake: {error:?}"))?;
     let BencodeValueOwned::Dict(dict) = value else {
         bail!("extension handshake is not a dictionary");
@@ -213,8 +217,8 @@ pub fn encode_ut_pex(addrs: &[SocketAddr]) -> Result<Vec<u8>> {
 }
 
 pub fn decode_ut_pex(payload: &[u8]) -> Result<Vec<SocketAddr>> {
-    let value: BencodeValueOwned =
-        from_bytes(payload).map_err(|error| anyhow::anyhow!("cannot decode ut_pex: {error:?}"))?;
+    let value: BencodeValueOwned = decode_bencode(payload)
+        .map_err(|error| anyhow::anyhow!("cannot decode ut_pex: {error:?}"))?;
     let BencodeValueOwned::Dict(dict) = value else {
         bail!("ut_pex message is not a dictionary");
     };
@@ -287,7 +291,7 @@ async fn exchange_inner(
             .await
             .context("cannot read a peer message length")?;
         let length = u32::from_be_bytes(length_buf) as usize;
-        if length == 0 || length > MAX_MESSAGE_SIZE {
+        if length == 0 || length > PEX_MESSAGE_LIMIT {
             break;
         }
         let mut body = vec![0u8; length];
@@ -325,20 +329,35 @@ async fn exchange_inner(
                 let Ok(mut addrs) = decode_ut_pex(&extended.payload) else {
                     break;
                 };
-                collected.append(&mut addrs);
+                let room = max_peers.saturating_sub(collected.len());
+                collected.extend(addrs.drain(..).take(room));
                 break;
             }
             _ => {}
         }
     }
 
-    Ok(normalize_endpoints(collected, Source::Pex, max_peers, true))
+    Ok(normalize_endpoints(
+        collected,
+        Source::Pex,
+        max_peers,
+        false,
+    ))
 }
 
 fn bencode_to_vec<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     bencode_serialize_to_writer(value, &mut buf).context("cannot bencode the PEX payload")?;
     Ok(buf)
+}
+
+fn decode_bencode(payload: &[u8]) -> Result<BencodeValueOwned> {
+    super::bencode::guard_bencode(payload)?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| from_bytes(payload))) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(anyhow::anyhow!("cannot decode bencode: {error:?}")),
+        Err(_) => Err(anyhow::anyhow!("bencode parser rejected malformed input")),
+    }
 }
 
 fn bytes_value(value: &BencodeValueOwned) -> Option<&[u8]> {
@@ -649,6 +668,13 @@ mod tests {
     }
 
     #[test]
+    fn oversized_bencode_numbers_are_rejected_without_panicking() {
+        let payload = b"33333333333333333333@\x00";
+        assert!(decode_extension_handshake(payload).is_err());
+        assert!(decode_ut_pex(payload).is_err());
+    }
+
+    #[test]
     fn empty_ut_pex_is_valid_and_normalizes_caps() {
         let payload = encode_ut_pex(&[]).unwrap();
         assert!(decode_ut_pex(&payload).unwrap().is_empty());
@@ -658,7 +684,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 40)), 6881),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 41)), 6881),
         ];
-        let normalized = normalize_endpoints(addrs, Source::Pex, 1, true);
+        let normalized = normalize_endpoints(addrs, Source::Pex, 1, false);
         assert_eq!(normalized.len(), 1);
         assert_eq!(normalized[0].source, Source::Pex);
     }

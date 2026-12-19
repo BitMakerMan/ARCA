@@ -12,10 +12,10 @@ use tokio::time::timeout;
 const SSDP_ADDRESS: &str = "239.255.255.250:1900";
 const MAX_HTTP_BYTES: usize = 64 * 1024;
 
-struct HttpUrl {
-    host: Ipv4Addr,
-    port: u16,
-    path: String,
+pub struct HttpUrl {
+    pub host: Ipv4Addr,
+    pub port: u16,
+    pub path: String,
 }
 
 enum SoapOutcome {
@@ -55,8 +55,18 @@ impl UpnpGateway {
                 return Err(MappingError::NoGateway);
             }
             match timeout(remaining, socket.recv_from(&mut buffer)).await {
-                Ok(Ok((size, _))) => {
+                Ok(Ok((size, sender))) => {
                     if let Some(location) = parse_ssdp_location(&buffer[..size]) {
+                        // SSDP is unauthenticated: only accept a description
+                        // hosted by the same private host that sent the
+                        // datagram. This prevents a spoofed response from
+                        // steering the gateway discovery at an arbitrary URL.
+                        let Ok(url) = parse_http_url(&location) else {
+                            continue;
+                        };
+                        if IpAddr::V4(url.host) != sender.ip() || !is_local_ipv4(url.host) {
+                            continue;
+                        }
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
                             return Err(MappingError::NoGateway);
@@ -319,7 +329,7 @@ fn upnp_protocol(protocol: PortProtocol) -> &'static str {
     }
 }
 
-fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
+pub fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| MappingError::InvalidInput("gateway URL must use http".to_string()))?;
@@ -357,11 +367,14 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
 }
 
 fn resolve_control_url(location: &str, control: &str) -> Result<String, MappingError> {
+    let base = parse_http_url(location)?;
     if control.starts_with("http://") {
-        parse_http_url(control)?;
+        let resolved = parse_http_url(control)?;
+        if resolved.host != base.host {
+            return Err(MappingError::MalformedResponse);
+        }
         return Ok(control.to_string());
     }
-    let base = parse_http_url(location)?;
     let origin = format!("http://{}:{}", base.host, base.port);
     if control.starts_with('/') {
         return Ok(format!("{origin}{control}"));
@@ -373,7 +386,7 @@ fn resolve_control_url(location: &str, control: &str) -> Result<String, MappingE
     Ok(format!("{prefix}/{control}"))
 }
 
-fn parse_ssdp_location(message: &[u8]) -> Option<String> {
+pub fn parse_ssdp_location(message: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(message);
     for line in text.lines() {
         if let Some((name, value)) = line.split_once(':') {
@@ -388,7 +401,7 @@ fn parse_ssdp_location(message: &[u8]) -> Option<String> {
     None
 }
 
-fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+pub fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -396,7 +409,7 @@ fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(xml[start..end].trim())
 }
 
-fn find_service(xml: &str) -> Option<(String, String)> {
+pub fn find_service(xml: &str) -> Option<(String, String)> {
     let mut rest = xml;
     while let Some(start) = rest.find("<service>") {
         let after = &rest[start + "<service>".len()..];
@@ -517,12 +530,14 @@ fn response_complete(buffer: &[u8]) -> bool {
     };
     let headers = String::from_utf8_lossy(&buffer[..end]);
     match content_length(&headers) {
-        Some(length) => buffer.len() >= end + length,
+        Some(length) => end
+            .checked_add(length)
+            .is_some_and(|total| buffer.len() >= total),
         None => false,
     }
 }
 
-fn parse_http_response(buffer: &[u8]) -> Result<(u16, String), MappingError> {
+pub fn parse_http_response(buffer: &[u8]) -> Result<(u16, String), MappingError> {
     let end = header_end(buffer).ok_or(MappingError::MalformedResponse)?;
     let headers = String::from_utf8_lossy(&buffer[..end]);
     let status = headers
@@ -880,5 +895,30 @@ mod tests {
         assert_eq!(url.host, "192.168.1.1".parse::<Ipv4Addr>().unwrap());
         assert_eq!(url.port, 5000);
         assert_eq!(url.path, "/desc.xml");
+    }
+
+    #[test]
+    fn absolute_control_url_must_stay_on_the_gateway_host() {
+        let location = "http://192.168.1.1:5000/desc.xml";
+        assert_eq!(
+            resolve_control_url(location, "http://192.168.1.1:5000/control").unwrap(),
+            "http://192.168.1.1:5000/control"
+        );
+        assert_eq!(
+            resolve_control_url(location, "http://127.0.0.1:9000/control").unwrap_err(),
+            MappingError::MalformedResponse
+        );
+        assert_eq!(
+            resolve_control_url(location, "/control").unwrap(),
+            "http://192.168.1.1:5000/control"
+        );
+    }
+
+    #[test]
+    fn response_completion_rejects_overflowing_content_length() {
+        let overflow = b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n";
+        assert!(!response_complete(overflow));
+        let complete = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        assert!(response_complete(complete));
     }
 }

@@ -1,0 +1,49 @@
+{
+  "kill_point": "during-shutdown",
+  "signal": "SIGTERM then SIGKILL",
+  "started_at": "2026-12-18T03:51:11+00:00",
+  "duration_secs": 3.68,
+  "observed_state": {
+    "mapping_present": true,
+    "adds": 1,
+    "deletes": 0,
+    "forwarded_connections": 0,
+    "mappings": [
+      "44639"
+    ],
+    "artifact": "gateway-at-kill-shutdown.json",
+    "shutdown_started": true,
+    "shutdown_requested": true,
+    "process_alive_during_cleanup": true
+  },
+  "restart_outcome": "recovered",
+  "invariants": {
+    "no_early_lock": true,
+    "safe_resume": true,
+    "no_path_escape": true,
+    "restart_healthy": true,
+    "lock_and_pieces_verify": true,
+    "mapping_cleaned": true
+  },
+  "outcome": "pass",
+  "reason": "",
+  "evidence": {
+    "log": "during-shutdown/scenario.log",
+    "gateway_log": "during-shutdown/gateway.log"
+  },
+  "final_state": {
+    "mapping_present": false,
+    "adds": 1,
+    "deletes": 1,
+    "forwarded_connections": 0,
+    "mappings": [],
+    "artifact": "gateway-after-cleanup.json"
+  },
+  "details": {
+    "listen_port": 44639,
+    "verified_files": 4,
+    "verified_pieces": 2,
+    "verified_bytes": 524288
+  },
+  "finished_at": "2026-12-18T03:51:15+00:00"
+}
