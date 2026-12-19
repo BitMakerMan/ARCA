@@ -1372,6 +1372,20 @@ mod tests {
     }
 
     #[test]
+    fn malformed_bitfield_is_a_peer_fault() {
+        let now = Instant::now();
+        let mut session = make_session("bad-bitfield", &[("f", b"abcdefgh")], 4);
+        let peer = session
+            .add_peer(now, "127.0.0.1:7000".parse().unwrap(), key(7), false)
+            .unwrap();
+        let error = session.on_bitfield(peer, &[0xff, 0xff], now).unwrap_err();
+        assert!(
+            matches!(error, SessionError::InvalidBitfield { .. }),
+            "expected an invalid bitfield error, got {error:?}"
+        );
+    }
+
+    #[test]
     fn out_of_range_have_is_a_peer_fault() {
         let now = Instant::now();
         let mut session = make_session("bad-have", &[("f", b"abcdefgh")], 4);

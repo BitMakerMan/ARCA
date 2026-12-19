@@ -891,6 +891,12 @@ fn handle_message(
                 stats.piece_verified();
                 stats.cancelled(cancels.len() as u64);
                 for cancel in cancels {
+                    cancel_pending_request(
+                        pending,
+                        cancel.peer,
+                        cancel.request.index,
+                        cancel.request.begin,
+                    );
                     let _ = send_message(
                         peers,
                         cancel.peer,
@@ -907,6 +913,12 @@ fn handle_message(
                 stats.piece_failed();
                 stats.cancelled(cancels.len() as u64);
                 for cancel in cancels {
+                    cancel_pending_request(
+                        pending,
+                        cancel.peer,
+                        cancel.request.index,
+                        cancel.request.begin,
+                    );
                     let _ = send_message(
                         peers,
                         cancel.peer,
@@ -1031,9 +1043,86 @@ fn flush_pending(
     }
 }
 
+fn cancel_pending_request(
+    pending: &mut std::collections::VecDeque<(PeerId, Message)>,
+    peer: PeerId,
+    index: u32,
+    begin: u32,
+) {
+    // A request may have been scheduled (and tracked) before the gate let it
+    // reach the wire. Drop it from the queue so a Cancel is not followed by
+    // the original Request.
+    pending.retain(|(queued_peer, message)| {
+        !matches!(
+            message,
+            Message::Request {
+                index: queued_index,
+                begin: queued_begin,
+                ..
+            } if *queued_peer == peer && *queued_index == index && *queued_begin == begin
+        )
+    });
+}
+
 fn send_message(peers: &HashMap<PeerId, PeerTask>, peer: PeerId, message: Message) -> bool {
     match peers.get(&peer) {
         Some(task) => task.tx.try_send(message).is_ok(),
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn cancel_pending_request_removes_only_the_matching_request() {
+        let mut pending = VecDeque::from([
+            (
+                1,
+                Message::Request {
+                    index: 0,
+                    begin: 0,
+                    length: 4,
+                },
+            ),
+            (
+                1,
+                Message::Request {
+                    index: 0,
+                    begin: 4,
+                    length: 4,
+                },
+            ),
+            (
+                2,
+                Message::Request {
+                    index: 0,
+                    begin: 0,
+                    length: 4,
+                },
+            ),
+        ]);
+
+        cancel_pending_request(&mut pending, 1, 0, 0);
+
+        assert_eq!(pending.len(), 2);
+        assert!(pending.contains(&(
+            1,
+            Message::Request {
+                index: 0,
+                begin: 4,
+                length: 4,
+            }
+        )));
+        assert!(pending.contains(&(
+            2,
+            Message::Request {
+                index: 0,
+                begin: 0,
+                length: 4,
+            }
+        )));
     }
 }
