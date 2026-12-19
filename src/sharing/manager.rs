@@ -318,38 +318,46 @@ impl SharingManager {
         count
     }
 
-    pub fn enable(&self, id: &str, mode: ItemMode, accept_license_risk: bool) -> Result<()> {
+    /// Opt an item in. Returns true when a licence acknowledgement was recorded.
+    /// The policy gate applies only when the opt-in may seed now: a download-only
+    /// opt-in stays allowed, and the policy is re-checked before every seed.
+    pub fn enable(&self, id: &str, mode: ItemMode, accept_license_risk: bool) -> Result<bool> {
         let id = id.trim();
         if id.is_empty() {
             bail!("an item id is required");
         }
         let mut state = self.state();
-        let check = self.policy_check_cached(id, &state, &mut HashMap::new());
-        match check.decision {
-            Decision::Block => {
-                return Err(SharingBlocked {
-                    reason: check
-                        .reason
-                        .unwrap_or_else(|| "the current policy forbids this item".to_string()),
-                    facts: check.facts,
-                    warnings: check.warnings,
+        let mut ack = None;
+        if self.mode_may_seed(id, mode) {
+            let check = self.policy_check_cached(id, &state, &mut HashMap::new());
+            match check.decision {
+                Decision::Block => {
+                    return Err(SharingBlocked {
+                        reason: check
+                            .reason
+                            .unwrap_or_else(|| "the current policy forbids this item".to_string()),
+                        facts: check.facts,
+                        warnings: check.warnings,
+                    }
+                    .into())
                 }
-                .into())
-            }
-            Decision::AckRequired if !accept_license_risk => {
-                return Err(LicenseAckRequired {
-                    reason: check
-                        .reason
-                        .unwrap_or_else(|| "the licence terms are not verified".to_string()),
-                    facts: check.facts,
-                    warnings: check.warnings,
+                Decision::AckRequired if !accept_license_risk => {
+                    return Err(LicenseAckRequired {
+                        reason: check
+                            .reason
+                            .unwrap_or_else(|| "the licence terms are not verified".to_string()),
+                        facts: check.facts,
+                        warnings: check.warnings,
+                    }
+                    .into())
                 }
-                .into())
+                Decision::AckRequired => {
+                    ack = Some(policy::acknowledgement(&check.facts, self.wide()));
+                }
+                Decision::Allow => {}
             }
-            Decision::AckRequired | Decision::Allow => {}
         }
-        let ack = (check.decision == Decision::AckRequired)
-            .then(|| policy::acknowledgement(&check.facts, self.wide()));
+        let recorded = ack.is_some();
         state.enable(id, mode)?;
         if let Some(ack) = ack {
             state.set_license_ack(id, ack);
@@ -357,7 +365,17 @@ impl SharingManager {
         state.save(&self.state_dir)?;
         drop(state);
         self.runtime.opt_in(id);
-        Ok(())
+        Ok(recorded)
+    }
+
+    fn mode_may_seed(&self, id: &str, mode: ItemMode) -> bool {
+        match mode {
+            ItemMode::Seed => true,
+            ItemMode::Download => false,
+            ItemMode::Auto => self
+                .find_lock(id)
+                .is_some_and(|(volume, lock)| files_present(&volume, &lock)),
+        }
     }
 
     fn wide(&self) -> bool {
@@ -1124,14 +1142,49 @@ mod tests {
             .unwrap_err();
         assert!(error.downcast_ref::<SharingBlocked>().is_some());
 
-        manager.enable("clear", ItemMode::Seed, false).unwrap();
+        assert!(!manager.enable("clear", ItemMode::Seed, false).unwrap());
         manager
             .enable("gated-item", ItemMode::Seed, false)
             .unwrap_err();
-        manager.enable("gated-item", ItemMode::Seed, true).unwrap();
+        assert!(manager.enable("gated-item", ItemMode::Seed, true).unwrap());
         let state = SharingState::load(&root.join("state")).unwrap();
         assert!(state.item("gated-item").unwrap().license_ack.is_some());
-        manager.enable("gated-item", ItemMode::Seed, false).unwrap();
+        assert!(!manager.enable("gated-item", ItemMode::Seed, false).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn download_opt_in_stays_allowed_without_a_manifest_entry() {
+        let root = temp_dir("policy-download");
+        let manager = SharingManager::new(Arc::new(config(&root))).unwrap();
+        assert!(!manager.enable("demo", ItemMode::Download, false).unwrap());
+        let state = SharingState::load(&root.join("state")).unwrap();
+        assert!(state.item("demo").unwrap().license_ack.is_none());
+        assert!(!manager.enable("later", ItemMode::Auto, false).unwrap());
+        assert!(manager
+            .enable("later", ItemMode::Seed, false)
+            .unwrap_err()
+            .downcast_ref::<LicenseAckRequired>()
+            .is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_opt_in_with_present_files_requires_the_ack() {
+        let root = temp_dir("policy-auto");
+        let archive = root.join("archive");
+        write_lock_for(&archive, "demo", "01_modelli/demo");
+        std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        let manager = SharingManager::new(Arc::new(config(&root))).unwrap();
+        assert!(manager
+            .enable("demo", ItemMode::Auto, false)
+            .unwrap_err()
+            .downcast_ref::<LicenseAckRequired>()
+            .is_some());
+        assert!(manager.enable("demo", ItemMode::Auto, true).unwrap());
+        let state = SharingState::load(&root.join("state")).unwrap();
+        assert!(state.item("demo").unwrap().license_ack.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

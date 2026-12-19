@@ -88,6 +88,25 @@ def main(base):
     open(f"{base}/down/archive/00_meta/locks/{NAME}.json", "w").write(lock_bytes)
     # The seed side gets the same lock so the runtime derives the same metainfo.
     open(f"{base}/seed/archive/00_meta/locks/{NAME}.json", "w").write(lock_bytes)
+    # The sharing policy reads the Arca manifest from the archive root. Declare
+    # the synthetic item so the wide-mode NAT scenario exercises the allow path.
+    archive_manifest = json.dumps(
+        {
+            "schema": 1,
+            "archive": {"name": "Arca interop fixture"},
+            "items": [
+                {
+                    "id": NAME,
+                    "target": TARGET,
+                    "license": "mit",
+                    "gated": False,
+                    "redistributable": True,
+                }
+            ],
+        },
+        indent=2,
+    )
+    open(f"{base}/seed/archive/manifest.json", "w").write(archive_manifest)
     open(f"{base}/demo.torrent", "wb").write(torrent)
 
     print(info_hash)

@@ -526,7 +526,9 @@ verified files; `download` requires a writable volume and existing metainfo.
 `enable` also evaluates the manifest licence policy. A gated, conditional,
 undeclared or otherwise unverified item needs `"accept_license_risk": true` on
 a LAN and is refused in wide mode; an item marked `redistributable = false` is
-always refused. A missing acknowledgement returns `409` with
+always refused. The policy gate applies only when the opt-in may seed:
+`"mode":"download"` is never refused, and `"mode":"auto"` is treated as seed
+only when a lock with complete files already exists. A missing acknowledgement returns `409` with
 `{"error":"license_ack_required","item":{...}}`; a hard block returns `409` with
 `{"error":"sharing_blocked","item":{...}}`. The same check runs again before
 seeding starts, so a later manifest change cannot reuse an old acknowledgement.

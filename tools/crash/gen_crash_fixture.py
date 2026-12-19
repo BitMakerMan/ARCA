@@ -122,6 +122,27 @@ def main():
     with open(os.path.join(base, "manifest.json"), "w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=2)
         handle.write("\n")
+    # The sharing policy reads the archive manifest, not the harness manifest
+    # above, so declare the synthetic item as clearly redistributable.
+    with open(os.path.join(archive, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "schema": 1,
+                "archive": {"name": "Arca crash fixture"},
+                "items": [
+                    {
+                        "id": args.name,
+                        "target": lock["target"],
+                        "license": "mit",
+                        "gated": False,
+                        "redistributable": True,
+                    }
+                ],
+            },
+            handle,
+            indent=2,
+        )
+        handle.write("\n")
     print(
         json.dumps(
             {

@@ -821,9 +821,9 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
             accept_license_risk,
         } => {
             let mode = crate::sharing::state::ItemMode::parse(&mode)?;
-            manager.enable(&id, mode, accept_license_risk)?;
+            let recorded = manager.enable(&id, mode, accept_license_risk)?;
             println!("Sharing enabled for {id} (mode {}).", mode.as_str());
-            if accept_license_risk {
+            if recorded {
                 println!("License risk acknowledged and recorded for this item.");
             }
             println!("Sharing stays inert until you run `arcad share start`.");

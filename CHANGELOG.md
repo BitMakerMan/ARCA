@@ -19,7 +19,8 @@ version number is chosen at the release gate described in `RELEASE.md`.
   opting in. Items marked `redistributable = false` are blocked, gated,
   conditional, unknown or undeclared items require a fingerprinted per-item
   acknowledgement on a LAN and are blocked in wide mode, and seeding re-checks
-  the policy at every start. `--accept-license-risk` records the
+  the policy at every start. Download-only opt-in stays allowed; the gate is
+  re-applied whenever the item may seed. `--accept-license-risk` records the
   acknowledgement in `state/sharing.json` without a schema change. Admin
   responses use structured `409 license_ack_required` and `409 sharing_blocked`
   errors, the web console confirms and retries, and pickle-based formats produce

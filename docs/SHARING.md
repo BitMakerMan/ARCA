@@ -100,7 +100,9 @@ operator accepts.
 
 The start path re-evaluates the policy, so editing the manifest after opt-in
 takes effect at the next start. The gate applies only to seeding; receiving an
-item from peers is not redistribution. Start output and status also show
+item from peers is not redistribution. Download-only opt-in (`--mode download`)
+is never refused by this policy, and `--mode auto` is evaluated as seeding only
+when a lock with complete files is already present. Start output and status also show
 advisory warnings for pickle-based formats (`.pt`, `.pth`, `.bin`, `.pkl`,
 `.pickle`, `.ckpt`, `.joblib`, `.npy`, `.npz`): loading such files can execute
 code, so prefer `safetensors` and trusted sources. A warning never changes the

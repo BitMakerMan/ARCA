@@ -85,6 +85,7 @@ def main():
     archive = os.path.join(base, "archive")
     os.makedirs(os.path.join(archive, "00_meta", "locks"), exist_ok=True)
     manifest = []
+    archive_items = []
     for index in range(args.items):
         name, target, files, torrent, lock, info_hash, total = build_item(index)
         item_dir = os.path.join(archive, target)
@@ -105,8 +106,26 @@ def main():
                 "total_bytes": total,
             }
         )
+        archive_items.append(
+            {
+                "id": name,
+                "target": target,
+                "license": "mit",
+                "gated": False,
+                "redistributable": True,
+            }
+        )
     with open(os.path.join(base, "fixtures.json"), "w", encoding="utf-8") as handle:
         json.dump({"schema": 1, "items": manifest}, handle, indent=2)
+        handle.write("\n")
+    # The sharing policy reads manifest.json from the archive root; the file
+    # above describes harness fixtures and is not an Arca manifest.
+    with open(os.path.join(archive, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {"schema": 1, "archive": {"name": "Arca soak fixture"}, "items": archive_items},
+            handle,
+            indent=2,
+        )
         handle.write("\n")
     print(json.dumps({"items": len(manifest), "manifest": os.path.join(base, "fixtures.json")}))
 
