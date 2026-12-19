@@ -1,11 +1,10 @@
-# Release notes — sharing hardening and platform packaging
+# Release notes — Arca 0.2.6
 
-These notes describe the hardening and Linux/Raspberry Pi packaging work on the
-`release/linux-packaging` branch, open as pull request #12. The crate version
-remains **0.2.5** in the tree; the release number is chosen at the gate in
-[`RELEASE.md`](../RELEASE.md). The work keeps the manifest schema, public-plane
-routes and protocol behaviour unchanged. The sharing opt-in path gains the
-licence gate described below; download-only opt-in remains open.
+These notes describe the hardening and Linux/Raspberry Pi packaging work in
+Arca 0.2.6. The release keeps the manifest schema, public-plane routes and
+protocol behaviour unchanged. The sharing opt-in path gains the licence gate
+described below; download-only opt-in remains open. The bilingual interface
+remains planned for 0.3.0.
 
 ## What shipped
 
@@ -16,8 +15,9 @@ licence gate described below; download-only opt-in remains open.
 - **Interoperability**: a digest-pinned qBittorrent and Transmission matrix with
   16 required cells (tcp/uTP × disable/prefer/require, plus metadata and NAT
   spot checks). The recorded run is 16/16.
-- **Soak/scale**: a bounded 30-minute run at ~128 simultaneous TCP connections
-  and 16 sessions stayed inside the RSS, FD, CPU, disk and growth ceilings.
+- **Soak/scale**: a bounded 30-minute run on the 0.2.5 hardening line at ~128
+  simultaneous TCP connections and 16 sessions stayed inside the RSS, FD, CPU,
+  disk and growth ceilings. The 0.2.6 CI run repeats the shorter soak smoke.
 - **Crash/restart**: six canonical kill points passed against the real `arcad`,
   covering mapping cleanup, lock-last completion, bitmap/partial resume,
   file/piece verification and path safety. Two recovery defects were fixed.
@@ -95,10 +95,10 @@ sudo ./packaging/linux/uninstall.sh
 ## Evidence locations
 
 - Fuzz targets and corpora: `fuzz/`.
-- Interop report: `interop/results/matrix-20261218T003151Z.json`.
+- Interop report: `interop/results/matrix-20261219T181848Z.json`.
 - Soak summary and timeseries: `tools/soak/results/soak-20261218T004649Z.json`
-  and `.timeseries.json`.
-- Crash matrix: `tools/crash/results/crash-20261218T034951Z.json`.
+  and `.timeseries.json` (0.2.5 hardening line).
+- Crash matrix: `tools/crash/results/crash-20261219T180648Z.json`.
 - Release gate report: `specs/sharing-hardening/release-gate.md`.
 - Final Windows, Linux, aarch64 and sharing validation: `docs/VALIDATION.md`.
 
@@ -120,7 +120,7 @@ sudo ./packaging/linux/uninstall.sh
   and a 72-hour soak were not available. The systemd packaging is supported;
   Raspberry Pi hardware validation remains an open release gate.
 - A Windows service installer, MSI/MSIX, Docker images, a second UI language and
-  new protocol features remain out of scope for this release candidate.
+  new protocol features remain out of scope for this release.
 - The security scope is the sharing stack and the supply chain, not a full
   external audit. Release assets are checksummed but not cryptographically
   signed.

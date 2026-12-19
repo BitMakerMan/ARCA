@@ -1,0 +1,60 @@
+{
+  "kill_point": "after-pieces",
+  "signal": "SIGKILL",
+  "started_at": "2026-12-19T18:07:08+00:00",
+  "duration_secs": 3.05,
+  "observed_state": {
+    "lock_present": false,
+    "lock_valid_shape": false,
+    "data_bytes": 4194304,
+    "incomplete_present": true,
+    "incomplete_markers": [
+      "64656d6f-cf4471d1a72ccb5b55c15d966ee2665bf8896e9a.incomplete"
+    ],
+    "resume_present": true,
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "partial_markers": [],
+    "partial_outside_item_root": false
+  },
+  "restart_outcome": "recovered",
+  "invariants": {
+    "no_early_lock": true,
+    "safe_resume": true,
+    "no_path_escape": true,
+    "restart_healthy": true,
+    "lock_and_pieces_verify": true,
+    "mapping_cleaned": true
+  },
+  "outcome": "pass",
+  "reason": "",
+  "evidence": {
+    "log": "after-pieces/scenario.log",
+    "gateway_log": null
+  },
+  "final_state": {
+    "lock_present": true,
+    "lock_valid_shape": true,
+    "data_bytes": 4194304,
+    "incomplete_present": false,
+    "incomplete_markers": [],
+    "resume_present": true,
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "partial_markers": [],
+    "partial_outside_item_root": false
+  },
+  "details": {
+    "resume_present_pieces": 16,
+    "resume_piece_count": 16,
+    "resume_complete": true,
+    "lock_present": true,
+    "incomplete_present": false,
+    "total_bytes": 4194304,
+    "piece_size": 262144,
+    "download_rate_bytes": null
+  },
+  "finished_at": "2026-12-19T18:07:11+00:00"
+}

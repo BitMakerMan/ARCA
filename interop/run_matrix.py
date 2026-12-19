@@ -1495,6 +1495,7 @@ class Runner:
                 "tr-downloads",
                 "qbt-config/qBittorrent/data",
                 "tr-config/torrents",
+                "tr-config/resume",
                 "seed/archive",
                 "down/archive",
             )

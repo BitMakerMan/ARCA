@@ -336,7 +336,8 @@ independent of the phase order: Phase 6 remains the final phase.
 
 ## Current status
 
-- **0.2.5** is the latest published release. The current code line adds the
+- **0.2.6** is the current release, built on the 0.2.5 line; 0.2.5 was the
+  previous published release. It adds the
   licence/redistribution guardrails, Linux and Raspberry Pi systemd packaging,
   and the release workflow described in `RELEASE.md`. It remains a portable,
   empty-start server with the native engine, admin console, job queue,
@@ -371,15 +372,15 @@ independent of the phase order: Phase 6 remains the final phase.
   redistribution is forbidden, and a wide-mode block. The Trust layer is still
   the gate before sharing with untrusted peers; see `RELEASE.md`.
 - **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1
-  x86_64 (WSL2, systemd), the full installer lifecycle and the aarch64 CI build
-  and native smoke pass. The physical Raspberry Pi, 10 TB disk, power-loss,
-  restore and 72-hour soak gates remain open. Commands and results are in
-  `docs/VALIDATION.md`; the release number and public timing are still a joint
-  maintainer decision.
+  x86_64 (WSL2, systemd), the full installer lifecycle, the Docker
+  interoperability and crash-recovery matrices, and the aarch64 CI build and
+  native smoke pass. The physical Raspberry Pi, 10 TB disk, power-loss, restore
+  and 72-hour soak gates remain open. Commands and results are in
+  `docs/VALIDATION.md`; the version is **0.2.6** and publication follows the
+  two-maintainer gate in `RELEASE.md`.
 - **Bilingual milestone planned:** Italian/English interface switch and
   bilingual generated documentation, with per-language review. Not available in
-  0.2.x. Its version depends on the first-release decision in `RELEASE.md`
-  (0.3.0 for bilingual, or 0.4.0 if the local release takes 0.3.0).
+  0.2.x. Its version is **0.3.0**, as recorded in `RELEASE.md`.
 
 ## Engines model picker (implemented in 0.2.1)
 

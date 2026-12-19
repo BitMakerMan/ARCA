@@ -1,14 +1,15 @@
 # Metainfo and swarm identity
 
-Metainfo is the library-level description Arca derives for an item so a future
+Metainfo is the library-level description Arca derives for an item so the
 sharing runtime can identify it and verify its bytes without re-reading the
 whole item on every request. It is not a manifest change and it is not enabled
 by default: nothing is shared and no metainfo is generated unless an item is
 explicitly opted in by the caller.
 
 This page describes the operator-visible behaviour of the metainfo layer in
-`src/metainfo/`. It does not document a transport, peer discovery or a sharing
-UI; none of those are part of this package.
+`src/metainfo/`. It does not cover the transport, peer discovery or the sharing
+UI; those are documented in [`SHARING.md`](SHARING.md),
+[`DISCOVERY.md`](DISCOVERY.md) and [`nat-traversal.md`](nat-traversal.md).
 
 ## What metainfo contains
 
@@ -179,11 +180,11 @@ decimal TB above the 32 MiB clamp), but it does not shorten the hashing time.
 For a very large archive, choose a budget, run backfill while the archive is
 idle, and use `persist = false` on read-only volumes.
 
-Preparation is synchronous library work on the calling thread. A future sharing
-runtime that runs inside an async server should execute preparation or a
-backfill pass with something like `tokio::task::spawn_blocking` so a long
-derivation does not block the request path. This package does not wire
-preparation into startup or into any command.
+Preparation is synchronous library work on the calling thread. `arcad share
+start` prepares an item before launching its session, and `arcad share backfill`
+derives and persists piece metainfo for complete locks. The HTTP server does not
+derive metainfo at startup. For a very large archive, run backfill while the
+archive is idle so a long derivation does not delay an interactive session.
 
 ## Observability
 

@@ -44,8 +44,8 @@ Out of scope for the first release:
 - Built-in TLS.
 - A Windows service installer.
 - Docker images.
-- A second UI language (the 0.3.0 milestone in `PLAN.md` is separate and
-  remains subject to the numbering decision below).
+- A second UI language (the 0.3.0 milestone in `PLAN.md` is separate and is not
+  part of 0.2.6).
 
 Sharing code is present in the tree, but sharing remains **disabled by
 default** and is not part of the Phase 1 support promise. The Trust layer is
@@ -96,20 +96,19 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The current crate version is **0.2.5**. Packaging and hardening work does not
-bump it by itself.
+The version for this release is **0.2.6**. It contains fixes, hardening and
+packaging around 0.2.5, not a new feature milestone, so the patch number moves.
+Both maintainers selected it on 2026-12-19. The crate version in `Cargo.toml`
+and `Cargo.lock` and the release tag must match; the release workflow checks
+this and refuses a tag that does not.
 
-`PLAN.md` currently reserves **0.3.0** for the bilingual interface and
-documentation milestone. The first local release could be:
+`PLAN.md` reserves **0.3.0** for the bilingual interface and documentation
+milestone. Linux and Raspberry Pi support is official in 0.2.6 and does not take
+the 0.3.0 number, so that milestone keeps its planned version.
 
-- **0.2.6** if the release contains only fixes and packaging around 0.2.5; or
-- **0.3.0** if Linux/Raspberry Pi support is treated as the next feature
-  milestone, in which case the bilingual milestone moves to 0.4.0.
-
-This is a product decision, not a packaging detail. Both maintainers must agree
-on the number before the release issue is opened. Until then, examples in the
-documentation use `vX.Y.Z` placeholders. Do not tag a release to "reserve" a
-number.
+The number and the public timing are product decisions, not packaging details.
+Both maintainers must agree before the release issue is opened. Do not tag a
+release to "reserve" a number.
 
 ## Release model
 
@@ -294,7 +293,7 @@ audit, and the release notes must not imply one.
 - `docs/CONFIGURATION.md` covers Linux paths, service operation and tokens.
 - `docs/CLI.md` and `docs/API.md` match the release binary, including the
   `share` commands and the licence gate.
-- `docs/VALIDATION.md` records the current candidate, the exact commands and the
+- `docs/VALIDATION.md` records the current release, the exact commands and the
   open hardware gates.
 - `SECURITY.md` lists residual risks and how to report a vulnerability.
 - `CHANGELOG.md` has a dated release section, not only "Unreleased".

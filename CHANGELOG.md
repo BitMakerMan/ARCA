@@ -3,14 +3,14 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## Unreleased
+## 0.2.6 - 2026-12-19
 
 Sharing hardening for the delivered swarm stack, plus Linux and Raspberry Pi
 systemd packaging: fuzzing, a pinned external client matrix, bounded soak/scale
 evidence, crash/restart recovery, security review, an operator metrics surface,
 an installer, a hardened unit and release automation. There is no manifest
 schema change, no public-plane route change and no new protocol feature. The
-version number is chosen at the release gate described in `RELEASE.md`.
+bilingual interface remains planned for 0.3.0.
 
 ### Added
 
@@ -34,8 +34,9 @@ version number is chosen at the release gate described in `RELEASE.md`.
 - **Pinned interop matrix**: qBittorrent and Transmission images are pinned by
   digest and exercised across tcp/uTP, encryption modes, metadata exchange and
   NAT/reachability; the required matrix is 16/16.
-- **Bounded soak/scale harness**: a recorded 30-minute run at ~128 connections
-  and 16 sessions held the RSS, FD, CPU and growth ceilings.
+- **Bounded soak/scale harness**: a recorded 30-minute run on the hardening
+  line at ~128 connections and 16 sessions held the RSS, FD, CPU and growth
+  ceilings; 0.2.6 repeats the shorter soak smoke in CI.
 - **Crash/restart harness**: six canonical kill points verify mapping cleanup,
   lock-last completion, bitmap/partial resume, file/piece verification and path
   safety.

@@ -144,10 +144,9 @@ cd "arca-install-${VERSION#v}"
 sudo ARCA_VERSION="$VERSION" ./install.sh
 ```
 
-Use the version that actually exists. The placeholder is not a promise that a
-particular release is available, and `RELEASE.md` records how the first version
-number is chosen. For a private repository, build from source and pass
-`ARCA_BINARY` instead.
+Use the version that actually exists. Arca 0.2.6 is the first release that
+includes this installer bundle and the Linux x86_64/aarch64 assets. For a
+private repository, build from source and pass `ARCA_BINARY` instead.
 
 ### Review before writing
 

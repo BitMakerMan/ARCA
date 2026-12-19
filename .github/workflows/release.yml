@@ -195,6 +195,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Verify tag matches crate version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          crate_version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n1)"
+          [[ -n "$crate_version" ]] || { echo "cannot read crate version" >&2; exit 1; }
+          [[ "$tag_version" == "$crate_version" ]] \
+            || { echo "tag $GITHUB_REF_NAME does not match crate version $crate_version" >&2; exit 1; }
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: "*"

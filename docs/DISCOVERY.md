@@ -5,9 +5,9 @@ transfers: discovery produces advisory `ip:port` peers and never moves pieces or
 touches the archive. Every peer still has to be verified by the transport.
 
 Discovery is opt-in. With no `[sharing]` block, or with `sharing.enabled =
-false`, no DNS query, DHT lookup or PEX exchange runs. The stages are compiled
-into `arcad` as an inert library; this build does not start discovery from the
-server. A future startup integration must keep the same gates.
+false`, no DNS query, DHT lookup or PEX exchange runs. The HTTP server does not
+start discovery on its own; an explicit `arcad share start` session may start the
+enabled sources, and startup remains inert.
 
 ## Configure a seed and resolver
 

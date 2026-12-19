@@ -106,11 +106,19 @@ mount point is missing, so an unmounted 10 TB disk cannot receive data that the
 later mount would hide.
 
 ```console
-git clone https://github.com/BitMakerMan/ARCA.git
-cd ARCA
-./build.sh
-sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
+# Replace X.Y.Z with the version on the Releases page.
+VERSION=vX.Y.Z
+curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
+curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
+sha256sum -c "arca-install-${VERSION#v}.tar.gz.sha256"
+tar -xzf "arca-install-${VERSION#v}.tar.gz"
+cd "arca-install-${VERSION#v}"
+sudo ARCA_VERSION="$VERSION" ./install.sh
 ```
+
+The installer downloads the matching `x86_64` or `aarch64` binary and verifies
+its checksum before replacing anything. To build from source instead, use
+`./build.sh` and pass `ARCA_BINARY=target/release/arcad` to the installer.
 
 The full guide covers disk preparation, ext4, `nofail`, the mount guard, LAN
 and TLS exposure, upgrades, backups and uninstall:
@@ -397,7 +405,7 @@ to start a portable instance. On Windows the binary uses the static CRT and
 does not require the Visual C++ Redistributable. On Linux, use the installer
 above so the service, paths and permissions are created correctly.
 
-Linux and Raspberry Pi packaging is part of the next release candidate; recorded
+Linux and Raspberry Pi packaging is included in 0.2.6; recorded
 validation is in [docs/VALIDATION.md](docs/VALIDATION.md) and the remaining
 release gates are in [RELEASE.md](RELEASE.md). Docker packaging and a Windows
 service installer remain on the roadmap.
@@ -412,7 +420,11 @@ service installer remain on the roadmap.
 | [docs/PLATFORMS.md](docs/PLATFORMS.md) | Official Windows, Linux and Raspberry Pi support matrix, branch and version policy |
 | [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) | Linux and Raspberry Pi installation, HDD setup, systemd, upgrades, backups |
 | [docs/SHARING.md](docs/SHARING.md) | Opt-in sharing operations, licence guardrails, discovery and limits |
+| [docs/DISCOVERY.md](docs/DISCOVERY.md) | Opt-in DNS, DHT and PEX discovery configuration |
+| [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
+| [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.2.6, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -420,21 +432,21 @@ service installer remain on the roadmap.
 
 ## Status and roadmap
 
-The current code line is **0.2.5** plus the Linux/Raspberry Pi packaging and
-licence-guardrail work described in [RELEASE.md](RELEASE.md). It includes the
-empty-start portable layout, manifest and lock contracts, native Hugging Face
-downloads, local import and archive adoption, bulk import from a read-only
-source scan, multi-volume serving, the Hugging Face-compatible API, the
-read-only public server, the admin console, job queue, documentation pipeline,
-the folder browser, and an opt-in sharing runtime with manifest-based
-redistribution guardrails.
+The current release is **0.2.6**. It includes the empty-start portable layout,
+manifest and lock contracts, native Hugging Face downloads, local import and
+archive adoption, bulk import from a read-only source scan, multi-volume
+serving, the Hugging Face-compatible API, the read-only public server, the
+admin console, job queue, documentation pipeline, the folder browser, Linux and
+Raspberry Pi systemd packaging, and an opt-in sharing runtime with
+manifest-based redistribution guardrails.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
-[docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation on commit
-`671fa02` is in [docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64
-and the native arm64 smoke pass; the physical Raspberry Pi, 10 TB disk,
-power-loss, restore and 72-hour soak gates remain open and are not claimed.
+[docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
+[docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64, the Docker
+interoperability and crash-recovery matrices, and the native arm64 smoke pass;
+the physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak
+gates remain open and are not claimed.
 
 Not implemented yet:
 
@@ -442,8 +454,8 @@ Not implemented yet:
 2. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
 3. A Windows service installer and Docker images. The Windows path is
-   portable-only; the Linux/Raspberry Pi systemd packaging is in this release
-   candidate. See [packaging/windows/README.md](packaging/windows/README.md).
+   portable-only; the Linux/Raspberry Pi systemd packaging is included in this
+   release. See [packaging/windows/README.md](packaging/windows/README.md).
 4. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
    descriptor, trust policy, verification before use and quarantine.
 5. A supported public sharing plane. The sharing runtime exists and is opt-in,
@@ -452,9 +464,8 @@ Not implemented yet:
 
 The next feature milestone is planned, not available in 0.2.x: a full
 Italian/English interface switch and bilingual generated documentation, with
-per-language review in the admin console. Its version is 0.3.0, or 0.4.0 if the
-first local release takes 0.3.0; that decision is recorded in
-[RELEASE.md](RELEASE.md).
+per-language review in the admin console. Its version is **0.3.0**; the version
+decision is recorded in [RELEASE.md](RELEASE.md).
 
 New items continue to come from Hugging Face, local imports, and adopted
 archives. Sharing is an additional source, never the only one.

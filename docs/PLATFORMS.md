@@ -113,8 +113,8 @@ Status meanings:
 
 - [RELEASE.md](../RELEASE.md): phases, gates, test matrix, risk register and
   sign-off checklist.
-- [VALIDATION.md](VALIDATION.md): commands and results recorded on the current
-  release candidate, including the exact gaps.
+- [VALIDATION.md](VALIDATION.md): commands and results recorded for the current
+  release, including the exact gaps.
 - [SECURITY.md](../SECURITY.md): threat model, residual risks and reporting.
 - [INSTALL-LINUX.md](INSTALL-LINUX.md): Linux and Raspberry Pi operations.
 - [packaging/windows/README.md](../packaging/windows/README.md): Windows

@@ -1,18 +1,18 @@
 # Validation record
 
-This page records what was actually executed for the current local release
-candidate. It is evidence, not a roadmap: commands, environment and results are
-kept together so a claim can be checked. The release gates themselves are in
+This page records what was actually executed for the current release. It is
+evidence, not a roadmap: commands, environment and results are kept together so
+a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
 - **Date:** 2026-12-19
-- **Code commit:** `671fa02bdd9aef071e814537d1545ccc3954201c`
-- **Version:** `0.2.5` (the release number is still chosen at the release gate)
-- **Branch:** `release/linux-packaging`, open as pull request #12
-- **CI:** [run 50515389464](https://github.com/BitMakerMan/ARCA/actions/runs/50515389464)
-  and the sharing workflows linked below, all green on this commit
-- **Documentation:** this record is updated in pull request #12; documentation
-  edits do not change the binary described here
+- **Code:** `v0.2.6` release tree, validated on the pull-request head before merge
+- **Version:** `0.2.6`
+- **Branch:** `release/linux-packaging`, merged to `main` for the tag
+- **CI:** [PR #12 checks](https://github.com/BitMakerMan/ARCA/pull/12/checks)
+  on the release commit, all green
+- **Documentation:** this record is part of the release tree; user-facing notes
+  are in [RELEASE-NOTES.md](RELEASE-NOTES.md)
 
 ## Result summary
 
@@ -23,8 +23,8 @@ kept together so a claim can be checked. The release gates themselves are in
 | Linux aarch64 | CI cross build and native arm64 smoke on `ubuntu-24.04-arm` | Pass |
 | Release assets | Local rehearsal of the zip, tar, installer bundle, per-asset `.sha256` and `SHA256SUMS` | Pass (layout and checksums) |
 | Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
-| Sharing stack | Bounded fuzz, pinned interop, soak smoke, crash/restart matrices | Pass |
-| Documentation | Relative-link resolution (37 files, 131 links), CLI help review, platform-claims review | Pass |
+| Sharing stack | Fuzz in CI, pinned interop 16/16, soak smoke in CI, crash/restart 6/6 | Pass |
+| Documentation | Relative-link resolution (36 tracked files, 137 links), CLI help review, platform-claims review | Pass |
 
 The Raspberry Pi row is deliberately red: packaging is supported, hardware
 validation is a release gate and is not claimed here.
@@ -40,17 +40,17 @@ Environment: Windows 11 Home, Rust 1.100.1, x86_64-pc-windows-msvc.
 | Tests | `cargo test --locked --all-targets` | 512 passed |
 | Supply chain | `cargo deny --locked check` | Pass (accepted advisories, see `deny.toml`) |
 | Web syntax | `node --check src/web/app.js` | Pass |
-| Release build | `cargo build --locked --release` | `arcad 0.2.5` |
-| Live smoke | `arcad init`, then `arcad --config ... serve --bind 127.0.0.1:18080` | Pass |
+| Release build | `cargo build --locked --release` | `arcad 0.2.6` |
+| Live smoke | `arcad init`, then `arcad --config ... serve --bind 127.0.0.1:18082` | Pass |
 
 The live smoke created an empty instance and verified:
 
-- `GET /health` returned `status=ok`, `version=0.2.5`, `items=0`.
+- `GET /health` returned `status=ok`, `version=0.2.6`, `items=0`.
 - `GET /api/catalog` returned an empty, well-formed catalog.
-- `GET /` returned the embedded UI (`200`, about 319 KiB) with a
+- `GET /` returned the embedded UI (`200`, about 320 KiB) with a
   `Content-Security-Policy` header.
-- `GET /api/admin/sharing/status` answered from loopback with zero opt-ins and
-  zero sessions.
+- `GET /api/admin/sharing/status` reported `sharing.enabled=false` with zero
+  opt-ins and zero sessions.
 
 ## Linux x86_64
 
@@ -63,7 +63,7 @@ directory was kept inside the Linux filesystem.
 | Format | `cargo fmt --all -- --check` | Pass |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` | Pass |
 | Tests | `cargo test --locked --all-targets` | 512 passed |
-| Release build | `cargo build --locked --release` | `arcad 0.2.5` |
+| Release build | `cargo build --locked --release` | `arcad 0.2.6` |
 | Shell syntax | `bash -n build.sh packaging/linux/install.sh packaging/linux/uninstall.sh` | Pass |
 | Shellcheck | `shellcheck -x build.sh packaging/linux/install.sh packaging/linux/uninstall.sh` | Pass |
 | Live smoke | init plus `serve --bind 127.0.0.1:18081` | Pass |
@@ -79,7 +79,7 @@ The installer lifecycle used a fresh 2 GiB ext4 loop device mounted at
 `/mnt/arca`. After install:
 
 - `systemctl is-active arcad` returned `active`.
-- `GET http://127.0.0.1:8080/health` returned `status=ok`, `version=0.2.5`.
+- `GET http://127.0.0.1:8080/health` returned `status=ok`, `version=0.2.6`.
 - The unit ran as `User=arca`, `Group=arca`, `ProtectSystem=strict`,
   `NoNewPrivileges=yes`.
 - `systemd-analyze verify` accepted the unit.
@@ -109,11 +109,11 @@ the Linux run reports this explicitly instead of skipping silently.
 The asset layout from `.github/workflows/release.yml` was rehearsed locally with
 the Windows and Linux x86_64 binaries:
 
-- `arcad-0.2.5-x86_64-unknown-linux-gnu.tar.gz` contains `arcad` at the archive
+- `arcad-0.2.6-x86_64-unknown-linux-gnu.tar.gz` contains `arcad` at the archive
   root.
-- `arca-install-0.2.5.tar.gz` contains `install.sh`, `uninstall.sh`,
+- `arca-install-0.2.6.tar.gz` contains `install.sh`, `uninstall.sh`,
   `arca.toml.example` and `systemd/arcad.service.in`.
-- `arcad-0.2.5-x86_64-pc-windows-msvc.zip` contains `arcad.exe`.
+- `arcad-0.2.6-x86_64-pc-windows-msvc.zip` contains `arcad.exe`.
 - Each archive has a matching `.sha256` file, and a combined `SHA256SUMS`
   verifies all three with `sha256sum -c`.
 
@@ -123,7 +123,7 @@ remain unsigned; signing is listed as an open item in `RELEASE.md` and
 
 ## Linux aarch64 and Raspberry Pi
 
-CI on commit `671fa02`:
+CI on the release line (PR #12 head):
 
 - `aarch64 build`: `cross build --locked --release
   --target aarch64-unknown-linux-gnu`, then `readelf` confirms AArch64.
@@ -156,17 +156,24 @@ enable/start gating. They cover:
 - `auto` with complete files requires the acknowledgement;
 - pickle-based file names produce a warning without changing the decision.
 
-CI workflows on the same commit:
+Local Docker runs on 2026-12-19 (Docker Desktop 4.37.1, engine 29.1.3,
+privileged Ubuntu 24.04 container with Docker-in-Docker and `vfs` storage):
 
-- [CI run 50515389464](https://github.com/BitMakerMan/ARCA/actions/runs/50515389464):
-  10/10 jobs green, including Windows, Ubuntu, aarch64 build, native arm64
-  smoke, five fuzz targets and supply chain.
-- [Interop matrix 50515389428](https://github.com/BitMakerMan/ARCA/actions/runs/50515389428):
-  green.
-- [Crash recovery 50515389444](https://github.com/BitMakerMan/ARCA/actions/runs/50515389444):
-  green.
-- [Soak 50515389352](https://github.com/BitMakerMan/ARCA/actions/runs/50515389352):
-  green.
+- **Interop matrix:** 16/16 required cells passed against qBittorrent `v5.3.1`
+  (digest `sha256:e1f616788e97894585e831da5a104aa09c6d91526fd00d5d931fff047dc3d8bf`)
+  and Transmission `4.1.5 (004527f8d1)` (digest
+  `sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a`),
+  `arcad 0.2.6`. The machine-readable result is
+  `interop/results/matrix-20261219T181848Z.json`.
+- **Crash/restart:** 6/6 scenarios passed (`before-mapping`, `after-mapping`,
+  `mid-download`, `after-pieces`, `during-lock-write`, `during-shutdown`),
+  `arcad 0.2.6`. The result is
+  `tools/crash/results/crash-20261219T180648Z.json`.
+
+CI on the release commit is the [PR #12 check
+suite](https://github.com/BitMakerMan/ARCA/pull/12/checks): Windows, Ubuntu,
+aarch64 build, native arm64 smoke, five fuzz targets, supply chain, the pinned
+client matrix, crash/restart and the soak smoke.
 
 `cargo deny --locked check` reports no advisory, ban, licence or source
 violation. The two accepted advisories (`ringbuf`, `chrono`) remain documented in
@@ -181,10 +188,10 @@ These items are not covered by this record:
 - an external security audit (the review scope is the sharing stack and supply
   chain, not a full audit);
 - cryptographic signing of tags or release assets;
-- a Windows service installer, MSI/MSIX, Docker images and a second UI
+- a Windows service installer, MSI/MSIX, official Docker images and a second UI
   language;
-- the final version number (`0.2.6` or `0.3.0`), which remains a joint
-  maintainer decision.
+- the Trust layer and a public sharing network. Sharing remains opt-in, per-item
+  and disabled by default.
 
 ## Reproduce
 
@@ -217,7 +224,7 @@ production data; use a disposable VM or loop device.
 Release asset layout (after a build):
 
 ```console
-tar -tzf arcad-0.2.5-x86_64-unknown-linux-gnu.tar.gz
-tar -tzf arca-install-0.2.5.tar.gz
+tar -tzf arcad-0.2.6-x86_64-unknown-linux-gnu.tar.gz
+tar -tzf arca-install-0.2.6.tar.gz
 sha256sum -c SHA256SUMS
 ```

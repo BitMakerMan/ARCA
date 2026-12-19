@@ -388,7 +388,7 @@ the request:
 | `total_bytes` | Sum of file sizes. |
 | `files` | Array of `path`, `size`, `sha256`. |
 | `selection` | Optional selection rule used for the download. |
-| `piece_size`, `pieces` | Optional fields reserved for future piece-level sharing. Current locks omit them. |
+| `piece_size`, `pieces`, `piece_protocol`, `info_dict` | Optional piece-level metadata for sharing. `share backfill` derives the piece fields for complete locks; the sharing start path also records `info_dict`, the hex-encoded v1 info dictionary. Ordinary downloads and legacy locks omit them. |
 
 Locks are atomic: temporary writes are replaced into place, and the lock is the
 last artifact written. A lock present means the files were complete at that
