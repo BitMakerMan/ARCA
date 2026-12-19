@@ -1882,6 +1882,11 @@ select:focus {
 
 @media (max-width: 560px) {
   body { font-size: 14.5px; }
+  .header-inner { flex-wrap: wrap; gap: 2px 8px; padding: 8px 0; }
+  .main-nav { order: 3; width: 100%; margin-left: 0; justify-content: space-between; }
+  .header-tools { order: 2; }
+  .nav-btn { padding: 6px 8px; font-size: 12px; }
+  .lang-switch button { min-width: 27px; padding: 5px 6px; }
   .brand-mark { width: 34px; height: 34px; }
   .quickstart-code { font-size: 10.8px; padding: 16px 14px; }
   .stats { grid-template-columns: 1fr; }
