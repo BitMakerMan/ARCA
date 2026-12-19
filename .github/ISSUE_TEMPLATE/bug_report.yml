@@ -12,7 +12,7 @@ body:
     attributes:
       label: Arca version
       description: Output of `arcad.exe --version`, or the release you downloaded.
-      placeholder: 0.2.0
+      placeholder: 0.2.6
     validations:
       required: true
   - type: dropdown

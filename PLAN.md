@@ -375,8 +375,8 @@ independent of the phase order: Phase 6 remains the final phase.
   interoperability and crash-recovery matrices, and the aarch64 CI build and
   native smoke pass. The physical Raspberry Pi, 10 TB disk, power-loss, restore
   and 72-hour soak gates remain open. Commands and results are in
-  `docs/VALIDATION.md`; the version is **0.2.6** and publication follows the
-  two-maintainer gate in `RELEASE.md`.
+  `docs/VALIDATION.md`; version **0.2.6** was published on 2026-12-19 after
+  the two-maintainer sign-off described in `RELEASE.md`.
 - **Bilingual milestone planned:** Italian/English interface switch and
   bilingual generated documentation, with per-language review. Not available in
   0.2.x. Its version is **0.3.0**, as recorded in `RELEASE.md`.
