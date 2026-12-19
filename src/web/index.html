@@ -35,6 +35,10 @@
       </nav>
 
       <div class="header-tools">
+        <div class="lang-switch" id="langSwitch" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="true" title="English">EN</button>
+          <button type="button" data-lang="it" aria-pressed="false" title="Italiano">IT</button>
+        </div>
         <span class="header-status" id="headerStatus" title="Store status">
           <span class="pulse" aria-hidden="true"></span>
           <span id="headerStatusText">connecting…</span>
@@ -488,6 +492,7 @@ snapshot_download(
     <div class="wrap"><p class="noscript">This page uses JavaScript to read the live catalog. The API remains available at <code>/api/catalog</code>.</p></div>
   </noscript>
 
-  <script nonce="{{NONCE}}">/*{{JS}}*/</script>
+  <script nonce="{{NONCE}}">/*{{I18N}}*/
+/*{{JS}}*/</script>
 </body>
 </html>

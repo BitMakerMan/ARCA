@@ -754,10 +754,37 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
         item_ids.push(id.to_string());
     }
     dedupe_ids(&mut item_ids);
+    let mut langs: Vec<String> = body
+        .get("langs")
+        .and_then(|v| v.as_array())
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(docs::normalize_lang)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if langs.is_empty() {
+        if let Some(lang) = body.get("lang").and_then(|v| v.as_str()) {
+            if let Some(lang) = docs::normalize_lang(lang) {
+                langs.push(lang.to_string());
+            }
+        }
+    }
+    if langs.is_empty() {
+        langs.push("en".to_string());
+    }
+    docs::dedupe_langs(&mut langs);
     let archive = state.index.read().await.clone();
     if body.get("all").and_then(|v| v.as_bool()).unwrap_or(false) {
         for item in archive.items.iter().filter(|item| item.complete) {
-            if docs::get_doc(&state.config, &item.id).is_none() {
+            let published = docs::published_langs(&state.config, &item.id);
+            if langs
+                .iter()
+                .any(|lang| !published.iter().any(|value| value == lang))
+            {
                 item_ids.push(item.id.clone());
             }
         }
@@ -774,7 +801,7 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
     match state.jobs.enqueue(
         "docs",
         item_ids,
-        json!({ "manual": true }),
+        json!({ "manual": true, "langs": langs }),
         Some("Manual documentation".to_string()),
     ) {
         Ok(job) => ok(json!({ "ok": true, "job": job })),

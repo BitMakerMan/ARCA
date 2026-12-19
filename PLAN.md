@@ -272,12 +272,12 @@ with untrusted peers is not supported yet. The lock format already reserves
 
 ---
 
-## Next milestone — 0.3.0: bilingual interface and documentation (planned)
+## 0.3.0 — bilingual interface and documentation
 
-This milestone is **not part of 0.2.x**. In 0.2.x the web interface is
-English-only and generated documentation is English by default. There is no
-language switch and no second published variant. The 0.3.0 release milestone is
-independent of the phase order: Phase 6 remains the final phase.
+This milestone is independent of the phase order: Phase 6 remains the final
+phase. In 0.2.x the web interface was English-only and generated documentation
+was English by default. Version 0.3.0 adds the switch and a second published
+variant while keeping the English-only contract valid.
 
 ### UI internationalization
 
@@ -377,9 +377,10 @@ independent of the phase order: Phase 6 remains the final phase.
   and 72-hour soak gates remain open. Commands and results are in
   `docs/VALIDATION.md`; version **0.2.6** was published on 2026-12-19 after
   the two-maintainer sign-off described in `RELEASE.md`.
-- **Bilingual milestone planned:** Italian/English interface switch and
-  bilingual generated documentation, with per-language review. Not available in
-  0.2.x. Its version is **0.3.0**, as recorded in `RELEASE.md`.
+- **Bilingual milestone implemented on the 0.3.0 line:** Italian/English
+  interface switch and bilingual generated documentation, with per-language
+  review and safe reader fallback. English remains the default and English-only
+  archives stay readable. Release preparation follows the feature merge.
 
 ## Engines model picker (implemented in 0.2.1)
 
