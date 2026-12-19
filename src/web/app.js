@@ -55,6 +55,7 @@
   let currentDetailId = null;
   let checkingToken = false;
   let adminRefreshTimer = null;
+  let sharingItems = {};
 
   const admin = {
     ready: false,
@@ -62,6 +63,14 @@
     tab: "overview",
     status: null,
     control: null,
+    sharing: null,
+    sharingBusy: "",
+    sharingError: "",
+    sharingNotice: "",
+    sharingId: "",
+    sharingMode: "auto",
+    sharingPaused: Object.create(null),
+    sharingMetrics: "",
     providerBusy: false,
     jobs: [],
     summary: null,
@@ -261,6 +270,27 @@
       throw error;
     }
     return data || {};
+  }
+
+  async function adminText(path) {
+    const headers = { Accept: "text/plain" };
+    if (token) headers.Authorization = "Bearer " + token;
+    if (adminToken) headers["X-Arca-Admin"] = adminToken;
+    const res = await fetch(path, { headers: headers, cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok) {
+      let message = text;
+      try {
+        const data = JSON.parse(text);
+        message = (data && data.error) || text;
+      } catch (err) {
+        /* keep the raw body */
+      }
+      const error = new Error(message || "HTTP " + res.status);
+      error.status = res.status;
+      throw error;
+    }
+    return text;
   }
 
   function handleUnauthorized() {
@@ -662,6 +692,15 @@
     return list;
   }
 
+  function sharingBadgeHTML(id) {
+    const share = sharingItems[id];
+    if (!share || !share.enabled) return "";
+    const label = share.active ? "live" : "shared";
+    const title = "Sharing " + (share.mode || "auto") + (share.active ? " · session active" : " · opted in");
+    return '<span class="badge sharing' + (share.active ? " live" : "") + '" title="' + esc(title) + '">' +
+      esc(label) + "</span>";
+  }
+
   function cardHTML(item) {
     const ready = !!item.complete;
     const tags = (item.tags || []).slice(0, 3);
@@ -679,6 +718,7 @@
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      sharingBadgeHTML(item.id) +
       "</div>" +
       '<div class="card-head"><h3>' + esc(item.id) + "</h3>" +
       '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
@@ -925,7 +965,8 @@
       (ready ? "complete" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
-      (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "");
+      (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      '<span id="detailSharingBadge">' + sharingBadgeHTML(item.id) + "</span>";
 
     const sub = [];
     if (repoUrl) {
@@ -1192,6 +1233,7 @@
 
     state.view = view;
     if (view === "admin") loadAdmin();
+    if (view === "catalog") loadSharingSummary();
     if (changed && opts.scroll !== false) {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
@@ -1426,6 +1468,12 @@
       });
       return;
     }
+    const sharing = target.closest("[data-sharing-action]");
+    if (sharing) {
+      event.preventDefault();
+      shareAction(sharing.dataset.sharingAction, sharing.dataset.sharingId || "", sharing.dataset.sharingMode || "");
+      return;
+    }
     const action = target.closest("[data-admin-action]");
     if (action && action.dataset.adminAction === "index") {
       event.preventDefault();
@@ -1597,6 +1645,13 @@
       loadAdmin(true);
       return;
     }
+    if (event.target.id === "sharingEnableForm") {
+      event.preventDefault();
+      const field = $("#sharingItemId");
+      if (field) admin.sharingId = field.value.trim();
+      shareAction("enable", "");
+      return;
+    }
     if (event.target.id === "enginesForm") {
       saveEngines(event);
       return;
@@ -1638,6 +1693,10 @@
       admin.scanPath = event.target.value || "";
       return;
     }
+    if (event.target.id === "sharingItemId") {
+      admin.sharingId = event.target.value || "";
+      return;
+    }
     if (event.target.closest("#manifestForm, #manifestImportForm")) {
       markManifestDirty();
     }
@@ -1655,6 +1714,10 @@
   function onAdminChange(event) {
     if (event.target.id === "manifestVolume") {
       loadManifestVolume(event.target.value);
+      return;
+    }
+    if (event.target.id === "sharingMode") {
+      admin.sharingMode = event.target.value || "auto";
       return;
     }
     const taskField = event.target.closest("[data-task][data-task-field]");
@@ -1759,6 +1822,7 @@
         }
       }
       admin.status = await adminApi("/api/admin/status");
+      if (admin.status && admin.status.sharing) applySharingStatus(admin.status.sharing);
       admin.ready = true;
       const controlRes = await adminApi("/api/admin/control");
       admin.control = controlRes.control || null;
@@ -1818,8 +1882,10 @@
       if (state.view !== "admin" || !admin.ready) return;
       if (document.hidden) return;
       const monitorScan = admin.tab === "sources" && !!admin.scanJobId;
-      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan) return;
+      const monitorSharing = admin.tab === "sharing";
+      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan && !monitorSharing) return;
       if (admin.tab === "import" && !admin.importJobId) return;
+      if (monitorSharing && admin.sharingBusy) return;
       const active = document.activeElement;
       if (!admin.scanJobId && active && $("#adminContent") && $("#adminContent").contains(active) &&
           /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
@@ -1834,10 +1900,22 @@
     const calls = [];
     const jobsLike = admin.tab === "overview" || admin.tab === "jobs";
     if (jobsLike) {
-      calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
+      calls.push(adminApi("/api/admin/status").then(function (value) {
+        admin.status = value;
+        if (value.sharing) applySharingStatus(value.sharing);
+      }));
       calls.push(adminApi("/api/admin/jobs").then(function (value) {
         admin.jobs = Array.isArray(value.jobs) ? value.jobs : [];
         admin.summary = value.summary || null;
+      }));
+    }
+    if (admin.tab === "sharing") {
+      calls.push(adminApi("/api/admin/sharing/status").then(function (value) {
+        applySharingStatus(value.sharing || null);
+        admin.sharingError = "";
+      }).catch(function (err) {
+        admin.sharingError = (err && err.message) || "Sharing status unavailable";
+        throw err;
       }));
     }
     if (admin.tab === "engines" || admin.tab === "sources") {
@@ -1926,6 +2004,8 @@
   function switchAdminTab(tab) {
     if (admin.tab === tab) return;
     admin.tab = tab;
+    admin.sharingError = "";
+    admin.sharingNotice = "";
     const content = $("#adminContent");
     if (content) {
       content.innerHTML = '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
@@ -1949,6 +2029,7 @@
     const content = $("#adminContent");
     if (!content) return;
     if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
+    else if (admin.tab === "sharing") content.innerHTML = adminSharingHTML();
     else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
     else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
     else if (admin.tab === "import") {
@@ -2018,6 +2099,397 @@
       "</div>" +
       '<p class="panel-caption">Plan changes always require a preview and approval.</p></section>' +
       "</div>";
+  }
+
+  async function loadSharingSummary() {
+    try {
+      const value = await adminApi("/api/admin/sharing/status");
+      applySharingStatus(value.sharing || null);
+    } catch (err) {
+      /* The admin surface is optional for the public catalog: a disabled
+         console or a missing token simply hides the sharing badges. */
+    }
+  }
+
+  function applySharingStatus(status) {
+    admin.sharing = status || null;
+    const map = Object.create(null);
+    const items = status && Array.isArray(status.items) ? status.items : [];
+    items.forEach(function (item) {
+      if (!item || !item.enabled) return;
+      map[item.id] = { enabled: true, active: !!item.active, mode: item.mode || "auto" };
+    });
+    sharingItems = map;
+    if (catalogLoaded) renderCatalog();
+    const detailBadge = $("#detailSharingBadge");
+    if (detailBadge && currentDetailId) {
+      detailBadge.innerHTML = sharingBadgeHTML(currentDetailId);
+    }
+  }
+
+  function sharingModeLabel(mode) {
+    const value = String(mode || "auto");
+    return value.charAt(0).toUpperCase() + value.slice(1);
+  }
+
+  function sharingButton(action, id, label, tone, disabled) {
+    const off = !!admin.sharingBusy || !!disabled;
+    return '<button class="btn btn-ghost btn-sm' + (tone ? " " + tone : "") + '" type="button" data-sharing-action="' +
+      esc(action) + '"' + (id ? ' data-sharing-id="' + esc(id) + '"' : "") + (off ? " disabled" : "") + ">" +
+      esc(label) + "</button>";
+  }
+
+  function sharingLink(action, id, label, danger, mode) {
+    return '<button class="link-btn' + (danger ? " danger" : "") + '" type="button" data-sharing-action="' +
+      esc(action) + '"' + (id ? ' data-sharing-id="' + esc(id) + '"' : "") +
+      (mode ? ' data-sharing-mode="' + esc(mode) + '"' : "") +
+      (admin.sharingBusy ? " disabled" : "") + ">" + esc(label) + "</button>";
+  }
+
+  async function shareAction(action, id, mode) {
+    if (admin.sharingBusy) return;
+    if (action === "metrics") {
+      admin.sharingBusy = "metrics";
+      admin.sharingError = "";
+      admin.sharingNotice = "";
+      renderAdmin();
+      try {
+        admin.sharingMetrics = await adminText("/api/admin/sharing/metrics");
+        admin.sharingNotice = "OpenMetrics refreshed.";
+      } catch (err) {
+        admin.sharingError = (err && err.message) || "Cannot load sharing metrics";
+      } finally {
+        admin.sharingBusy = "";
+        renderAdmin();
+      }
+      return;
+    }
+
+    const targetId = String(id || "").trim();
+    if (action === "enable" && !targetId && !String(admin.sharingId || "").trim()) {
+      admin.sharingError = "Enter an item id to opt in.";
+      renderAdmin();
+      return;
+    }
+    if (action === "cancel" && !window.confirm("Cancel the selected sharing sessions? Partial downloads stay resumable.")) {
+      return;
+    }
+    if (action === "disable" && targetId && sharingItems[targetId] && sharingItems[targetId].active &&
+        !window.confirm("Opt out " + targetId + " and stop its sharing session?")) {
+      return;
+    }
+    const paths = {
+      enable: "/api/admin/sharing/enable",
+      disable: "/api/admin/sharing/disable",
+      start: "/api/admin/sharing/start",
+      stop: "/api/admin/sharing/stop",
+      pause: "/api/admin/sharing/pause",
+      cancel: "/api/admin/sharing/cancel",
+      resume: "/api/admin/sharing/resume",
+      backfill: "/api/admin/sharing/backfill",
+      reprobe: "/api/admin/sharing/reachability/reprobe",
+      cleanup: "/api/admin/sharing/reachability/cleanup",
+    };
+    if (!paths[action]) return;
+
+    const body = {};
+    const pausedIds = action === "pause"
+      ? (targetId ? [targetId] : Object.keys(sharingItems).filter(function (key) { return sharingItems[key].active; }))
+      : [];
+    if (action === "enable") {
+      body.id = targetId || String(admin.sharingId || "").trim();
+      body.mode = String(mode || admin.sharingMode || "auto");
+    } else if (action === "disable") {
+      body.id = targetId || String(admin.sharingId || "").trim();
+    } else if (targetId) {
+      if (action === "backfill") body.ids = [targetId];
+      else body.id = targetId;
+    }
+
+    admin.sharingBusy = action;
+    admin.sharingError = "";
+    admin.sharingNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi(paths[action], { method: "POST", body: body });
+      if (action === "pause" && Number(data.paused || 0) > 0) {
+        pausedIds.forEach(function (key) { admin.sharingPaused[key] = true; });
+      } else if (action === "start" || action === "resume" || action === "stop" || action === "cancel") {
+        if (targetId) delete admin.sharingPaused[targetId];
+        else admin.sharingPaused = Object.create(null);
+      } else if (action === "enable" || action === "disable") {
+        delete admin.sharingPaused[body.id];
+      }
+      let message = "";
+      if (action === "start" || action === "resume") {
+        const results = Array.isArray(data.results) ? data.results : [];
+        const failed = results.filter(function (result) { return !result.started; });
+        if (failed.length) {
+          message = failed.map(function (result) {
+            return result.id + ": " + (result.error || "not started");
+          }).join("; ");
+        } else if (results.length) {
+          message = (action === "resume" ? "Resumed " : "Started ") + results.length + " session" +
+            (results.length === 1 ? "" : "s") + ".";
+        }
+      } else if (action === "enable") {
+        message = "Opted in " + body.id + " (" + body.mode + ").";
+        admin.sharingId = "";
+      } else if (action === "disable") {
+        message = "Opted out " + (body.id || "item") + ".";
+      } else if (action === "stop") {
+        message = "Stop requested for " + fmtNum(data.stopped || 0) + " session(s).";
+      } else if (action === "pause") {
+        message = "Pause requested for " + fmtNum(data.paused || 0) + " session(s).";
+      } else if (action === "cancel") {
+        message = "Cancel requested for " + fmtNum(data.cancelled || 0) + " session(s).";
+      } else if (action === "backfill") {
+        const summary = data.backfill || {};
+        message = "Backfill: " + fmtNum(summary.processed || 0) + " processed · " +
+          fmtNum(summary.derived || 0) + " derived · " + fmtNum(summary.reused || 0) + " reused · " +
+          fmtNum(summary.errors || 0) + " errors.";
+      } else if (action === "reprobe") {
+        message = "Reachability reprobe queued for " + fmtNum(data.reprobed || 0) + " session(s).";
+      } else if (action === "cleanup") {
+        message = "Reachability cleanup queued for " + fmtNum(data.cleaned || 0) + " session(s).";
+      }
+      if (data.sharing) applySharingStatus(data.sharing);
+      if (message) admin.sharingNotice = message;
+      await refreshAdminData(true);
+    } catch (err) {
+      admin.sharingError = (err && err.message) || "Sharing action failed";
+    } finally {
+      admin.sharingBusy = "";
+      renderAdmin();
+    }
+  }
+
+  function adminSharingHTML() {
+    const s = admin.sharing;
+    const notice = admin.sharingError
+      ? '<div class="callout admin-notice"><strong>Sharing</strong><p>' + esc(admin.sharingError) + "</p></div>"
+      : admin.sharingNotice
+        ? '<div class="callout admin-notice"><strong>Sharing</strong><p>' + esc(admin.sharingNotice) + "</p></div>"
+        : "";
+    if (!s) {
+      if (admin.sharingError) {
+        return notice +
+          '<div class="empty-files"><strong>Sharing status unavailable</strong><p>Use Refresh to retry, or check that admin access is enabled.</p></div>';
+      }
+      return notice +
+        '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    }
+
+    const items = Array.isArray(s.items) ? s.items : [];
+    const sessions = Array.isArray(s.sessions) ? s.sessions : [];
+    const enabledItems = items.filter(function (item) { return !!item.enabled; });
+    const activeSessions = sessions.filter(function (session) { return !session.finished; });
+    const sessionById = Object.create(null);
+    sessions.forEach(function (session) { sessionById[session.id] = session; });
+    const reach = s.reachability || {};
+    const reachStats = reach.stats || {};
+    const mapping = reach.mapping || {};
+    const runtime = s.stats || {};
+    const metadata = s.metadata || {};
+    const reachSessions = Array.isArray(reach.sessions) ? reach.sessions : [];
+    const canStart = enabledItems.some(function (item) {
+      return !item.active && !sessionById[item.id];
+    });
+    const canControl = activeSessions.length > 0;
+    const canMap = !!reach.enabled;
+
+    const itemRows = items.map(function (item) {
+      const session = sessionById[item.id];
+      const progress = (session && session.progress) || {};
+      const active = !!item.active || !!session;
+      const present = Number(progress.pieces_present) || 0;
+      const missing = Number(progress.pieces_missing) || 0;
+      const total = present + missing;
+      const pct = total > 0 ? Math.min(100, Math.round((present / total) * 100)) : 0;
+      const status = !item.enabled
+        ? '<span class="admin-badge off">off</span>'
+        : active
+          ? '<span class="admin-badge running">' + esc(progress.state || "active") + "</span>"
+          : '<span class="admin-badge ok">opted in</span>';
+      const progressCell = active
+        ? "<div>" + fmtNum(present) + " / " + fmtNum(total) + " pieces</div>" +
+          '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
+          '"><span style="width:' + pct + '%"></span></div>'
+        : '<span class="admin-muted">—</span>';
+      const peers = active
+        ? fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting"
+        : "—";
+      const actions = [];
+      if (item.enabled && !active) {
+        const paused = !!admin.sharingPaused[item.id];
+        actions.push(sharingLink(paused ? "resume" : "start", item.id, paused ? "Resume" : "Start"));
+      }
+      if (active) {
+        actions.push(sharingLink("pause", item.id, "Pause"));
+        actions.push(sharingLink("stop", item.id, "Stop"));
+        actions.push(sharingLink("cancel", item.id, "Cancel", true));
+      }
+      if (item.enabled) actions.push(sharingLink("disable", item.id, "Disable", true));
+      else actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
+      return "<tr>" +
+        "<td><strong>" + esc(item.id) + "</strong>" +
+        '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + "</div></td>" +
+        "<td>" + status + "</td>" +
+        "<td>" + progressCell + "</td>" +
+        "<td>" + esc(peers) + "</td>" +
+        "<td>" + actions.join("") + "</td>" +
+        "</tr>";
+    }).join("");
+
+    const sessionRows = activeSessions.map(function (session) {
+      const progress = session.progress || {};
+      const present = Number(progress.pieces_present) || 0;
+      const missing = Number(progress.pieces_missing) || 0;
+      const failed = Number(progress.pieces_failed) || 0;
+      const total = present + missing;
+      const pct = total > 0 ? Math.min(100, Math.round((present / total) * 100)) : 0;
+      return "<tr>" +
+        "<td><strong>" + esc(session.id) + "</strong></td>" +
+        "<td>" + esc(sharingModeLabel(session.mode)) + "</td>" +
+        '<td><span class="admin-badge running">' + esc(progress.state || "active") + "</span></td>" +
+        "<td>" + fmtNum(present) + " / " + fmtNum(total) + " pieces" +
+        (failed ? ' · <span class="admin-badge error">' + fmtNum(failed) + " failed</span>" : "") +
+        '<div class="progress"><span style="width:' + pct + '%"></span></div></td>' +
+        "<td>" + fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting</td>" +
+        "<td>" + fmtNum(progress.endpoints) + "</td>" +
+        "</tr>";
+    }).join("");
+
+    const reachRows = reachSessions.map(function (view) {
+      const v4 = view.ipv4 || {};
+      const v6 = view.ipv6_state || {};
+      const family = function (familyView) {
+        const endpoint = familyView.endpoint
+          ? '<div class="admin-muted"><code>' + esc(familyView.endpoint) + "</code></div>"
+          : "";
+        return '<span class="admin-badge ' + (familyView.has_mapping ? "ok" : "off") + '">' +
+          esc(familyView.state || "—") + "</span>" + endpoint;
+      };
+      return "<tr>" +
+        "<td><strong>" + esc(view.id) + "</strong></td>" +
+        "<td>" + (view.enabled ? "on" : "off") + " · " + (view.wide ? "wide" : "lan") + "</td>" +
+        "<td>" + family(v4) + "</td>" +
+        "<td>" + family(v6) + "</td>" +
+        "<td>" + esc(view.reason || "—") + "</td>" +
+        "</tr>";
+    }).join("");
+
+    const itemOptions = state.items.map(function (item) {
+      return '<option value="' + esc(item.id) + '"></option>';
+    }).join("");
+    const modeOptions = ["auto", "seed", "download"].map(function (mode) {
+      return '<option value="' + mode + '"' + (admin.sharingMode === mode ? " selected" : "") + ">" +
+        esc(sharingModeLabel(mode)) + "</option>";
+    }).join("");
+
+    const summaryPanel = '<section class="panel"><div class="panel-head"><h2>Sharing</h2><span class="panel-note">' +
+      (s.enabled ? "enabled" : "disabled") + "</span></div>" +
+      '<dl class="meta-list">' +
+      "<div><dt>Opted in</dt><dd>" + fmtNum(enabledItems.length) + "</dd></div>" +
+      "<div><dt>Active</dt><dd>" + fmtNum(activeSessions.length) + "</dd></div>" +
+      "<div><dt>State</dt><dd><code>" + esc(s.state_path || "—") + "</code></dd></div>" +
+      "<div><dt>Uptime</dt><dd>" + fmtNum(runtime.uptime_secs) + " s</dd></div>" +
+      "</dl>" +
+      '<div class="admin-actions">' +
+      sharingButton("start", "", "Start all", "", !canStart) +
+      sharingButton("pause", "", "Pause all", "", !canControl) +
+      sharingButton("stop", "", "Stop all", "", !canControl) +
+      sharingButton("cancel", "", "Cancel all", "", !canControl) +
+      sharingButton("backfill", "", "Backfill", "") +
+      sharingButton("metrics", "", "Metrics", "") +
+      "</div>" +
+      '<p class="panel-caption">Sharing is opt-in and inert at startup. Stop and cancel keep resumable pieces; cancel abandons the current download.</p></section>';
+
+    const countersPanel = '<section class="panel"><div class="panel-head"><h2>Runtime</h2><span class="panel-note">counts only</span></div>' +
+      '<dl class="meta-list">' +
+      "<div><dt>Sessions</dt><dd>" + fmtNum(runtime.sessions_started) + " started · " + fmtNum(runtime.sessions_stopped) + " stopped</dd></div>" +
+      "<div><dt>Peers</dt><dd>" + fmtNum(runtime.peers_connected) + " connected · " + fmtNum(runtime.peers_disconnected) + " left</dd></div>" +
+      "<div><dt>Pieces</dt><dd>" + fmtNum(runtime.pieces_verified) + " verified · " + fmtNum(runtime.pieces_failed) + " failed</dd></div>" +
+      "<div><dt>Traffic</dt><dd>" + fmtBytes(runtime.bytes_downloaded) + " down · " + fmtBytes(runtime.bytes_uploaded) + " up</dd></div>" +
+      "<div><dt>Rate</dt><dd>" + fmtBytes(runtime.download_rate_bytes) + "/s down · " + fmtBytes(runtime.upload_rate_bytes) + "/s up</dd></div>" +
+      "<div><dt>Errors</dt><dd>" + fmtNum(runtime.receive_errors) + " receive · " + fmtNum(runtime.malformed_messages) + " malformed · " + fmtNum(runtime.disk_errors) + " disk</dd></div>" +
+      "</dl></section>";
+
+    const reachPanel = '<section class="panel"><div class="panel-head"><h2>Reachability</h2><span class="panel-note">' +
+      (reach.enabled ? (reach.wide ? "wide" : "lan") : "disabled") + "</span></div>" +
+      '<dl class="meta-list">' +
+      "<div><dt>IPv6</dt><dd>" + esc(reach.ipv6 || "—") + "</dd></div>" +
+      "<div><dt>External</dt><dd>" + (reachSessions.some(function (view) { return !!view.external_present; }) ? "present" : "none") + "</dd></div>" +
+      "<div><dt>Reason</dt><dd>" + esc(reach.reason || "—") + "</dd></div>" +
+      "<div><dt>Probes</dt><dd>" + fmtNum(reachStats.probes) + " · " + fmtNum(reachStats.mapped) + " mapped · " + fmtNum(reachStats.direct) + " direct</dd></div>" +
+      "<div><dt>Failures</dt><dd>" + fmtNum(reachStats.unreachable) + " unreachable · " + fmtNum(reachStats.gateway_missing) + " gateway missing</dd></div>" +
+      "</dl>" +
+      '<div class="admin-actions">' +
+      sharingButton("reprobe", "", "Reprobe", "", !canMap) +
+      sharingButton("cleanup", "", "Cleanup mappings", "", !canMap) +
+      "</div>" +
+      '<p class="panel-caption">Mapping is opt-in under <code>[sharing.reachability]</code>. Probes are bounded and never announce a lookup.</p></section>';
+
+    const enablePanel = '<section class="panel"><div class="panel-head"><h2>Opt in an item</h2><span class="panel-note">state/sharing.json</span></div>' +
+      '<form id="sharingEnableForm" class="admin-inline" autocomplete="off">' +
+      '<input class="form-input" id="sharingItemId" list="sharingItemOptions" placeholder="item id" spellcheck="false" value="' + esc(admin.sharingId) + '">' +
+      '<datalist id="sharingItemOptions">' + itemOptions + "</datalist>" +
+      '<select class="form-input" id="sharingMode" aria-label="Sharing mode">' + modeOptions + "</select>" +
+      '<button class="btn btn-primary btn-sm" type="submit"' + (admin.sharingBusy ? " disabled" : "") + ">Enable</button>" +
+      "</form>" +
+      '<p class="panel-caption">Auto seeds complete items and downloads incomplete ones; download needs existing lock metainfo. Sharing never starts by itself.</p></section>';
+
+    const metadataPanel = '<section class="panel"><div class="panel-head"><h2>Metadata</h2><span class="panel-note">ut_metadata</span></div>' +
+      '<dl class="meta-list">' +
+      "<div><dt>Fetches</dt><dd>" + fmtNum(metadata.fetches_started) + " started</dd></div>" +
+      "<div><dt>Success</dt><dd>" + fmtNum(metadata.fetches_succeeded) + " ok · " + fmtNum(metadata.fetches_failed) + " failed</dd></div>" +
+      "<div><dt>Bytes</dt><dd>" + fmtBytes(metadata.metadata_bytes) + "</dd></div>" +
+      "<div><dt>Pieces</dt><dd>" + fmtNum(metadata.parsed_pieces) + " parsed · " + fmtNum(metadata.parse_rejections) + " rejected</dd></div>" +
+      "</dl></section>";
+
+    const mappingPanel = '<section class="panel"><div class="panel-head"><h2>Mapping</h2><span class="panel-note">UPnP · NAT-PMP · PCP</span></div>' +
+      '<dl class="meta-list">' +
+      "<div><dt>UPnP</dt><dd>" + fmtNum(mapping.upnp_attempted) + " tried · " + fmtNum(mapping.upnp_succeeded) + " ok · " + fmtNum(mapping.upnp_failed) + " failed</dd></div>" +
+      "<div><dt>NAT-PMP</dt><dd>" + fmtNum(mapping.natpmp_attempted) + " tried · " + fmtNum(mapping.natpmp_succeeded) + " ok · " + fmtNum(mapping.natpmp_failed) + " failed</dd></div>" +
+      "<div><dt>PCP</dt><dd>" + fmtNum(mapping.pcp_attempted) + " tried · " + fmtNum(mapping.pcp_succeeded) + " ok · " + fmtNum(mapping.pcp_failed) + " failed</dd></div>" +
+      "<div><dt>Leases</dt><dd>" + fmtNum(mapping.add_succeeded) + " added · " + fmtNum(mapping.renew_succeeded) + " renewed · " + fmtNum(mapping.delete_succeeded) + " removed</dd></div>" +
+      "<div><dt>Conflicts</dt><dd>" + fmtNum(mapping.conflicts) + "</dd></div>" +
+      "</dl></section>";
+
+    const sessionReachPanel = reachSessions.length
+      ? '<section class="panel"><div class="panel-head"><h2>Session reachability</h2><span class="panel-note">' +
+        fmtNum(reachSessions.length) + " tracked</span></div>" +
+        '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Session</th><th>Policy</th><th>IPv4</th><th>IPv6</th><th>Reason</th></tr></thead><tbody>' +
+        reachRows + "</tbody></table></div></section>"
+      : "";
+
+    const metricsPanel = admin.sharingMetrics
+      ? '<section class="panel"><div class="panel-head"><h2>OpenMetrics</h2>' +
+        '<button class="btn btn-ghost btn-sm" type="button" data-sharing-action="metrics"' +
+        (admin.sharingBusy ? " disabled" : "") + ">Refresh</button></div>" +
+        '<details class="doc-details"><summary>Latest snapshot</summary><pre class="markdown-view">' +
+        esc(admin.sharingMetrics) + "</pre></details></section>"
+      : "";
+
+    return notice +
+      '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
+      '<section class="panel"><div class="panel-head"><h2>Items</h2><span class="panel-note">' +
+      fmtNum(items.length) + " total</span></div>" +
+      (items.length
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Status</th><th>Progress</th><th>Peers</th><th>Actions</th></tr></thead><tbody>' +
+          itemRows + "</tbody></table></div>"
+        : '<div class="empty-files"><strong>No opted-in items</strong><p>Opt in a catalog item above or with <code>arcad share enable</code>.</p></div>') +
+      "</section>" +
+      '<section class="panel"><div class="panel-head"><h2>Active sessions</h2><span class="panel-note">' +
+      fmtNum(activeSessions.length) + " live</span></div>" +
+      (activeSessions.length
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Session</th><th>Mode</th><th>State</th><th>Progress</th><th>Peers</th><th>Endpoints</th></tr></thead><tbody>' +
+          sessionRows + "</tbody></table></div>"
+        : '<div class="empty-files"><strong>No active sessions</strong><p>Start an opted-in item to seed or download.</p></div>') +
+      "</section>" +
+      '<div class="admin-grid">' + enablePanel + metadataPanel + mappingPanel + "</div>" +
+      sessionReachPanel +
+      metricsPanel;
   }
 
   function adminPlanHTML() {

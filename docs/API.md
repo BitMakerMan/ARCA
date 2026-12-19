@@ -264,6 +264,18 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
+| `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. |
+| `GET` | `/sharing/metrics` | Prometheus/OpenMetrics text for the sharing runtime. |
+| `POST` | `/sharing/enable` | Opt an item in; `{"id":"demo","mode":"auto"}`; mode is `auto`, `seed`, or `download`. |
+| `POST` | `/sharing/disable` | Opt an item out; `{"id":"demo"}`. |
+| `POST` | `/sharing/start` | Start one item (`{"id":"demo"}`) or every opted-in item (`{}`). |
+| `POST` | `/sharing/stop` | Stop one session or all sessions. |
+| `POST` | `/sharing/pause` | Pause one session or all sessions; partial state stays resumable. |
+| `POST` | `/sharing/cancel` | Cancel one session or all sessions; partial state stays resumable. |
+| `POST` | `/sharing/resume` | Restart a paused item after its session has finished. |
+| `POST` | `/sharing/backfill` | Derive missing v1 piece metainfo; `{"ids":["demo"]}` or `{}`. |
+| `POST` | `/sharing/reachability/reprobe` | Re-probe UPnP/NAT-PMP/PCP mapping for active sessions. |
+| `POST` | `/sharing/reachability/cleanup` | Remove mappings owned by active sessions. |
 
 ### Provider model discovery
 
@@ -491,6 +503,26 @@ The response reports `bytes`, `files`, `dirs`, `skipped`, `errors`,
 `truncated`, and `elapsed_ms`. Empty folders are therefore visible before the
 much more expensive SHA-256 preview.
 
+### Sharing controls
+
+Sharing is opt-in and does not start when the server starts. The admin console
+exposes the same controls as the CLI; the full runtime contract is in
+[SHARING.md](SHARING.md).
+
+```json
+{"id": "demo", "mode": "auto"}
+```
+
+`mode` defaults to `auto`: seed when the files are present, download when the
+item has a lock with piece metainfo and needs pieces. `seed` requires complete
+verified files; `download` requires a writable volume and existing metainfo.
+Every control route accepts `id` for one item or `ids` for several; `enable`
+and `disable` require at least one. Omitting both from `start`, `stop`, `pause`,
+`cancel`, or `resume` applies the action to every opted-in item or active
+session. `backfill` accepts `ids` or an empty body. `GET /sharing/metrics`
+returns `application/openmetrics-text` and is covered by the same admin
+authentication as every other route here.
+
 ### Other admin bodies
 
 | Endpoint | Body |
@@ -498,10 +530,6 @@ much more expensive SHA-256 preview.
 | `/providers/models` | `{"provider":"ollama"}` |
 | `/providers/test` | `{"provider":"ollama","model":"optional-model"}` |
 | `/tasks/test` | `{"task":"docs"}`; task is `docs`, `tags`, or `curator`. |
-
-`/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
-can finish. Ollama does not expose a load percentage; the admin console shows an
-indeterminate progress bar, the model, and the elapsed time instead.
 | `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. |
 | `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
@@ -509,6 +537,10 @@ indeterminate progress bar, the model, and the elapsed time instead.
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
 | `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items` (each with `exists`, `has_files`, `has_lock`, `importable`). |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
+
+`/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
+can finish. Ollama does not expose a load percentage; the admin console shows an
+indeterminate progress bar, the model, and the elapsed time instead.
 
 ## Status codes
 
