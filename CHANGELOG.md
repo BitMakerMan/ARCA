@@ -14,6 +14,16 @@ version number is chosen at the release gate described in `RELEASE.md`.
 
 ### Added
 
+- **License and redistribution guardrails**: `share enable` and the admin route
+  evaluate the manifest `license`, `gated` and `redistributable` fields before
+  opting in. Items marked `redistributable = false` are blocked, gated,
+  conditional, unknown or undeclared items require a fingerprinted per-item
+  acknowledgement on a LAN and are blocked in wide mode, and seeding re-checks
+  the policy at every start. `--accept-license-risk` records the
+  acknowledgement in `state/sharing.json` without a schema change. Admin
+  responses use structured `409 license_ack_required` and `409 sharing_blocked`
+  errors, the web console confirms and retries, and pickle-based formats produce
+  advisory warnings. See `docs/SHARING.md`.
 - **Admin OpenMetrics endpoint**: `GET /api/admin/sharing/metrics` exports a
   fixed 12-signal, counts-only OpenMetrics document with bounded labels and a
   100-series cap. See `docs/SHARING.md`.
@@ -55,6 +65,9 @@ version number is chosen at the release gate described in `RELEASE.md`.
 
 ### Changed
 
+- `arcad share enable` accepts `--accept-license-risk`; the admin enable body
+  accepts `accept_license_risk`. Sharing status now reports the licence, gated
+  and redistribution facts plus warnings for opted-in items.
 - `build.ps1` now uses `cargo build --locked`, matching `build.sh` and the
   committed `Cargo.lock`.
 

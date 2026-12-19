@@ -382,8 +382,9 @@ IP addresses when they identify a private network.
 | R11 | Known dependency advisories (`ringbuf`, `chrono`) | Potential denial of service or correctness issue | `deny.toml` reasons, monitor upstream, expiry/review date | Accepted with review |
 | R12 | Release artifacts are not cryptographically signed | Asset substitution on a compromised account | SHA-256, draft review, protected main, future Sigstore/minisign | Open |
 | R13 | Wrong or premature publication | Public trust damage, unsupported claims | Two-person sign-off, draft releases, protected tags, release issue | Controlled |
-| R14 | Model licenses or gated terms are ignored by users | Legal and ethical harm | Documentation, no gating bypass, provenance, takedown process for Public | Residual |
+| R14 | Model licenses or gated terms are ignored by users | Legal and ethical harm | Manifest-based enable/start guardrails, hard block on `redistributable = false`, wide-mode blocking, fingerprinted per-item acknowledgement, warnings, provenance, takedown process for Public | Residual: manifest accuracy and operator intent cannot be verified |
 | R15 | A backup is untested | False sense of safety | Restore test in G3; document the metadata set | Open until tested |
+| R16 | A pickle-based checkpoint executes code when a user loads it | Host compromise on the machine that opens the model | Advisory warnings in start/status/UI, serve bytes without deserializing, prefer `safetensors`, documented residual risk | Residual |
 
 ## Release checklist
 

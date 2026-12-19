@@ -2211,8 +2211,29 @@
     admin.sharingError = "";
     admin.sharingNotice = "";
     renderAdmin();
+    const send = function (payload) {
+      return adminApi(paths[action], { method: "POST", body: payload });
+    };
     try {
-      const data = await adminApi(paths[action], { method: "POST", body: body });
+      let data;
+      try {
+        data = await send(body);
+      } catch (err) {
+        if (action !== "enable" || !err || err.status !== 409 || !err.data ||
+            err.data.error !== "license_ack_required") {
+          throw err;
+        }
+        const info = err.data.item || {};
+        const warnings = Array.isArray(info.warnings) ? info.warnings : [];
+        const details = warnings.length ? "\n\n" + warnings.join("\n") : "";
+        if (!window.confirm("Sharing " + body.id + " may conflict with its license or access terms." + details +
+            "\n\nConfirm that you have the right to redistribute this item?")) {
+          admin.sharingError = "Opt-in cancelled: the license risk was not accepted.";
+          return;
+        }
+        body.accept_license_risk = true;
+        data = await send(body);
+      }
       if (action === "pause" && Number(data.paused || 0) > 0) {
         pausedIds.forEach(function (key) { admin.sharingPaused[key] = true; });
       } else if (action === "start" || action === "resume" || action === "stop" || action === "cancel") {
@@ -2307,6 +2328,11 @@
       const missing = Number(progress.pieces_missing) || 0;
       const total = present + missing;
       const pct = total > 0 ? Math.min(100, Math.round((present / total) * 100)) : 0;
+      const warnings = Array.isArray(item.warnings) ? item.warnings : [];
+      const policyBadge = warnings.length
+        ? ' <span class="admin-badge warn" title="' + esc(warnings.join(" ")) + '">' +
+          warnings.length + " policy warning" + (warnings.length === 1 ? "" : "s") + "</span>"
+        : "";
       const status = !item.enabled
         ? '<span class="admin-badge off">off</span>'
         : active
@@ -2334,7 +2360,7 @@
       else actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
       return "<tr>" +
         "<td><strong>" + esc(item.id) + "</strong>" +
-        '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + "</div></td>" +
+        '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + policyBadge + "</div></td>" +
         "<td>" + status + "</td>" +
         "<td>" + progressCell + "</td>" +
         "<td>" + esc(peers) + "</td>" +

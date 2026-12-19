@@ -360,7 +360,10 @@ The compatible routes and their exact behavior are documented in
 - **Arca serves plain HTTP.** There is no built-in TLS. Do not expose it to the
   Internet without a TLS-terminating reverse proxy and authentication.
 - **Licenses still apply.** Model licenses, dataset terms, and gated-repository
-  rules remain in force on a LAN. Arca does not bypass gating.
+  rules remain in force on a LAN. Arca does not bypass gating. Sharing blocks
+  items marked non-redistributable, blocks gated/conditional/undeclared items in
+  wide mode, and requires an explicit per-item acknowledgement before seeding
+  them on a LAN. See [docs/SHARING.md](docs/SHARING.md).
 - **Query-string tokens are a convenience.** They can leak through browser
   history and copied links; scripts should use the `Authorization` header.
 - **The LLM cannot write the archive.** It produces proposals; code validates

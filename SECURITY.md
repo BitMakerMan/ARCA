@@ -81,6 +81,13 @@ Arca is designed for a trusted local network and a single administrator.
   hash is the swarm capability; MSE/PE encryption is not peer authentication.
   Keep discovery and wide-network reachability off unless you need them. Do not
   share with untrusted peers until the Trust layer is implemented.
+- Sharing refuses items marked `redistributable = false`, blocks gated,
+  conditional or undeclared-licence items in wide mode, and requires a recorded
+  per-item acknowledgement for those items on a LAN. The acknowledgement is
+  fingerprinted to the manifest facts and re-checked at every start. This is a
+  safety guardrail, not legal advice: a wrong or stale manifest can still
+  misclassify an item, and the operator remains responsible for the licence and
+  access terms.
 
 ## Residual risks
 
@@ -120,3 +127,7 @@ No system can be guaranteed 100% secure. The current known residual risks are:
   configuration.
 - Attacks that require an already-compromised host or administrator token.
 - Vulnerabilities in third-party model files served as opaque bytes.
+- Executing pickle-based checkpoints (`.pt`, `.pth`, `.bin`, `.pkl`, `.pickle`,
+  `.ckpt`, `.joblib`, `.npy`, `.npz`) outside Arca. Arca warns when it serves
+  such files but never deserializes them itself; hashes prove integrity, not
+  safety. Use `safetensors` and trusted sources where possible.

@@ -547,7 +547,9 @@ new empty volume at the same path while locks still refer to the old content.
 - Protect `state\control.json` and `config\arca.toml`; both can contain secrets.
 - `read_only` is enforced by Arca, not by the operating system.
 - Model licenses, dataset terms, and gated-repository conditions still apply to
-  local copies and LAN distribution.
+  local copies and LAN distribution. Sharing evaluates the manifest
+  `license`, `gated` and `redistributable` fields; see [SHARING.md](SHARING.md)
+  for the block and acknowledgement rules.
 
 ## See also
 

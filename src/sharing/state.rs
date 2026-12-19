@@ -36,6 +36,21 @@ impl ItemMode {
     }
 }
 
+/// Recorded operator acknowledgement of the license/redistribution risk for
+/// one item. The fingerprint binds it to the manifest facts at acceptance time,
+/// so a later license, gated or redistributable change invalidates it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseAck {
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub accepted_at: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub policy_version: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharingItem {
     pub id: String,
@@ -45,6 +60,8 @@ pub struct SharingItem {
     pub mode: String,
     #[serde(default)]
     pub added_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_ack: Option<LicenseAck>,
 }
 
 fn default_item_mode() -> String {
@@ -136,6 +153,7 @@ impl SharingState {
                     enabled: false,
                     mode: default_item_mode(),
                     added_at: Local::now().to_rfc3339(),
+                    license_ack: None,
                 });
                 self.items.last_mut().expect("item was just inserted")
             }
@@ -144,6 +162,16 @@ impl SharingState {
         item.mode = mode.as_str().to_string();
         self.enabled = true;
         Ok(())
+    }
+
+    pub fn set_license_ack(&mut self, id: &str, ack: LicenseAck) -> bool {
+        match self.item_mut(id) {
+            Some(item) => {
+                item.license_ack = Some(ack);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn disable(&mut self, id: &str) -> bool {
@@ -233,6 +261,34 @@ mod tests {
         assert_eq!(state.items.len(), 1);
         assert!(state.is_enabled("a"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn license_ack_roundtrips_and_old_state_still_loads() {
+        let dir = temp_dir("ack");
+        let mut state = SharingState::default();
+        state.enable("demo", ItemMode::Seed).unwrap();
+        let ack = LicenseAck {
+            fingerprint: "v1:abc".to_string(),
+            accepted_at: "2026-01-01T00:00:00+01:00".to_string(),
+            scope: "lan".to_string(),
+            policy_version: 1,
+        };
+        assert!(state.set_license_ack("demo", ack.clone()));
+        state.save(&dir).unwrap();
+        let reloaded = SharingState::load(&dir).unwrap();
+        assert_eq!(reloaded.item("demo").unwrap().license_ack, Some(ack));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let legacy = temp_dir("legacy");
+        std::fs::write(
+            SharingState::path(&legacy),
+            r#"{"schema":1,"enabled":true,"items":[{"id":"demo","enabled":true,"mode":"seed"}]}"#,
+        )
+        .unwrap();
+        let loaded = SharingState::load(&legacy).unwrap();
+        assert!(loaded.item("demo").unwrap().license_ack.is_none());
+        let _ = std::fs::remove_dir_all(&legacy);
     }
 
     #[test]
