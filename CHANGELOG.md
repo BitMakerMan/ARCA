@@ -39,6 +39,21 @@ bump.
 - Wait for session and reachability cleanup on foreground shutdown, and handle
   SIGTERM like Ctrl+C on Unix, so a stop does not leave a port mapping behind.
 
+### Security
+
+- Add a per-response nonce-based Content Security Policy, baseline security
+  headers and a CSP sandbox for archived files, so an archived HTML or SVG
+  document cannot execute script in the Arca origin.
+- Reject tokenless admin requests whose `Host` is not loopback, closing the
+  DNS-rebinding gap on the local admin console.
+- Compare runner and admin tokens in constant time, including the query-string
+  token form.
+- Harden archive path validation against Windows alternate data streams,
+  reserved device names (including superscript forms), trailing dots/spaces and
+  control characters.
+- Enforce `unsafe_code` denial in the library and binary; the only exception is
+  the two Win32 console code-page calls on Windows.
+
 ### Known limitations
 
 - The foreground CLI does not export live per-session request-queue depth. The

@@ -26,12 +26,18 @@ curl.exe `
 ```
 
 The admin console is disabled when the server binds to a non-loopback address
-and no admin token is configured. The query-string form of the public token is a
-browser convenience; it can leak through history, logs, and copied links. Scripts
-should use the header.
+and no admin token is configured. Without an admin token, requests from a
+loopback client must also carry a loopback `Host` (`localhost`, `127.0.0.0/8`
+or `::1`); this blocks DNS-rebinding pages that resolve to `127.0.0.1` while
+keeping their own host name. When both a runner token and an admin token are
+configured, admin routes require both headers. The query-string form of the
+public token is a browser convenience; it can leak through history, logs, and
+copied links. Scripts should use the header.
 
 Admin write requests with an `Origin` header are subject to a same-origin check
-against the `Host` header. Arca does not enable permissive CORS.
+against the `Host` header. Arca does not enable permissive CORS. Admin responses
+are sent with `Cache-Control: no-store`. The UI adds a nonce-based CSP and
+baseline security headers; archived files are served under a CSP sandbox.
 
 ### Authentication errors
 
@@ -41,6 +47,7 @@ against the `Host` header. Arca does not enable permissive CORS.
 | `401` | `{"error":"missing or invalid admin token","admin_token_required":true}` | Missing or wrong admin token. |
 | `403` | `{"error":"admin console disabled: non-local listen address without an admin token"}` | Any admin request when the server has a non-loopback bind and no admin token. |
 | `403` | `{"error":"without an admin token the admin console is accessible only from localhost"}` | Admin requested without a token from a non-loopback client. |
+| `403` | `{"error":"without an admin token the admin console requires a loopback Host"}` | Admin requested without a token using a non-loopback `Host` (DNS rebinding). |
 | `403` | `{"error":"origin not allowed for admin"}` | Admin write request with a mismatched `Origin`. |
 
 ## Public endpoints
@@ -264,6 +271,18 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
+| `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. |
+| `GET` | `/sharing/metrics` | Prometheus/OpenMetrics text for the sharing runtime. |
+| `POST` | `/sharing/enable` | Opt an item in; `{"id":"demo","mode":"auto"}`; mode is `auto`, `seed`, or `download`. |
+| `POST` | `/sharing/disable` | Opt an item out; `{"id":"demo"}`. |
+| `POST` | `/sharing/start` | Start one item (`{"id":"demo"}`) or every opted-in item (`{}`). |
+| `POST` | `/sharing/stop` | Stop one session or all sessions. |
+| `POST` | `/sharing/pause` | Pause one session or all sessions; partial state stays resumable. |
+| `POST` | `/sharing/cancel` | Cancel one session or all sessions; partial state stays resumable. |
+| `POST` | `/sharing/resume` | Restart a paused item after its session has finished. |
+| `POST` | `/sharing/backfill` | Derive missing v1 piece metainfo; `{"ids":["demo"]}` or `{}`. |
+| `POST` | `/sharing/reachability/reprobe` | Re-probe UPnP/NAT-PMP/PCP mapping for active sessions. |
+| `POST` | `/sharing/reachability/cleanup` | Remove mappings owned by active sessions. |
 
 ### Provider model discovery
 
@@ -491,6 +510,26 @@ The response reports `bytes`, `files`, `dirs`, `skipped`, `errors`,
 `truncated`, and `elapsed_ms`. Empty folders are therefore visible before the
 much more expensive SHA-256 preview.
 
+### Sharing controls
+
+Sharing is opt-in and does not start when the server starts. The admin console
+exposes the same controls as the CLI; the full runtime contract is in
+[SHARING.md](SHARING.md).
+
+```json
+{"id": "demo", "mode": "auto"}
+```
+
+`mode` defaults to `auto`: seed when the files are present, download when the
+item has a lock with piece metainfo and needs pieces. `seed` requires complete
+verified files; `download` requires a writable volume and existing metainfo.
+Every control route accepts `id` for one item or `ids` for several; `enable`
+and `disable` require at least one. Omitting both from `start`, `stop`, `pause`,
+`cancel`, or `resume` applies the action to every opted-in item or active
+session. `backfill` accepts `ids` or an empty body. `GET /sharing/metrics`
+returns `application/openmetrics-text` and is covered by the same admin
+authentication as every other route here.
+
 ### Other admin bodies
 
 | Endpoint | Body |
@@ -498,10 +537,6 @@ much more expensive SHA-256 preview.
 | `/providers/models` | `{"provider":"ollama"}` |
 | `/providers/test` | `{"provider":"ollama","model":"optional-model"}` |
 | `/tasks/test` | `{"task":"docs"}`; task is `docs`, `tags`, or `curator`. |
-
-`/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
-can finish. Ollama does not expose a load percentage; the admin console shows an
-indeterminate progress bar, the model, and the elapsed time instead.
 | `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. |
 | `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
@@ -509,6 +544,10 @@ indeterminate progress bar, the model, and the elapsed time instead.
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
 | `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items` (each with `exists`, `has_files`, `has_lock`, `importable`). |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
+
+`/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
+can finish. Ollama does not expose a load percentage; the admin console shows an
+indeterminate progress bar, the model, and the elapsed time instead.
 
 ## Status codes
 

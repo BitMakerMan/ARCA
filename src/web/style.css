@@ -814,6 +814,8 @@ select:focus {
 .badge.tier-extended { border-color: rgba(96, 165, 250, 0.28); background: var(--blue-soft); color: var(--blue); }
 .badge.tier-optional { border-color: rgba(167, 139, 250, 0.28); background: var(--violet-soft); color: var(--violet); }
 .badge.fmt { font-family: var(--mono); letter-spacing: 0; text-transform: lowercase; color: var(--dim); }
+.badge.sharing { border-color: rgba(45, 212, 191, 0.28); background: rgba(45, 212, 191, 0.08); color: var(--accent); }
+.badge.sharing.live { border-color: rgba(96, 165, 250, 0.3); background: var(--blue-soft); color: var(--blue); }
 
 .card-head h3 {
   font-family: var(--mono);

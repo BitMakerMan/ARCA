@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 mod admin;
 mod adopt;
 mod archive;
@@ -290,6 +292,7 @@ struct VerifyArgs {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)] // Two plain Win32 calls; no memory is handed across the boundary.
 fn setup_console() {
     #[link(name = "kernel32")]
     extern "system" {
