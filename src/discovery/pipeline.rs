@@ -81,24 +81,29 @@ impl DhtSource for LiveDhtSource {
         }
 
         let started = Instant::now();
-        let mut guard = self.discovery.lock().await;
-        if guard.is_none() {
-            match DhtDiscovery::bootstrap(sharing, seed_endpoints).await {
-                Ok(Some(discovery)) => *guard = Some(discovery),
-                Ok(None) => {
-                    self.stats.record_dht_failure();
-                    self.stats.add_dht_latency(started.elapsed());
-                    return Ok(empty);
-                }
-                Err(error) => {
-                    self.stats.record_dht_failure();
-                    self.stats.add_dht_latency(started.elapsed());
-                    return Err(error);
+        let discovery = {
+            let mut guard = self.discovery.lock().await;
+            if guard.is_none() {
+                match DhtDiscovery::bootstrap(sharing, seed_endpoints).await {
+                    Ok(Some(discovery)) => *guard = Some(discovery),
+                    Ok(None) => {
+                        self.stats.record_dht_failure();
+                        self.stats.add_dht_latency(started.elapsed());
+                        return Ok(empty);
+                    }
+                    Err(error) => {
+                        self.stats.record_dht_failure();
+                        self.stats.add_dht_latency(started.elapsed());
+                        return Err(error);
+                    }
                 }
             }
-        }
+            // Clone the handle and release the lock: lookups take up to
+            // DHT_LOOKUP_DEADLINE and must not serialize other sessions.
+            guard.clone()
+        };
 
-        let Some(discovery) = guard.as_ref() else {
+        let Some(discovery) = discovery else {
             self.stats.record_dht_failure();
             self.stats.add_dht_latency(started.elapsed());
             return Ok(empty);
@@ -164,7 +169,7 @@ impl PexExchange for LivePexExchange {
             collected.iter().map(|endpoint| endpoint.addr),
             Source::Pex,
             max_peers,
-            true,
+            false,
         )
     }
 }
@@ -386,7 +391,7 @@ where
                             endpoints.iter().map(|endpoint| endpoint.addr),
                             Source::Pex,
                             max_peers,
-                            true,
+                            false,
                         );
                         result.peers.insert_endpoints(now, &normalized);
                         result.pex_found = normalized.len();

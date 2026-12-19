@@ -44,6 +44,21 @@ pub enum PieceError {
 
 pub type Result<T> = std::result::Result<T, PieceError>;
 
+impl PieceError {
+    /// True when the error is caused by peer-supplied geometry (a malformed
+    /// index, offset or block length) rather than by local storage. Peer
+    /// faults must only disconnect that peer, not fail the whole session.
+    pub fn is_peer_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::IndexOutOfRange(_)
+                | Self::BlockRange { .. }
+                | Self::BlockAlignment(_)
+                | Self::BlockLength { .. }
+        )
+    }
+}
+
 impl fmt::Display for PieceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

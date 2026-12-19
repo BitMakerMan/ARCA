@@ -1337,8 +1337,11 @@ impl MetricWriter {
             MetricKind::Gauge => "gauge",
             MetricKind::Counter => "counter",
         };
+        // OpenMetrics names the family with the base name and keeps the
+        // `_total` suffix on the samples only.
+        let base = name.strip_suffix("_total").unwrap_or(name);
         self.out
-            .push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+            .push_str(&format!("# HELP {base} {help}\n# TYPE {base} {kind}\n"));
     }
 
     fn sample(&mut self, line: String) {
@@ -1822,18 +1825,23 @@ mod metrics_tests {
             "arca_sharing_sessions",
             "arca_sharing_peers",
             "arca_sharing_pieces_present",
-            "arca_sharing_pieces_verified_total",
-            "arca_sharing_pieces_failed_total",
-            "arca_sharing_bytes_downloaded_total",
-            "arca_sharing_bytes_uploaded_total",
-            "arca_sharing_metadata_fetches_total",
-            "arca_sharing_reachability_outcomes_total",
-            "arca_sharing_mapping_outcomes_total",
+            "arca_sharing_pieces_verified",
+            "arca_sharing_pieces_failed",
+            "arca_sharing_bytes_downloaded",
+            "arca_sharing_bytes_uploaded",
+            "arca_sharing_metadata_fetches",
+            "arca_sharing_reachability_outcomes",
+            "arca_sharing_mapping_outcomes",
         ];
         assert_eq!(families.len(), 12, "families: {families:?}");
         for name in expected {
             assert!(families.contains(&name), "missing family {name}");
         }
+        assert!(
+            text.lines()
+                .any(|line| line == "# TYPE arca_sharing_pieces_verified counter"),
+            "counter families must use the base name"
+        );
 
         let samples = sample_lines(&text);
         assert!(samples.len() <= SHARING_METRIC_SERIES_CAP);

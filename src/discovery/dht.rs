@@ -43,6 +43,7 @@ pub struct DhtLookupResult {
     pub announced: bool,
 }
 
+#[derive(Clone)]
 pub struct DhtDiscovery {
     dht: Dht,
     max_endpoints: usize,
@@ -216,7 +217,7 @@ where
 }
 
 pub fn endpoints_from_peers(peers: Vec<SocketAddr>, max_endpoints: usize) -> Vec<Endpoint> {
-    normalize_endpoints(peers, Source::Dht, max_endpoints, true)
+    normalize_endpoints(peers, Source::Dht, max_endpoints, false)
 }
 
 #[cfg(test)]
@@ -325,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_loopback_but_rejects_unusable_dht_addresses() {
+    fn rejects_loopback_and_unusable_dht_addresses() {
         let peers = vec![
             "127.0.0.1:6881".parse().unwrap(),
             "[::1]:6881".parse().unwrap(),
@@ -338,14 +339,7 @@ mod tests {
         ];
         let endpoints = endpoints_from_peers(peers, 64);
         let addrs: Vec<SocketAddr> = endpoints.iter().map(|item| item.addr).collect();
-        assert_eq!(
-            addrs,
-            vec![
-                "127.0.0.1:6881".parse().unwrap(),
-                "[::1]:6881".parse().unwrap(),
-                "203.0.113.20:6881".parse().unwrap(),
-            ]
-        );
+        assert_eq!(addrs, vec!["203.0.113.20:6881".parse().unwrap()]);
     }
 
     #[test]

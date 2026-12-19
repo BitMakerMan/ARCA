@@ -310,7 +310,7 @@ mod tests {
             entry.sources,
             BTreeSet::from([Source::DnsSeed, Source::Dht, Source::Pex])
         );
-        assert_eq!(entry.best_source(), Some(Source::Pex));
+        assert_eq!(entry.best_source(), Some(Source::DnsSeed));
         assert_eq!(entry.first_seen, base);
         assert_eq!(entry.last_seen, base + Duration::from_secs(10));
     }
@@ -351,11 +351,18 @@ mod tests {
         let mut set = PeerSet::new(2);
         assert!(set.insert(base, endpoint("203.0.113.20:6881", Source::Static)));
         assert!(set.insert(base, endpoint("203.0.113.21:6881", Source::DnsSeed)));
-        assert!(set.insert(base, endpoint("203.0.113.22:6881", Source::Pex)));
+        // Peer-supplied endpoints must not evict operator-provided ones.
+        assert!(!set.insert(base, endpoint("203.0.113.22:6881", Source::Pex)));
         assert_eq!(set.len(), 2);
         assert!(set.contains(&addr("203.0.113.21:6881")));
-        assert!(set.contains(&addr("203.0.113.22:6881")));
-        assert!(!set.contains(&addr("203.0.113.20:6881")));
+        assert!(!set.contains(&addr("203.0.113.22:6881")));
+
+        assert!(set.insert(base, endpoint("203.0.113.23:6881", Source::Static)));
+        assert_eq!(set.len(), 2);
+        assert!(set.contains(&addr("203.0.113.20:6881")));
+        assert!(set.contains(&addr("203.0.113.23:6881")));
+        assert!(!set.contains(&addr("203.0.113.21:6881")));
+        assert!(!set.contains(&addr("203.0.113.22:6881")));
 
         let mut set = PeerSet::new(1);
         assert!(set.insert(base, endpoint("203.0.113.30:6881", Source::DnsSeed)));

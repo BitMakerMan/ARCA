@@ -695,6 +695,7 @@ pub fn apply_import_with_progress(
         piece_size: None,
         pieces: None,
         piece_protocol: None,
+        info_dict: None,
     };
     lock.write(&plan.root_path)?;
     let lock_path = plan
@@ -1511,6 +1512,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         };
         lock.write(&legacy).unwrap();
 

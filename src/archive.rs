@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -234,6 +234,12 @@ pub struct Lock {
     pub pieces: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece_protocol: Option<String>,
+    /// Hex-encoded raw v1 info dictionary received with the metadata. Keeping
+    /// the original bytes preserves the infohash even when peers use a
+    /// non-canonical encoding or extra keys; locks without it fall back to the
+    /// canonical encoding derived from the piece fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info_dict: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -395,6 +401,9 @@ impl Manifest {
 
 impl Lock {
     pub fn load(root: &Path, id: &str) -> Result<Option<Self>> {
+        if !safe_id(id) {
+            bail!("invalid lock id: {id:?}");
+        }
         let path = root
             .join("00_meta")
             .join("locks")
@@ -434,6 +443,15 @@ impl Lock {
             let raw = raw.trim_start_matches('\u{feff}');
             match serde_json::from_str::<Self>(raw) {
                 Ok(lock) => {
+                    let stem = path.file_stem().and_then(|value| value.to_str());
+                    if !safe_id(&lock.id) || stem != Some(lock.id.as_str()) {
+                        eprintln!(
+                            "warning: unsafe lock id {:?} in {}",
+                            lock.id,
+                            path.display()
+                        );
+                        continue;
+                    }
                     out.insert(lock.id.clone(), lock);
                 }
                 Err(err) => eprintln!("warning: invalid lock {}: {err}", path.display()),
@@ -453,8 +471,8 @@ impl Lock {
     /// Writes checksums and selections, then the lock as the last step: a lock
     /// present means the files have already been downloaded and verified.
     pub fn write(&mut self, root: &Path) -> Result<()> {
-        if self.id.trim().is_empty() {
-            anyhow::bail!("lock without id");
+        if !safe_id(&self.id) {
+            anyhow::bail!("invalid lock id: {:?}", self.id);
         }
         if self.downloaded_at.trim().is_empty() {
             self.downloaded_at = now_iso();
@@ -524,8 +542,8 @@ impl Lock {
     }
 
     pub fn write_lock_only(&self, root: &Path) -> Result<()> {
-        if self.id.trim().is_empty() {
-            anyhow::bail!("lock without id");
+        if !safe_id(&self.id) {
+            anyhow::bail!("invalid lock id: {:?}", self.id);
         }
         let data = serde_json::to_vec_pretty(self).context("serializing lock")?;
         crate::control::write_atomic(
@@ -631,6 +649,7 @@ mod tests {
             piece_size: None,
             pieces: None,
             piece_protocol: None,
+            info_dict: None,
         };
         lock.write(&root).unwrap();
         let loaded = Lock::load(&root, "demo").unwrap().unwrap();

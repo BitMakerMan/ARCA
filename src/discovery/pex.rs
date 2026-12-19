@@ -15,6 +15,10 @@ pub const EXTENDED_MESSAGE_ID: u8 = 20;
 pub const EXTENSION_HANDSHAKE_ID: u8 = 0;
 pub const UT_PEX_DEFAULT_ID: u8 = 1;
 pub const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
+/// Discovery only needs the extension handshake and a PEX payload, which are
+/// far smaller than the protocol maximum. A smaller cap bounds the allocation
+/// a malicious peer can trigger during a PEX exchange.
+const PEX_MESSAGE_LIMIT: usize = 256 * 1024;
 pub const PEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,7 +291,7 @@ async fn exchange_inner(
             .await
             .context("cannot read a peer message length")?;
         let length = u32::from_be_bytes(length_buf) as usize;
-        if length == 0 || length > MAX_MESSAGE_SIZE {
+        if length == 0 || length > PEX_MESSAGE_LIMIT {
             break;
         }
         let mut body = vec![0u8; length];
@@ -325,14 +329,20 @@ async fn exchange_inner(
                 let Ok(mut addrs) = decode_ut_pex(&extended.payload) else {
                     break;
                 };
-                collected.append(&mut addrs);
+                let room = max_peers.saturating_sub(collected.len());
+                collected.extend(addrs.drain(..).take(room));
                 break;
             }
             _ => {}
         }
     }
 
-    Ok(normalize_endpoints(collected, Source::Pex, max_peers, true))
+    Ok(normalize_endpoints(
+        collected,
+        Source::Pex,
+        max_peers,
+        false,
+    ))
 }
 
 fn bencode_to_vec<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
@@ -674,7 +684,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 40)), 6881),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 41)), 6881),
         ];
-        let normalized = normalize_endpoints(addrs, Source::Pex, 1, true);
+        let normalized = normalize_endpoints(addrs, Source::Pex, 1, false);
         assert_eq!(normalized.len(), 1);
         assert_eq!(normalized[0].source, Source::Pex);
     }

@@ -55,8 +55,18 @@ impl UpnpGateway {
                 return Err(MappingError::NoGateway);
             }
             match timeout(remaining, socket.recv_from(&mut buffer)).await {
-                Ok(Ok((size, _))) => {
+                Ok(Ok((size, sender))) => {
                     if let Some(location) = parse_ssdp_location(&buffer[..size]) {
+                        // SSDP is unauthenticated: only accept a description
+                        // hosted by the same private host that sent the
+                        // datagram. This prevents a spoofed response from
+                        // steering the gateway discovery at an arbitrary URL.
+                        let Ok(url) = parse_http_url(&location) else {
+                            continue;
+                        };
+                        if IpAddr::V4(url.host) != sender.ip() || !is_local_ipv4(url.host) {
+                            continue;
+                        }
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
                             return Err(MappingError::NoGateway);
@@ -357,11 +367,14 @@ pub fn parse_http_url(url: &str) -> Result<HttpUrl, MappingError> {
 }
 
 fn resolve_control_url(location: &str, control: &str) -> Result<String, MappingError> {
+    let base = parse_http_url(location)?;
     if control.starts_with("http://") {
-        parse_http_url(control)?;
+        let resolved = parse_http_url(control)?;
+        if resolved.host != base.host {
+            return Err(MappingError::MalformedResponse);
+        }
         return Ok(control.to_string());
     }
-    let base = parse_http_url(location)?;
     let origin = format!("http://{}:{}", base.host, base.port);
     if control.starts_with('/') {
         return Ok(format!("{origin}{control}"));
@@ -517,7 +530,9 @@ fn response_complete(buffer: &[u8]) -> bool {
     };
     let headers = String::from_utf8_lossy(&buffer[..end]);
     match content_length(&headers) {
-        Some(length) => buffer.len() >= end + length,
+        Some(length) => end
+            .checked_add(length)
+            .is_some_and(|total| buffer.len() >= total),
         None => false,
     }
 }
@@ -880,5 +895,30 @@ mod tests {
         assert_eq!(url.host, "192.168.1.1".parse::<Ipv4Addr>().unwrap());
         assert_eq!(url.port, 5000);
         assert_eq!(url.path, "/desc.xml");
+    }
+
+    #[test]
+    fn absolute_control_url_must_stay_on_the_gateway_host() {
+        let location = "http://192.168.1.1:5000/desc.xml";
+        assert_eq!(
+            resolve_control_url(location, "http://192.168.1.1:5000/control").unwrap(),
+            "http://192.168.1.1:5000/control"
+        );
+        assert_eq!(
+            resolve_control_url(location, "http://127.0.0.1:9000/control").unwrap_err(),
+            MappingError::MalformedResponse
+        );
+        assert_eq!(
+            resolve_control_url(location, "/control").unwrap(),
+            "http://192.168.1.1:5000/control"
+        );
+    }
+
+    #[test]
+    fn response_completion_rejects_overflowing_content_length() {
+        let overflow = b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n";
+        assert!(!response_complete(overflow));
+        let complete = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        assert!(response_complete(complete));
     }
 }

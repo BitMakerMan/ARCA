@@ -276,6 +276,13 @@ def resume_files(state_dir):
     return sorted(root.glob("*.bitmap")) if root.is_dir() else []
 
 
+def incomplete_files(state_dir):
+    # Partial-download markers live next to the resume bitmaps, not inside the
+    # item root, so a torrent file named `.incomplete` cannot collide with one.
+    root = Path(state_dir) / "sharing" / "resume"
+    return sorted(root.glob("*.incomplete")) if root.is_dir() else []
+
+
 def partial_markers(archive, item_root):
     markers = []
     archive = Path(archive).resolve()
@@ -646,6 +653,7 @@ def file_state(archive, item_root, state_dir, item_id):
     resumes = resume_files(state_dir)
     parsed = [parse_resume(path) for path in resumes]
     parsed = [value for value in parsed if value is not None]
+    incomplete = incomplete_files(state_dir)
     markers = partial_markers(archive, item_root) if item_root.exists() else []
     return {
         "lock_present": lock is not None,
@@ -657,9 +665,8 @@ def file_state(archive, item_root, state_dir, item_id):
             and all(str(entry.get("sha256") or "") for entry in lock.get("files") or [])
         ),
         "data_bytes": dir_bytes(item_root) if item_root.exists() else 0,
-        "incomplete_present": (Path(item_root) / ".incomplete").is_file()
-        if item_root.exists()
-        else False,
+        "incomplete_present": bool(incomplete),
+        "incomplete_markers": [path.name for path in incomplete],
         "resume_present": bool(parsed),
         "resume_present_pieces": sum(value["present"] for value in parsed),
         "resume_piece_count": sum(value["piece_count"] for value in parsed),
@@ -1333,6 +1340,31 @@ def run_mapping_scenario(arcad, scenario, workdir, log, args):
                 encoding="utf-8",
             )
         except OSError:
+            pass
+        try:
+            state = gateway_state(ctx.state_path)
+            log.write(
+                "final gateway state: adds=%s deletes=%s mappings=%s"
+                % (
+                    state.get("adds"),
+                    state.get("deletes"),
+                    sorted((state.get("mappings") or {}).keys()),
+                )
+            )
+        except OSError:
+            pass
+        try:
+            logs = subprocess.run(
+                ["docker", "logs", "--tail", "80", ctx.container],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            output = (logs.stdout or "") + (logs.stderr or "")
+            if output.strip():
+                log.write("container logs at cleanup:")
+                log.write(output)
+        except (OSError, subprocess.SubprocessError):
             pass
         ctx.cleanup()
 
