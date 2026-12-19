@@ -1,7 +1,7 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/BitMakerMan/ARCA)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.2.6-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 **An offline archive for AI models, datasets, and git repositories.**
 
