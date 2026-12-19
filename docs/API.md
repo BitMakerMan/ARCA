@@ -58,7 +58,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 | `GET` | `/health` | Liveness, version, item counts, byte totals. Always open. |
 | `GET` | `/api/catalog` | Catalog and volume summary. |
 | `GET` | `/api/items/{id}` | One item, including file SHA-256 values. |
-| `GET` | `/api/docs/{id}` | Published documentation for an item. |
+| `GET` | `/api/docs/{id}` | Published documentation for an item; optional `?lang=en|it`. |
 | `GET` | `/files/{id}/{path}` | Download a file from a complete item. |
 
 ### GET /health
@@ -147,8 +147,15 @@ contain at least `item_id`, `approved_at`, `summary`, `description`,
 the source fact pack and signature. Returns `404` when no approved document
 exists.
 
+Use `?lang=en` or `?lang=it` to request a language variant. The response always
+reports the variant actually served in `lang`, the requested value in
+`lang_requested`, `lang_fallback` when the requested variant was unavailable,
+and `available_langs`. Readers fall back to English first, then to any other
+published variant, so English-only archives keep working. Documents without a
+`lang` field are treated as English.
+
 ```powershell
-curl.exe http://127.0.0.1:8080/api/docs/my-model
+curl.exe "http://127.0.0.1:8080/api/docs/my-model?lang=it"
 ```
 
 ### GET /files/{id}/{path}
@@ -255,7 +262,7 @@ described above. They are not reachable through the public read-only surface.
 | `GET` | `/jobs/{id}` | Job detail. |
 | `POST` | `/jobs/{id}/{action}` | `pause`, `resume`, `cancel`, or `retry`. |
 | `GET` | `/jobs/{id}/log` | Job log tail; `?tail=400`, capped at 5000 lines. |
-| `GET` | `/docs` | Documentation status for indexed items. |
+| `GET` | `/docs` | Documentation status for indexed items, including per-language `published_langs`, `pending_langs`, `stale_langs`, and `missing_langs`. |
 | `POST` | `/docs/generate` | Enqueue documentation generation. |
 | `GET` | `/manifest` | Manifest, current `sha256`, summary, and lock annotations. `?volume=` selects a volume. |
 | `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. |
@@ -419,7 +426,7 @@ Supported kinds:
 | `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. All items must belong to one volume, and it must be writable. |
 | `verify` | `item_ids`; optional `params.volume` and `params.hash`. Items must be complete. |
 | `index` | No item IDs. |
-| `docs` | `item_ids`; the docs task must be enabled. |
+| `docs` | `item_ids`; the docs task must be enabled. Optional `params.langs` (default `["en"]`); each language produces its own proposal. |
 | `import_scan` | `params.path`; optional `params.depth` (default 4) and `params.max_entries` (default 200000). |
 | `import` | `params.source`, `params.id`, `params.mode`; for `copy`, `move`, and `hardlink` also `params.target`. Optional `params.volume`, `params.kind`, `params.tier`, `params.repo`, `params.force`. |
 
@@ -546,7 +553,7 @@ authentication as every other route here.
 | `/providers/models` | `{"provider":"ollama"}` |
 | `/providers/test` | `{"provider":"ollama","model":"optional-model"}` |
 | `/tasks/test` | `{"task":"docs"}`; task is `docs`, `tags`, or `curator`. |
-| `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. |
+| `/docs/generate` | `{"item_ids":["my-model"]}` or `{"all":true}`. Optional `langs` array (`["en","it"]`) or a single `lang`; defaults to English. |
 | `/proposals/{id}/approve` | `{"apply_tags":true,"force":false}`. `force` allows approval of a stale proposal. |
 | `/proposals/{id}/reject` | `{"reason":"..."}`; optional. |
 | `/fs/list` | `{"path":""}` returns roots; `{"path":"E:\\"}` lists one directory. |

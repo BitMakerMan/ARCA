@@ -370,8 +370,13 @@ async fn item_detail(State(state): State<AppState>, Path(id): Path<String>) -> R
     }
 }
 
-async fn public_doc(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match crate::docs::get_doc(&state.config, &id) {
+async fn public_doc(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<DocQuery>,
+) -> Response {
+    let lang = query.lang.as_deref().unwrap_or("en");
+    match crate::docs::get_doc_in(&state.config, &id, lang) {
         Some(doc) => Json(doc).into_response(),
         None => (
             StatusCode::NOT_FOUND,
@@ -379,6 +384,11 @@ async fn public_doc(State(state): State<AppState>, Path(id): Path<String>) -> Re
         )
             .into_response(),
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DocQuery {
+    lang: Option<String>,
 }
 
 async fn serve_file(
@@ -883,6 +893,7 @@ fn normalize_rel(raw: &str) -> Option<String> {
 
 const INDEX_HTML: &str = include_str!("web/index.html");
 const INDEX_CSS: &str = include_str!("web/style.css");
+const INDEX_I18N: &str = include_str!("web/i18n.js");
 const INDEX_JS: &str = include_str!("web/app.js");
 
 async fn index_page() -> Response {
@@ -890,6 +901,7 @@ async fn index_page() -> Response {
     let mut response = Html(
         INDEX_HTML
             .replace("/*{{CSS}}*/", INDEX_CSS)
+            .replace("/*{{I18N}}*/", INDEX_I18N)
             .replace("/*{{JS}}*/", INDEX_JS)
             .replace("{{NONCE}}", &nonce),
     )

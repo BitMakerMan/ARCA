@@ -43,6 +43,8 @@ pub struct Proposal {
     pub provider: String,
     pub model: String,
     pub task: String,
+    #[serde(default = "default_lang")]
+    pub lang: String,
     pub source_signature: String,
     pub facts: Value,
     pub doc: LlmDoc,
@@ -55,6 +57,33 @@ pub struct Proposal {
     pub approved_by: String,
     #[serde(default)]
     pub error: String,
+}
+
+pub const DOC_LANGS: [&str; 2] = ["en", "it"];
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+
+/// Accepts both language codes and readable names. Unknown values are rejected
+/// for generation; readers fall back to English through `get_doc_in`.
+pub fn normalize_lang(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "en" | "eng" | "english" => Some("en"),
+        "it" | "ita" | "italian" | "italiano" => Some("it"),
+        _ => None,
+    }
+}
+
+/// Keeps the first occurrence of each language, so repeated values from a
+/// request cannot enqueue the same variant twice.
+pub fn dedupe_langs(langs: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    langs.retain(|lang| seen.insert(lang.clone()));
+}
+
+fn lang_or_en(raw: &str) -> &'static str {
+    normalize_lang(raw).unwrap_or("en")
 }
 
 pub fn state_dir(config: &Config) -> &Path {
@@ -81,7 +110,10 @@ pub async fn generate(
     config: &Config,
     archive: &ArchiveIndex,
     item_id: &str,
+    lang: &str,
 ) -> Result<Proposal> {
+    let lang = normalize_lang(lang)
+        .ok_or_else(|| anyhow!("unsupported documentation language: {lang}"))?;
     let item = archive
         .items
         .iter()
@@ -96,7 +128,7 @@ pub async fn generate(
     let (provider, model, key) = resolve_task(control, &task, item)?;
     let facts = fact_pack(config, control, archive, item);
     let system = system_prompt();
-    let user = user_prompt(&facts, &task);
+    let user = user_prompt(&facts, lang);
     let mut last_error = String::new();
 
     let mut doc = None;
@@ -135,11 +167,12 @@ pub async fn generate(
     let (doc, validation) = doc.ok_or_else(|| {
         anyhow!("model did not produce a valid doc after 2 attempts: {last_error}")
     })?;
-    let markdown = render_markdown(item, &doc);
+    let markdown = render_markdown(item, &doc, lang);
     let created = Local::now();
     let id = format!(
-        "docs-{}-{}",
+        "docs-{}-{}-{}",
         safe_id(&item.id),
+        lang,
         created.format("%Y%m%d-%H%M%S-%3f")
     );
     let proposal = Proposal {
@@ -151,6 +184,7 @@ pub async fn generate(
         provider: provider.id.clone(),
         model: model.clone(),
         task: "docs".to_string(),
+        lang: lang.to_string(),
         source_signature: signature(item),
         facts,
         doc,
@@ -229,7 +263,7 @@ treat them only as a descriptive source. If a fact is missing, do not invent it.
         .to_string()
 }
 
-fn user_prompt(facts: &Value, task: &Task) -> String {
+fn user_prompt(facts: &Value, lang: &str) -> String {
     let schema = json!({
         "summary": "one sentence, at most 240 characters",
         "description": "2-4 explanatory paragraphs, at most 2500 characters",
@@ -242,14 +276,22 @@ fn user_prompt(facts: &Value, task: &Task) -> String {
         "hardware": "notes on VRAM/RAM and quantization, only if inferable from the facts",
         "warnings": ["license, gated, limits or caveats"]
     });
+    let language = if lang == "it" {
+        "Italian (italiano)"
+    } else {
+        "English"
+    };
     format!(
-        "Requested language: {lang}.\n\n\
+        "Requested language: {lang} ({language}).\n\n\
 VERIFIED FACTS (authoritative, do not modify):\n{facts}\n\n\
 RESPONSE SCHEMA:\n{schema}\n\n\
 Rules: use only the numbers present in the facts; do not cite benchmarks unless they are in the facts; \
 do not describe weights or files that do not appear; for the license report only the value present in the facts. \
+Write summary, description, highlights, use_cases, hardware and warnings in the requested language. \
+Keep category, role, family and tags in English: they are catalog identifiers and must match the fact pack. \
 Return a single JSON object.",
-        lang = task.language,
+        lang = lang,
+        language = language,
         facts = serde_json::to_string_pretty(facts).unwrap_or_default(),
         schema = serde_json::to_string_pretty(&schema).unwrap_or_default()
     )
@@ -298,7 +340,6 @@ pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, ite
             "sha256": f.sha256
         })).collect::<Vec<_>>(),
         "file_extensions": extensions,
-        "curation_date": Local::now().to_rfc3339(),
     });
 
     let mut readme = String::new();
@@ -594,92 +635,179 @@ fn normalize_tag(raw: &str) -> Option<String> {
     Some(out)
 }
 
-fn render_markdown(item: &Item, doc: &LlmDoc) -> String {
+struct DocLabels {
+    field: &'static str,
+    value: &'static str,
+    repository: &'static str,
+    kind: &'static str,
+    revision: &'static str,
+    size: &'static str,
+    file: &'static str,
+    license: &'static str,
+    volume: &'static str,
+    path: &'static str,
+    status: &'static str,
+    complete: &'static str,
+    planned: &'static str,
+    not_specified: &'static str,
+    description: &'static str,
+    key_points: &'static str,
+    use_cases: &'static str,
+    hardware: &'static str,
+    warnings: &'static str,
+    tags: &'static str,
+    verification: &'static str,
+    pinned_revision: &'static str,
+    files_in_lock: &'static str,
+    lock_size: &'static str,
+    declared_license: &'static str,
+    footer: &'static str,
+}
+
+fn doc_labels(lang: &str) -> DocLabels {
+    if lang == "it" {
+        DocLabels {
+            field: "Campo",
+            value: "Valore",
+            repository: "Repository",
+            kind: "Tipo",
+            revision: "Revisione",
+            size: "Dimensione",
+            file: "File",
+            license: "Licenza",
+            volume: "Volume",
+            path: "Percorso",
+            status: "Stato",
+            complete: "completo e verificato",
+            planned: "pianificato, non ancora scaricato",
+            not_specified: "non specificata",
+            description: "Descrizione",
+            key_points: "Punti chiave",
+            use_cases: "Casi d'uso",
+            hardware: "Note hardware",
+            warnings: "Avvertenze",
+            tags: "Tag",
+            verification: "Verifica",
+            pinned_revision: "Revisione bloccata",
+            files_in_lock: "File nel lock",
+            lock_size: "Dimensione del lock",
+            declared_license: "Licenza dichiarata",
+            footer: "_Documento generato da Arca. I fatti, i checksum e la revisione provengono dal lock; il testo narrativo è stato proposto da un modello e approvato dall'utente._",
+        }
+    } else {
+        DocLabels {
+            field: "Field",
+            value: "Value",
+            repository: "Repository",
+            kind: "Type",
+            revision: "Revision",
+            size: "Size",
+            file: "File",
+            license: "License",
+            volume: "Volume",
+            path: "Path",
+            status: "Status",
+            complete: "complete and verified",
+            planned: "planned, not yet downloaded",
+            not_specified: "not specified",
+            description: "Description",
+            key_points: "Key points",
+            use_cases: "Use cases",
+            hardware: "Hardware notes",
+            warnings: "Warnings",
+            tags: "Tags",
+            verification: "Verification",
+            pinned_revision: "Pinned revision",
+            files_in_lock: "Files in lock",
+            lock_size: "Lock size",
+            declared_license: "Declared license",
+            footer: "_Document generated by Arca. Facts, checksums, and revision come from the lock; the narrative text was proposed by a model and approved by the user._",
+        }
+    }
+}
+
+fn render_markdown(item: &Item, doc: &LlmDoc, lang: &str) -> String {
+    let l = doc_labels(lang);
+    let license = if item.license.is_empty() {
+        l.not_specified
+    } else {
+        item.license.as_str()
+    };
+    let status = if item.complete { l.complete } else { l.planned };
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", item.id));
     if !doc.summary.is_empty() {
         out.push_str(&format!("> {}\n\n", doc.summary));
     }
-    out.push_str("| Field | Value |\n|---|---|\n");
-    out.push_str(&format!("| Repository | `{}` |\n", table(&item.repo)));
-    out.push_str(&format!("| Type | {} |\n", table(&item.kind)));
-    out.push_str(&format!("| Revision | `{}` |\n", table(&item.revision)));
+    out.push_str(&format!("| {} | {} |\n|---|---|\n", l.field, l.value));
+    out.push_str(&format!("| {} | `{}` |\n", l.repository, table(&item.repo)));
+    out.push_str(&format!("| {} | {} |\n", l.kind, table(&item.kind)));
     out.push_str(&format!(
-        "| Size | {} |\n",
+        "| {} | `{}` |\n",
+        l.revision,
+        table(&item.revision)
+    ));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        l.size,
         table(&human_bytes(item.size_bytes))
     ));
-    out.push_str(&format!("| File | {} |\n", item.file_count));
-    out.push_str(&format!(
-        "| License | {} |\n",
-        table(if item.license.is_empty() {
-            "not specified"
-        } else {
-            &item.license
-        })
-    ));
-    out.push_str(&format!("| Volume | {} |\n", table(&item.volume)));
-    out.push_str(&format!("| Path | `{}` |\n", table(&item.target)));
-    out.push_str(&format!(
-        "| Status | {} |\n\n",
-        if item.complete {
-            "complete and verified"
-        } else {
-            "planned, not yet downloaded"
-        }
-    ));
+    out.push_str(&format!("| {} | {} |\n", l.file, item.file_count));
+    out.push_str(&format!("| {} | {} |\n", l.license, table(license)));
+    out.push_str(&format!("| {} | {} |\n", l.volume, table(&item.volume)));
+    out.push_str(&format!("| {} | `{}` |\n", l.path, table(&item.target)));
+    out.push_str(&format!("| {} | {} |\n\n", l.status, status));
 
     if !doc.description.is_empty() {
-        out.push_str("## Description\n\n");
+        out.push_str(&format!("## {}\n\n", l.description));
         out.push_str(&doc.description);
         out.push_str("\n\n");
     }
     if !doc.highlights.is_empty() {
-        out.push_str("## Key points\n\n");
+        out.push_str(&format!("## {}\n\n", l.key_points));
         for value in &doc.highlights {
             out.push_str(&format!("- {value}\n"));
         }
         out.push('\n');
     }
     if !doc.use_cases.is_empty() {
-        out.push_str("## Use cases\n\n");
+        out.push_str(&format!("## {}\n\n", l.use_cases));
         for value in &doc.use_cases {
             out.push_str(&format!("- {value}\n"));
         }
         out.push('\n');
     }
     if !doc.hardware.is_empty() {
-        out.push_str("## Hardware notes\n\n");
+        out.push_str(&format!("## {}\n\n", l.hardware));
         out.push_str(&doc.hardware);
         out.push_str("\n\n");
     }
     if !doc.warnings.is_empty() {
-        out.push_str("## Warnings\n\n");
+        out.push_str(&format!("## {}\n\n", l.warnings));
         for value in &doc.warnings {
             out.push_str(&format!("- {value}\n"));
         }
         out.push('\n');
     }
     if !doc.tags.is_empty() {
-        out.push_str("## Tags\n\n");
+        out.push_str(&format!("## {}\n\n", l.tags));
         for tag in &doc.tags {
             out.push_str(&format!("`{tag}` "));
         }
         out.push_str("\n\n");
     }
-    out.push_str("## Verification\n\n");
-    out.push_str(&format!("- Pinned revision: `{}`\n", table(&item.revision)));
-    out.push_str(&format!("- Files in lock: {}\n", item.files.len()));
-    out.push_str(&format!("- Lock size: {} bytes\n", item.size_bytes));
+    out.push_str(&format!("## {}\n\n", l.verification));
     out.push_str(&format!(
-        "- Declared license: {}\n",
-        table(if item.license.is_empty() {
-            "not specified"
-        } else {
-            &item.license
-        })
+        "- {}: `{}`\n",
+        l.pinned_revision,
+        table(&item.revision)
     ));
+    out.push_str(&format!("- {}: {}\n", l.files_in_lock, item.files.len()));
+    out.push_str(&format!("- {}: {} bytes\n", l.lock_size, item.size_bytes));
+    out.push_str(&format!("- {}: {}\n", l.declared_license, table(license)));
     out.push_str("\n---\n\n");
-    out.push_str("_Document generated by Arca. Facts, checksums, and revision come from the lock; the narrative text was proposed by a model and approved by the user._\n");
+    out.push_str(l.footer);
+    out.push('\n');
     out
 }
 
@@ -727,6 +855,7 @@ pub fn list_proposals(config: &Config) -> Vec<Value> {
             "created_at": proposal.created_at,
             "provider": proposal.provider,
             "model": proposal.model,
+            "lang": lang_or_en(&proposal.lang),
             "tags": proposal.doc.tags,
             "summary": proposal.doc.summary,
             "source_signature": proposal.source_signature,
@@ -764,23 +893,65 @@ pub fn approve(
             "stale proposal: the item changed after generation; regenerate the doc or approve with force"
         ));
     }
+    let lang = lang_or_en(&proposal.lang);
     publish(config, &mut proposal, apply_tags, "admin")?;
     save_proposal(config, &proposal)?;
     Ok(json!({
         "ok": true,
         "id": proposal.id,
         "item_id": proposal.item_id,
+        "lang": lang,
         "stale": stale,
-        "docs": format!("docs/{}/docs.md", proposal.item_id),
+        "docs": format!("docs/{}/{}", proposal.item_id, markdown_name(lang)),
     }))
 }
 
+/// English keeps the historical `docs.json` / `docs.md` names so existing
+/// archives stay readable. Other languages live next to them as
+/// `docs.<lang>.json` / `docs.<lang>.md`.
+fn doc_base_name(lang: &str) -> String {
+    if lang == "en" {
+        "docs".to_string()
+    } else {
+        format!("docs.{lang}")
+    }
+}
+
+fn json_name(lang: &str) -> String {
+    format!("{}.json", doc_base_name(lang))
+}
+
+fn markdown_name(lang: &str) -> String {
+    format!("{}.md", doc_base_name(lang))
+}
+
+fn read_variant(config: &Config, item_id: &str, lang: &str) -> Option<Value> {
+    let path = docs_dir(config)
+        .join(safe_id(item_id))
+        .join(json_name(lang));
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut value: Value = serde_json::from_str(&raw).ok()?;
+    value["lang"] = json!(lang);
+    Some(value)
+}
+
+pub fn published_langs(config: &Config, item_id: &str) -> Vec<&'static str> {
+    DOC_LANGS
+        .iter()
+        .copied()
+        .filter(|lang| read_variant(config, item_id, lang).is_some())
+        .collect()
+}
+
 fn publish(config: &Config, proposal: &mut Proposal, apply_tags: bool, actor: &str) -> Result<()> {
+    let lang = lang_or_en(&proposal.lang);
+    proposal.lang = lang.to_string();
     let dir = docs_dir(config).join(safe_id(&proposal.item_id));
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let now = Local::now().to_rfc3339();
     let doc_json = json!({
-        "schema": 1,
+        "schema": 2,
+        "lang": lang,
         "item_id": proposal.item_id,
         "proposal_id": proposal.id,
         "approved_at": now,
@@ -802,10 +973,10 @@ fn publish(config: &Config, proposal: &mut Proposal, apply_tags: bool, actor: &s
         "facts": proposal.facts,
     });
     let data = serde_json::to_vec_pretty(&doc_json).context("serializing docs.json")?;
-    crate::control::write_atomic(&dir.join("docs.json"), &data)?;
-    crate::control::write_atomic(&dir.join("docs.md"), proposal.markdown.as_bytes())?;
+    crate::control::write_atomic(&dir.join(json_name(lang)), &data)?;
+    crate::control::write_atomic(&dir.join(markdown_name(lang)), proposal.markdown.as_bytes())?;
 
-    if apply_tags {
+    if apply_tags && lang == "en" {
         let source = format!("docs:{}", proposal.id);
         index::apply_curation(
             config,
@@ -842,46 +1013,169 @@ pub fn reject(config: &Config, proposal_id: &str, reason: &str) -> Result<Value>
     Ok(json!({ "ok": true, "id": proposal.id, "status": proposal.status }))
 }
 
-pub fn get_doc(config: &Config, item_id: &str) -> Option<Value> {
-    let path = docs_dir(config).join(safe_id(item_id)).join("docs.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+/// Reads the requested variant. Readers never receive an empty document:
+/// when the requested language is missing we fall back to English, then to
+/// any other published variant. Existing English-only archives keep working
+/// because `docs.json` is treated as the English variant.
+pub fn get_doc_in(config: &Config, item_id: &str, requested: &str) -> Option<Value> {
+    let requested_raw = requested.trim().to_ascii_lowercase();
+    let normalized = normalize_lang(&requested_raw);
+    let requested = normalized.unwrap_or("en");
+    let mut order: Vec<&str> = vec![requested];
+    for lang in DOC_LANGS {
+        if !order.contains(&lang) {
+            order.push(lang);
+        }
+    }
+    for lang in order {
+        if let Some(mut value) = read_variant(config, item_id, lang) {
+            value["lang_requested"] = json!(normalized.unwrap_or(requested_raw.as_str()));
+            value["lang"] = json!(lang);
+            value["lang_fallback"] = json!(lang != requested || normalized.is_none());
+            value["available_langs"] = json!(published_langs(config, item_id));
+            return Some(value);
+        }
+    }
+    None
 }
 
 pub fn list_docs(config: &Config, archive: &ArchiveIndex) -> Vec<Value> {
     let dir = docs_dir(config);
+    let current = |item: &Item| signature(item);
+    let proposals = load_proposal_index(config);
     archive
         .items
         .iter()
         .filter(|item| item.complete)
         .map(|item| {
-            let path = dir.join(safe_id(&item.id)).join("docs.json");
-            let (has_docs, approved_at, tags) = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .map(|value| {
-                    (
-                        true,
-                        value
+            let signature = current(item);
+            let mut published = std::collections::BTreeMap::new();
+            let mut langs = serde_json::Map::new();
+            let mut published_langs = Vec::new();
+            let mut pending_langs = Vec::new();
+            let mut stale_langs = Vec::new();
+            let mut missing_langs = Vec::new();
+            let mut approved_at = String::new();
+            let mut tags = json!([]);
+
+            for lang in DOC_LANGS {
+                let path = dir.join(safe_id(&item.id)).join(json_name(lang));
+                let doc = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+                if let Some(doc) = &doc {
+                    published.insert(lang, true);
+                    published_langs.push(lang);
+                    if lang == "en" {
+                        approved_at = doc
                             .get("approved_at")
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
-                            .to_string(),
-                        value.get("tags").cloned().unwrap_or(json!([])),
-                    )
-                })
-                .unwrap_or((false, String::new(), json!([])));
+                            .to_string();
+                        tags = doc.get("tags").cloned().unwrap_or(json!([]));
+                    }
+                } else {
+                    published.insert(lang, false);
+                }
+                if lang != "en" && tags.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                    if let Some(doc) = &doc {
+                        tags = doc.get("tags").cloned().unwrap_or(json!([]));
+                    }
+                }
+
+                let pending = proposals
+                    .iter()
+                    .find(|p| p.item_id == item.id && p.lang == lang && p.status == "pending");
+                let (status, proposal_id, proposal_stale) = if let Some(proposal) = pending {
+                    let proposal_stale = proposal.source_signature != signature;
+                    if proposal_stale {
+                        stale_langs.push(lang);
+                    } else {
+                        pending_langs.push(lang);
+                    }
+                    ("pending", Some(proposal.id.clone()), proposal_stale)
+                } else if published.get(lang).copied().unwrap_or(false) {
+                    let doc_stale = doc
+                        .as_ref()
+                        .and_then(|value| value.get("source_signature"))
+                        .and_then(|v| v.as_str())
+                        .map(|stored| stored != signature)
+                        .unwrap_or(false);
+                    if doc_stale {
+                        stale_langs.push(lang);
+                        ("stale", None, false)
+                    } else {
+                        ("published", None, false)
+                    }
+                } else {
+                    missing_langs.push(lang);
+                    ("missing", None, false)
+                };
+                langs.insert(
+                    lang.to_string(),
+                    json!({
+                        "status": status,
+                        "published": published.get(lang).copied().unwrap_or(false),
+                        "proposal_id": proposal_id,
+                        "proposal_stale": proposal_stale,
+                    }),
+                );
+            }
+
             json!({
                 "id": item.id,
                 "repo": item.repo,
                 "kind": item.kind,
                 "size_bytes": item.size_bytes,
-                "has_docs": has_docs,
+                "has_docs": !published_langs.is_empty(),
                 "approved_at": approved_at,
                 "tags": tags,
+                "langs": langs,
+                "published_langs": published_langs,
+                "pending_langs": pending_langs,
+                "stale_langs": stale_langs,
+                "missing_langs": missing_langs,
             })
         })
         .collect()
+}
+
+struct ProposalIndexEntry {
+    id: String,
+    item_id: String,
+    lang: String,
+    status: String,
+    source_signature: String,
+}
+
+fn load_proposal_index(config: &Config) -> Vec<ProposalIndexEntry> {
+    let dir = proposals_dir(config);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(proposal) = serde_json::from_str::<Proposal>(&raw) else {
+            continue;
+        };
+        out.push(ProposalIndexEntry {
+            id: proposal.id,
+            item_id: proposal.item_id,
+            lang: lang_or_en(&proposal.lang).to_string(),
+            status: proposal.status,
+            source_signature: proposal.source_signature,
+        });
+    }
+    out
 }
 
 fn safe_id(value: &str) -> String {
@@ -899,5 +1193,238 @@ fn safe_id(value: &str) -> String {
         "_".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_config(name: &str) -> Config {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("arca-docs-{name}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut config: Config = serde_json::from_value(json!({})).unwrap();
+        config.admin.state_dir = dir;
+        config
+    }
+
+    fn cleanup(config: &Config) {
+        let _ = fs::remove_dir_all(config.state_dir());
+    }
+
+    fn sample_item() -> Item {
+        serde_json::from_value(json!({
+            "id": "demo",
+            "kind": "model",
+            "repo": "Example/Demo",
+            "revision": "0123456789abcdef",
+            "volume": "main",
+            "target": "01_llm/demo",
+            "size_bytes": 123456789,
+            "file_count": 3,
+            "complete": true,
+            "license": "Apache-2.0"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn language_aliases_are_normalized() {
+        assert_eq!(normalize_lang("EN"), Some("en"));
+        assert_eq!(normalize_lang("English"), Some("en"));
+        assert_eq!(normalize_lang(" it "), Some("it"));
+        assert_eq!(normalize_lang("Italiano"), Some("it"));
+        assert_eq!(normalize_lang("fr"), None);
+        assert_eq!(normalize_lang(""), None);
+    }
+
+    #[test]
+    fn repeated_languages_are_deduped_in_order() {
+        let mut langs = vec!["it".to_string(), "en".to_string(), "it".to_string()];
+        dedupe_langs(&mut langs);
+        assert_eq!(langs, vec!["it".to_string(), "en".to_string()]);
+    }
+
+    #[test]
+    fn fact_pack_is_deterministic_across_languages() {
+        let config = temp_config("facts");
+        let control: Control = serde_json::from_value(json!({})).unwrap();
+        let item = sample_item();
+        let archive: ArchiveIndex = serde_json::from_value(json!({
+            "schema": 1,
+            "generated_at": "2026-01-01T00:00:00Z",
+            "volumes": [],
+            "items": [sample_item()],
+        }))
+        .unwrap();
+        let first = fact_pack(&config, &control, &archive, &item);
+        let second = fact_pack(&config, &control, &archive, &item);
+        assert_eq!(first, second);
+        assert!(first.get("curation_date").is_none());
+        cleanup(&config);
+    }
+
+    #[test]
+    fn old_proposals_default_to_english() {
+        let proposal: Proposal = serde_json::from_value(json!({
+            "id": "docs-demo-1",
+            "item_id": "demo",
+            "kind": "docs",
+            "status": "pending",
+            "created_at": "2026-01-01T00:00:00Z",
+            "provider": "ollama",
+            "model": "qwen3",
+            "task": "docs",
+            "source_signature": "sig",
+            "facts": {},
+            "doc": {},
+            "markdown": "# demo"
+        }))
+        .unwrap();
+        assert_eq!(proposal.lang, "en");
+    }
+
+    #[test]
+    fn markdown_labels_follow_the_language() {
+        let item = sample_item();
+        let doc = LlmDoc {
+            summary: "A demo model".to_string(),
+            description: "Narrative".to_string(),
+            ..LlmDoc::default()
+        };
+        let en = render_markdown(&item, &doc, "en");
+        assert!(en.contains("| Field | Value |"));
+        assert!(en.contains("complete and verified"));
+        assert!(en.contains("## Description"));
+        let it = render_markdown(&item, &doc, "it");
+        assert!(it.contains("| Campo | Valore |"));
+        assert!(it.contains("completo e verificato"));
+        assert!(it.contains("## Descrizione"));
+        assert!(!it.contains("| Field | Value |"));
+    }
+
+    #[test]
+    fn readers_fall_back_to_english_then_any_variant() {
+        let config = temp_config("fallback");
+        let dir = docs_dir(&config).join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("docs.json"), r#"{"markdown":"english"}"#).unwrap();
+
+        let english = get_doc_in(&config, "demo", "it").unwrap();
+        assert_eq!(english["lang"], "en");
+        assert_eq!(english["lang_requested"], "it");
+        assert_eq!(english["lang_fallback"], true);
+        assert_eq!(english["available_langs"], json!(["en"]));
+
+        fs::write(dir.join("docs.it.json"), r#"{"markdown":"italiano"}"#).unwrap();
+        let italian = get_doc_in(&config, "demo", "it").unwrap();
+        assert_eq!(italian["markdown"], "italiano");
+        assert_eq!(italian["lang"], "it");
+        assert_eq!(italian["lang_fallback"], false);
+        assert_eq!(italian["available_langs"], json!(["en", "it"]));
+
+        let unsupported = get_doc_in(&config, "demo", "fr").unwrap();
+        assert_eq!(unsupported["lang"], "en");
+        assert_eq!(unsupported["lang_requested"], "fr");
+        assert_eq!(unsupported["lang_fallback"], true);
+
+        let only_italian = docs_dir(&config).join("solo");
+        fs::create_dir_all(&only_italian).unwrap();
+        fs::write(
+            only_italian.join("docs.it.json"),
+            r#"{"markdown":"solo italiano"}"#,
+        )
+        .unwrap();
+        let fallback = get_doc_in(&config, "solo", "en").unwrap();
+        assert_eq!(fallback["lang"], "it");
+        assert_eq!(fallback["lang_fallback"], true);
+
+        assert!(dir.join("docs.json").exists());
+        assert!(dir.join("docs.it.json").exists());
+        assert!(!dir.join("docs.en.json").exists());
+        cleanup(&config);
+    }
+
+    #[test]
+    fn admin_status_tracks_each_language_separately() {
+        let config = temp_config("status");
+        let item = sample_item();
+        let dir = docs_dir(&config).join(&item.id);
+        fs::create_dir_all(&dir).unwrap();
+        let published = json!({
+            "schema": 2,
+            "lang": "en",
+            "item_id": item.id,
+            "approved_at": "2026-01-01T00:00:00Z",
+            "tags": ["demo"],
+            "markdown": "# demo",
+            "source_signature": signature(&item),
+        });
+        fs::write(dir.join("docs.json"), published.to_string()).unwrap();
+
+        let mut proposal: Proposal = serde_json::from_value(json!({
+            "id": "docs-demo-it-1",
+            "item_id": item.id,
+            "kind": "docs",
+            "status": "pending",
+            "created_at": "2026-01-01T00:00:00Z",
+            "provider": "ollama",
+            "model": "qwen3",
+            "task": "docs",
+            "lang": "it",
+            "source_signature": signature(&item),
+            "facts": {},
+            "doc": {},
+            "markdown": "# demo in italiano"
+        }))
+        .unwrap();
+        save_proposal(&config, &proposal).unwrap();
+
+        let archive: ArchiveIndex = serde_json::from_value(json!({
+            "schema": 1,
+            "generated_at": "2026-01-01T00:00:00Z",
+            "volumes": [],
+            "items": [item],
+        }))
+        .unwrap();
+        let docs = list_docs(&config, &archive);
+        assert_eq!(docs.len(), 1);
+        let entry = &docs[0];
+        assert_eq!(entry["langs"]["en"]["status"], "published");
+        assert_eq!(entry["langs"]["it"]["status"], "pending");
+        assert_eq!(entry["published_langs"], json!(["en"]));
+        assert_eq!(entry["pending_langs"], json!(["it"]));
+        assert_eq!(entry["missing_langs"], json!([]));
+        assert_eq!(entry["has_docs"], true);
+
+        proposal.status = "approved".to_string();
+        save_proposal(&config, &proposal).unwrap();
+        fs::write(
+            dir.join("docs.it.json"),
+            json!({
+                "schema": 2,
+                "lang": "it",
+                "item_id": "demo",
+                "approved_at": "2026-01-02T00:00:00Z",
+                "tags": ["demo"],
+                "markdown": "# demo",
+                "source_signature": signature(&sample_item()),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let docs = list_docs(&config, &archive);
+        assert_eq!(docs[0]["langs"]["it"]["status"], "published");
+        assert_eq!(docs[0]["published_langs"], json!(["en", "it"]));
+        assert_eq!(docs[0]["pending_langs"], json!([]));
+        cleanup(&config);
     }
 }

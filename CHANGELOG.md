@@ -3,6 +3,39 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.3.0 - unreleased
+
+Bilingual Italian/English interface and generated documentation. The manifest
+and lock contracts do not change. The public documentation route gains an
+optional language query and an additive response envelope; English-only archives
+remain valid and readable.
+
+### Added
+
+- **Interface language switch**: English and Italian in the public interface and
+  the admin console, with English as the default. The reader's choice is stored
+  in the browser and applied to the document title, description, dates and
+  numbers. The translation catalog is compiled into `arcad`; no translation
+  service, external runtime or CDN is used.
+- **Bilingual documentation pipeline**: English and Italian variants are
+  generated from the same deterministic fact pack, stored as separate proposals
+  and approved independently. The fact pack contains no wall-clock field, so
+  numbers, hashes, licences and provenance are identical across languages.
+- **Per-language admin workflow**: choose the languages per manual generation,
+  show published, pending, stale and missing variants per item, open each
+  variant, and configure the languages used by automatic documentation.
+- **Language-aware reader API**: `GET /api/docs/{id}?lang=en|it` returns the
+  served variant in `lang`, the request in `lang_requested`, `lang_fallback`
+  when the requested variant is unavailable, and `available_langs`. Readers try
+  the requested language, then English, then any other published variant.
+- **Compatible storage**: English keeps `docs.json` / `docs.md`; other languages
+  use `docs.<lang>.json` / `docs.<lang>.md`. A document without a `lang` field is
+  treated as English. The docs job accepts `params.langs`, and
+  `/api/admin/docs/generate` accepts `langs` or a single `lang`.
+- **Tests**: language aliases, deduplication, legacy proposal compatibility,
+  localized Markdown labels, reader fallback, English-only archives, per-language
+  admin status, and fact-pack determinism.
+
 ## 0.2.6 - 2026-12-19
 
 Sharing hardening for the delivered swarm stack, plus Linux and Raspberry Pi

@@ -35,6 +35,12 @@ runner 3 ─┘              ├── catalog and files from locks
   indexing, documentation pipeline, and admin console are compiled into
   `arcad.exe` on Windows and `arcad` on Linux. There is no Python, Node.js,
   database, or Visual C++ Redistributable requirement.
+- **English and Italian.** The public interface and admin console switch between
+  English and Italian from the header; English is the default and the choice is
+  stored in the browser. Documentation can be generated and approved per
+  language from the same verified facts, and the public API serves the requested
+  variant with a safe fallback. Translations are embedded in the executable; no
+  translation service or CDN is called.
 - **Empty by design.** Arca does not ship a catalog and does not scan disks on
   its own. A volume is used only after it is configured or adopted.
 - **Verifiable content.** A lock is written only after the files have been
@@ -440,6 +446,12 @@ admin console, job queue, documentation pipeline, the folder browser, Linux and
 Raspberry Pi systemd packaging, and an opt-in sharing runtime with
 manifest-based redistribution guardrails.
 
+The **0.3.0** line adds a full Italian/English interface switch and bilingual
+generated documentation, with per-language review in the admin console. English
+remains the default, existing English-only documents stay readable, and the
+public API falls back safely when a variant is missing. The version decision is
+recorded in [RELEASE.md](RELEASE.md).
+
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
@@ -461,11 +473,6 @@ Not implemented yet:
 5. A supported public sharing plane. The sharing runtime exists and is opt-in,
    per-item and disabled by default, but it is not release-supported for
    untrusted peers until the Trust layer is complete.
-
-The next feature milestone is planned, not available in 0.2.x: a full
-Italian/English interface switch and bilingual generated documentation, with
-per-language review in the admin console. Its version is **0.3.0**; the version
-decision is recorded in [RELEASE.md](RELEASE.md).
 
 New items continue to come from Hugging Face, local imports, and adopted
 archives. Sharing is an additional source, never the only one.

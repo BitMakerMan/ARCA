@@ -10,7 +10,19 @@
 
   const TOKEN_KEY = "arca.token";
   const ADMIN_KEY = "arca.admin";
+  const LANG_KEY = "arca.lang";
+  const DEFAULT_LANG = "en";
+  let lang = readLang();
+  let phraseCache = null;
+  const I18N_ATTRS = ["title", "placeholder", "aria-label", "alt"];
+  const textSource = new WeakMap();
+  const textLast = new WeakMap();
+  const attrSource = new WeakMap();
+  const attrLast = new WeakMap();
+  let i18nObserver = null;
+
   const KIND_LABEL = { model: "model", dataset: "dataset", git: "software", manual: "manual" };
+  const DOC_UI_LANGS = ["en", "it"];
   const TIER_ORDER = { core: 0, extended: 1, optional: 2 };
   const KIND_ORDER = { model: 0, dataset: 1, git: 2, manual: 3 };
   const CATEGORY_LABEL = {
@@ -76,6 +88,7 @@
     summary: null,
     proposals: [],
     docs: [],
+    docsLangs: null,
     scanJobId: null,
     scanResult: null,
     scanSelected: {},
@@ -147,6 +160,7 @@
   init();
 
   async function init() {
+    initI18n();
     bindEvents();
     installProgressWidths();
     paintOrigin();
@@ -721,9 +735,9 @@
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
       sharingBadgeHTML(item.id) +
       "</div>" +
-      '<div class="card-head"><h3>' + esc(item.id) + "</h3>" +
+      '<div class="card-head"><h3 data-no-i18n>' + esc(item.id) + "</h3>" +
       '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
-      '<p class="role">' + esc(item.role || "No description.") + "</p>" +
+      '<p class="role"' + (item.role ? " data-no-i18n" : "") + ">" + esc(item.role || "No description.") + "</p>" +
       '<div class="card-tags">' +
       (tags.length
         ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
@@ -994,17 +1008,17 @@
 
     const license =
       '<div class="license-line"><span class="license-badge ' + redist.cls + '">' + esc(redist.label) + "</span>" +
-      '<span class="license-name">' + esc(item.license || "license n/a") + "</span></div>" +
-      warnings.map(function (text) { return '<p class="warning">' + esc(text) + "</p>"; }).join("") +
-      (item.notes ? '<p class="panel-caption">' + esc(item.notes) + "</p>" : "");
+      '<span class="license-name" data-no-i18n>' + esc(item.license || "license n/a") + "</span></div>" +
+      warnings.map(function (text) { return '<p class="warning" data-no-i18n>' + esc(text) + "</p>"; }).join("") +
+      (item.notes ? '<p class="panel-caption" data-no-i18n>' + esc(item.notes) + "</p>" : "");
 
     const detailTitle = item.id;
     const detailHTML =
       '<div class="detail-top">' +
       '<div class="detail-badges">' + badges + "</div>" +
-      '<h2 id="detailTitle">' + esc(detailTitle) + "</h2>" +
+      '<h2 id="detailTitle" data-no-i18n>' + esc(detailTitle) + "</h2>" +
       '<div class="detail-sub">' + sub.join('<span class="dot">·</span>') + "</div>" +
-      (item.role ? '<p class="detail-role">' + esc(item.role) + "</p>" : "") +
+      (item.role ? '<p class="detail-role" data-no-i18n>' + esc(item.role) + "</p>" : "") +
       "</div>" +
       '<div class="detail-grid">' +
       '<div class="detail-main">' +
@@ -1047,15 +1061,15 @@
 
   async function loadDetailDoc(id) {
     try {
-      const doc = await api("/api/docs/" + encodeURIComponent(id));
+      const doc = await api("/api/docs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
       if (currentDetailId !== id) return;
       const slot = $("#detailDocsSlot");
       if (!slot) return;
       const tags = Array.isArray(doc.tags) ? doc.tags : [];
       slot.innerHTML = '<section class="panel detail-panel detail-docs">' +
-        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note">' +
+        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note" data-no-i18n>' +
         esc((doc.provider || "") + " / " + (doc.model || "")) + "</span></div>" +
-        (doc.summary ? '<p class="detail-doc-summary">' + esc(doc.summary) + "</p>" : "") +
+        (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
         (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("") + "</div>" : "") +
         '<details class="doc-details"><summary>Read the full card</summary><pre class="markdown-view">' +
         esc(doc.markdown || "") + "</pre></details>" +
@@ -1530,13 +1544,13 @@
     }
     if (target.closest("[data-doc-generate-all]")) {
       event.preventDefault();
-      if (window.confirm("Generate documentation for all complete items without a card?")) generateDoc(null);
+      if (window.confirm(t("Generate documentation for all complete items in the selected languages?"))) generateDoc(null);
       return;
     }
     const docOpen = target.closest("[data-doc-open]");
     if (docOpen) {
       event.preventDefault();
-      openDoc(docOpen.dataset.docOpen);
+      openDoc(docOpen.dataset.docOpen, docOpen.dataset.docLang);
       return;
     }
     const sourceRemove = target.closest("[data-source-remove]");
@@ -1713,6 +1727,15 @@
   }
 
   function onAdminChange(event) {
+    if (event.target.matches && event.target.matches("[data-doc-lang]")) {
+      const code = event.target.dataset.docLang;
+      const selected = new Set(Array.isArray(admin.docsLangs) ? admin.docsLangs : []);
+      if (event.target.checked) selected.add(code); else selected.delete(code);
+      admin.docsLangs = DOC_UI_LANGS.filter(function (value) { return selected.has(value); });
+      const button = document.querySelector("[data-doc-generate-all]");
+      if (button) button.disabled = admin.docsLangs.length === 0;
+      return;
+    }
     if (event.target.id === "manifestVolume") {
       loadManifestVolume(event.target.value);
       return;
@@ -2025,7 +2048,7 @@
     });
     const stamp = $("#adminRefreshState");
     if (stamp) {
-      stamp.textContent = admin.lastRefresh ? "updated " + new Date(admin.lastRefresh).toLocaleTimeString("en-US") : "—";
+      stamp.textContent = admin.lastRefresh ? "updated " + new Date(admin.lastRefresh).toLocaleTimeString(uiLocale()) : "—";
     }
     const content = $("#adminContent");
     if (!content) return;
@@ -2172,11 +2195,11 @@
       renderAdmin();
       return;
     }
-    if (action === "cancel" && !window.confirm("Cancel the selected sharing sessions? Partial downloads stay resumable.")) {
+    if (action === "cancel" && !window.confirm(t("Cancel the selected sharing sessions? Partial downloads stay resumable."))) {
       return;
     }
     if (action === "disable" && targetId && sharingItems[targetId] && sharingItems[targetId].active &&
-        !window.confirm("Opt out " + targetId + " and stop its sharing session?")) {
+        !window.confirm(t("Opt out " + targetId + " and stop its sharing session?"))) {
       return;
     }
     const paths = {
@@ -2226,8 +2249,8 @@
         const info = err.data.item || {};
         const warnings = Array.isArray(info.warnings) ? info.warnings : [];
         const details = warnings.length ? "\n\n" + warnings.join("\n") : "";
-        if (!window.confirm("Sharing " + body.id + " may conflict with its license or access terms." + details +
-            "\n\nConfirm that you have the right to redistribute this item?")) {
+        if (!window.confirm(t("Sharing " + body.id + " may conflict with its license or access terms." + details +
+            "\n\nConfirm that you have the right to redistribute this item?"))) {
           admin.sharingError = "Opt-in cancelled: the license risk was not accepted.";
           return;
         }
@@ -2359,7 +2382,7 @@
       if (item.enabled) actions.push(sharingLink("disable", item.id, "Disable", true));
       else actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
       return "<tr>" +
-        "<td><strong>" + esc(item.id) + "</strong>" +
+        "<td><strong data-no-i18n>" + esc(item.id) + "</strong>" +
         '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + policyBadge + "</div></td>" +
         "<td>" + status + "</td>" +
         "<td>" + progressCell + "</td>" +
@@ -2532,10 +2555,10 @@
       const note = annotations[item.id] || {};
       const complete = !!note.complete;
       return "<tr>" +
-        "<td><strong>" + esc(item.id) + '</strong><div class="admin-muted">' + esc(item.repo || "—") + "</div></td>" +
+        "<td><strong data-no-i18n>" + esc(item.id) + '</strong><div class="admin-muted">' + esc(item.repo || "—") + "</div></td>" +
         "<td>" + esc(item.kind || "model") + " · " + esc(item.tier || "core") + "</td>" +
         "<td><code>" + esc(item.target || "—") + "</code></td>" +
-        "<td>" + esc(Number(item.size_gb || 0).toLocaleString("en-US", { maximumFractionDigits: 3 })) + " GB</td>" +
+        "<td>" + esc(Number(item.size_gb || 0).toLocaleString(uiLocale(), { maximumFractionDigits: 3 })) + " GB</td>" +
         "<td>" + (complete ? '<span class="admin-badge ok">complete</span>' : '<span class="admin-badge warn">planned</span>') + "</td>" +
         '<td><button class="link-btn" type="button" data-manifest-edit="' + esc(item.id) + '">Edit</button>' +
         '<button class="link-btn" type="button" data-manifest-remove="' + esc(item.id) + '">Remove</button></td>' +
@@ -2945,7 +2968,7 @@
   }
 
   function removeManifestItem(id) {
-    if (!window.confirm("Remove " + id + " from the manifest? The files stay on disk and the lock may still show them.")) return;
+    if (!window.confirm(t("Remove " + id + " from the manifest? The files stay on disk and the lock may still show them."))) return;
     admin.planEditing = "";
     admin.planDraft = null;
     admin.planInspect = null;
@@ -3034,6 +3057,10 @@
       '<label class="checkline"><input type="checkbox" id="docsAutoGenerate"' + (docs.auto_generate ? " checked" : "") + "> Generate a proposal after the download</label>" +
       '<label class="checkline"><input type="checkbox" id="docsAutoPublish"' + (docs.auto_publish ? " checked" : "") + "> Publish without review (not recommended)</label>" +
       '<label class="checkline"><input type="checkbox" id="docsIncludeReadme"' + (docs.include_readme !== false ? " checked" : "") + "> Include README and model card in the fact pack</label>" +
+      '<div class="field wide"><span>Documentation languages</span><div class="docs-langs">' +
+      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="en"' + ((docs.languages || ["en", "it"]).indexOf("en") >= 0 ? " checked" : "") + "> English</label>" +
+      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="it"' + ((docs.languages || ["en", "it"]).indexOf("it") >= 0 ? " checked" : "") + "> Italian</label>" +
+      "</div></div>" +
       '<label class="field"><span>README limit (bytes)</span><input class="form-input" type="number" min="2000" max="200000" id="docsMaxReadme" value="' + esc(docs.max_readme_bytes || 24000) + '"></label>' +
       "</div>" +
       '<p class="panel-caption">The fact pack is deterministic. The LLM writes only the narrative; numbers, license, revision and SHA256 come from the lock. Approved curation goes to <code>state/curation.json</code>, not the manifest.</p></section>' +
@@ -3227,6 +3254,11 @@
         auto_publish: !!($("#docsAutoPublish") && $("#docsAutoPublish").checked),
         include_readme: !!($("#docsIncludeReadme") && $("#docsIncludeReadme").checked),
         max_readme_bytes: Number(($("#docsMaxReadme") || {}).value) || 24000,
+        languages: (function () {
+          const checked = $$("[data-auto-doc-lang]").filter(function (el) { return el.checked; })
+            .map(function (el) { return el.dataset.autoDocLang; });
+          return checked.length ? checked : ["en"];
+        })(),
       },
       sources: Array.isArray(base.sources) ? base.sources : [],
     };
@@ -3403,9 +3435,10 @@
     if (summary.over_budget) warnings.push("the selection exceeds the volume budget");
     if (summary.insufficient_space) warnings.push("free space is below the missing bytes plus the reserve");
     const label = kind === "download" ? "Download" : "Verify";
-    const question = label + " " + ids.length + " items on volume " + params.volume +
+    const noun = ids.length === 1 ? "item" : "items";
+    const question = label + " " + fmtNum(ids.length) + " " + noun + " on volume " + params.volume +
       (warnings.length ? "?\n\nWarning: " + warnings.join("; ") : "") + "\n\nContinue?";
-    if (!window.confirm(question)) return;
+    if (!window.confirm(t(question))) return;
     admin.ops.busy = true;
     admin.ops.error = "";
     admin.ops.notice = "";
@@ -3741,8 +3774,9 @@
     const pending = proposals.filter(function (p) { return p.status === "pending"; }).length;
     const rows = proposals.length
       ? proposals.map(function (p) {
-          return '<tr><td><span class="admin-badge ' + proposalStatusClass(p.status) + '">' + esc(p.status) + "</span></td>" +
-            "<td><strong>" + esc(p.item_id) + "</strong><div class=\"admin-muted\">" + esc(p.provider + " / " + p.model) + "</div></td>" +
+          return '<tr><td><span class="admin-badge ' + proposalStatusClass(p.status) + '">' + esc(p.status) + "</span> " +
+            '<span class="admin-badge">' + esc(String(p.lang || "en").toUpperCase()) + "</span></td>" +
+            "<td><strong data-no-i18n>" + esc(p.item_id) + "</strong><div class=\"admin-muted\">" + esc(p.provider + " / " + p.model) + "</div></td>" +
             "<td>" + esc(p.summary || "") + (p.stale ? ' <span class="admin-badge warn">stale</span>' : "") + "</td>" +
             "<td>" + esc(fmtDate(p.created_at)) + "</td>" +
             '<td><button class="link-btn" type="button" data-proposal-open="' + esc(p.id) + '">Open</button></td></tr>';
@@ -3766,9 +3800,11 @@
       const facts = proposal.facts || {};
       const tags = proposal.doc && Array.isArray(proposal.doc.tags) ? proposal.doc.tags : [];
       currentDetailId = null;
+      const isEnglish = (proposal.lang || "en") === "en";
       detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ' + proposalStatusClass(proposal.status) + '">' + esc(proposal.status) + "</span>" +
+        '<span class="admin-badge">' + esc(String(proposal.lang || "en").toUpperCase()) + "</span>" +
         (proposal.stale ? '<span class="admin-badge warn">stale</span>' : "") + "</div>" +
-        '<h2 id="detailTitle">' + esc(proposal.item_id) + "</h2>" +
+        '<h2 id="detailTitle" data-no-i18n>' + esc(proposal.item_id) + "</h2>" +
         '<div class="detail-sub"><span>' + esc(proposal.provider + " / " + proposal.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(proposal.created_at)) + "</span></div></div>" +
         '<div class="detail-grid"><div class="detail-main">' +
         '<section class="panel detail-panel"><div class="panel-head"><h3>Markdown preview</h3></div><pre class="markdown-view">' + esc(proposal.markdown || "") + "</pre></section>" +
@@ -3790,10 +3826,12 @@
         '<aside class="detail-side"><section class="panel detail-panel"><h3>Proposed tags</h3><div class="tag-cloud">' +
         (tags.length ? tags.map(function (tag) { return "<span class=\"tag\">" + esc(tag) + "</span>"; }).join("") : '<span class="admin-muted">no tags</span>') +
         "</div>" +
-        (warnings.length ? '<h3 class="mt16">Warnings</h3><ul class="check-list">' + warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") + "</ul>" : "") +
+        (warnings.length ? '<h3 class="mt16">Warnings</h3><ul class="check-list">' + warnings.map(function (w) { return "<li data-no-i18n>" + esc(w) + "</li>"; }).join("") + "</ul>" : "") +
         "</section>" +
         '<section class="panel detail-panel"><h3>Decision</h3>' +
-        '<label class="checkline"><input type="checkbox" id="proposalApplyTags"' + (proposal.status === "pending" ? " checked" : " disabled") + "> Apply tags, category, role, family and note to the curation</label>" +
+        (proposal.status === "pending" && !isEnglish
+          ? '<span class="admin-muted">Curation is applied only when approving the English variant.</span>'
+          : '<label class="checkline"><input type="checkbox" id="proposalApplyTags"' + (proposal.status === "pending" ? " checked" : " disabled") + "> Apply tags, category, role, family and note to the curation</label>") +
         (proposal.stale ? '<label class="checkline"><input type="checkbox" id="proposalForce"> Force approval (stale proposal)</label>' : "") +
         '<div class="admin-actions">' +
         (proposal.status === "pending"
@@ -3825,7 +3863,7 @@
   }
 
   async function rejectProposal(id) {
-    if (!window.confirm("Reject this proposal?")) return;
+    if (!window.confirm(t("Reject this proposal?"))) return;
     try {
       await adminApi("/api/admin/proposals/" + encodeURIComponent(id) + "/reject", {
         method: "POST",
@@ -3841,27 +3879,70 @@
 
   function adminDocsHTML() {
     const docs = admin.docs || [];
-    const withDocs = docs.filter(function (doc) { return doc.has_docs; }).length;
+    const control = admin.control || {};
+    const configured = (control.docs && Array.isArray(control.docs.languages) && control.docs.languages.length)
+      ? control.docs.languages
+      : ["en"];
+    if (!Array.isArray(admin.docsLangs)) admin.docsLangs = configured.slice();
+    const selected = admin.docsLangs;
     const enabled = admin.status && admin.status.tasks_enabled && admin.status.tasks_enabled.docs;
+    const statusClass = { published: "ok", pending: "warn", stale: "warn", missing: "off" };
+    let publishedVariants = 0;
+    let pendingVariants = 0;
+    let staleVariants = 0;
+    let missingVariants = 0;
     const rows = docs.length
       ? docs.map(function (doc) {
-          return "<tr><td><strong>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
+          const langs = doc.langs || {};
+          const published = Array.isArray(doc.published_langs) ? doc.published_langs : [];
+          publishedVariants += published.length;
+          pendingVariants += Array.isArray(doc.pending_langs) ? doc.pending_langs.length : 0;
+          staleVariants += Array.isArray(doc.stale_langs) ? doc.stale_langs.length : 0;
+          missingVariants += Array.isArray(doc.missing_langs) ? doc.missing_langs.length : 0;
+          const badges = DOC_UI_LANGS.map(function (code) {
+            const entry = langs[code] || { status: "missing" };
+            const status = entry.status || "missing";
+            return '<span class="admin-badge ' + (statusClass[status] || "off") + '">' +
+              '<strong>' + code.toUpperCase() + "</strong> <span>" + esc(status) + "</span></span>";
+          }).join(" ");
+          const opens = published.map(function (code) {
+            return '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
+              '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>";
+          }).join(" ");
+          return "<tr><td><strong data-no-i18n>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
             "<td>" + fmtBytes(doc.size_bytes) + "</td>" +
-            "<td>" + (doc.has_docs ? '<span class="admin-badge ok">published</span><div class="admin-muted">' + esc(fmtDate(doc.approved_at)) + "</div>" : '<span class="admin-badge warn">missing</span>') + "</td>" +
-            "<td>" + (doc.has_docs ? '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) + '">Open</button>' : "") +
+            "<td><div class=\"doc-lang-badges\">" + badges + "</div></td>" +
+            "<td>" + opens +
             '<button class="link-btn" type="button" data-doc-generate="' + esc(doc.id) + '">' + (doc.has_docs ? "Regenerate" : "Generate") + "</button></td></tr>";
         }).join("")
       : '<tr><td colspan="4"><div class="empty-files"><strong>No complete items</strong><p>Documentation is generated for items with a lock.</p></div></td></tr>';
-    return '<section class="panel"><div class="panel-head"><h2>Documentation</h2><span class="panel-note">' + fmtNum(withDocs) + " / " + fmtNum(docs.length) + " published</span></div>" +
+    const totalVariants = docs.length * DOC_UI_LANGS.length;
+    const langBoxes = DOC_UI_LANGS.map(function (code) {
+      return '<label class="checkline"><input type="checkbox" data-doc-lang="' + code + '"' +
+        (selected.indexOf(code) >= 0 ? " checked" : "") + "> " +
+        (code === "en" ? "English" : "Italian") + "</label>";
+    }).join("");
+    return '<section class="panel"><div class="panel-head"><h2>Documentation</h2><span class="panel-note">' +
+      fmtNum(publishedVariants) + " / " + fmtNum(totalVariants) + " variants</span></div>" +
       (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="engines">Engines</a> to generate the cards.</p></div>') +
+      '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.</p>' +
+      '<div class="docs-langs">' + langBoxes + "</div></div>" +
       '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all>Generate for all complete items without a card</button></div>' +
-      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Status</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
+      '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all' + (selected.length ? "" : " disabled") + ">Generate for all complete items</button></div>" +
+      '<p class="admin-muted">' + fmtNum(pendingVariants) + " <span>pending</span> · " +
+      fmtNum(staleVariants) + " <span>stale</span> · " + fmtNum(missingVariants) + " <span>missing</span></p>" +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Languages</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
   }
 
   async function generateDoc(id) {
+    const langs = Array.isArray(admin.docsLangs) ? admin.docsLangs.slice() : [];
+    if (!langs.length) {
+      showToast("Select at least one language");
+      return;
+    }
     try {
-      await adminApi("/api/admin/docs/generate", { method: "POST", body: id ? { id: id } : { all: true } });
+      const body = id ? { id: id, langs: langs } : { all: true, langs: langs };
+      await adminApi("/api/admin/docs/generate", { method: "POST", body: body });
       showToast("Generation queued");
       await refreshAdminData(true);
     } catch (err) {
@@ -3869,11 +3950,15 @@
     }
   }
 
-  async function openDoc(id) {
+  async function openDoc(id, lang) {
     try {
-      const doc = await api("/api/docs/" + encodeURIComponent(id));
+      const suffix = lang ? "?lang=" + encodeURIComponent(lang) : "";
+      const doc = await api("/api/docs/" + encodeURIComponent(id) + suffix);
+      const shown = String(doc.lang || lang || "en").toUpperCase();
+      const fallback = doc.lang_fallback ? ' <span class="admin-badge warn">fallback</span>' : "";
       currentDetailId = null;
-      detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ok">approved</span></div><h2 id="detailTitle">' + esc(id) + "</h2>" +
+      detailBody.innerHTML = '<div class="detail-top"><div class="detail-badges"><span class="admin-badge ok">approved</span>' +
+        '<span class="admin-badge">' + esc(shown) + "</span>" + fallback + '</div><h2 id="detailTitle" data-no-i18n>' + esc(id) + "</h2>" +
         '<div class="detail-sub"><span>' + esc(doc.provider + " / " + doc.model) + "</span><span class=\"dot\">·</span><span>" + esc(fmtDate(doc.approved_at)) + "</span></div></div>" +
         '<section class="panel detail-panel"><pre class="markdown-view">' + esc(doc.markdown || "") + "</pre></section>";
       if (!dialog.open) dialog.showModal();
@@ -4124,7 +4209,7 @@
       const question = payload.mode === "move"
         ? "Move the files to " + payload.target + "?\nThe source is emptied only after verification."
         : "Import " + payload.source + " into " + payload.target + "?";
-      if (!window.confirm(question)) return;
+      if (!window.confirm(t(question))) return;
     }
     try {
       const result = await adminApi(dryRun ? "/api/admin/import/preview" : "/api/admin/import/apply", {
@@ -4559,12 +4644,13 @@
       showToast("No writable volume");
       return;
     }
-    const question = "Import " + entries.length + " selected items into " + volume + " with mode " + mode + "?\n" +
+    const noun = entries.length === 1 ? "selected item" : "selected items";
+    const question = "Import " + fmtNum(entries.length) + " " + noun + " into " + volume + " with mode " + mode + "?\n" +
       (mode === "hardlink"
         ? "Hardlink creates no copies and leaves the source in place."
         : "Move removes each source folder only after verification.") +
       "\nEach item is hashed and queued as a separate job.";
-    if (!window.confirm(question)) return;
+    if (!window.confirm(t(question))) return;
     admin.scanBusy = true;
     const button = document.querySelector("[data-scan-import-selected]");
     if (button) {
@@ -5041,6 +5127,382 @@
   }
 
   /* ------------------------------------------------------------------------
+     Interface language
+     ------------------------------------------------------------------------ */
+
+  function readLang() {
+    try {
+      return localStorage.getItem(LANG_KEY) === "it" ? "it" : "en";
+    } catch (err) {
+      return "en";
+    }
+  }
+
+  function i18nDict() {
+    const bundle = window.ARCA_I18N;
+    if (!bundle || !bundle[lang]) return null;
+    return bundle[lang];
+  }
+
+  function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildPhraseCache() {
+    const dict = i18nDict();
+    phraseCache = null;
+    if (!dict) return;
+    const keys = Object.keys(dict)
+      .filter(function (key) {
+        return key.length >= 4 && /[A-Za-z]/.test(key) && key.indexOf("{{") === -1;
+      })
+      .sort(function (a, b) { return b.length - a.length; });
+    if (!keys.length) return;
+    const pattern = keys
+      .map(function (key) {
+        let part = escapeRegExp(key);
+        if (/^[A-Za-z0-9]/.test(key)) part = "\\b" + part;
+        if (/[A-Za-z0-9]$/.test(key)) part += "\\b";
+        return part;
+      })
+      .join("|");
+    phraseCache = { regex: new RegExp(pattern, "g"), dict: dict };
+  }
+
+  function itPattern(text, dict) {
+    const items = function (n, singular, plural) {
+      return n === "1" ? singular : plural;
+    };
+    const rules = [
+      [/^(.+) \((\d+)\)$/, function (m) {
+        return (dict[m[1]] || m[1]) + " (" + m[2] + ")";
+      }],
+      [/^Arca (.+) · index (.+) · ([\d.,]+) items · ([\d.,]+) volumes$/, function (m) {
+        return "Arca " + m[1] + " · indice " + m[2] + " · " + m[3] + " " + items(m[3], "elemento", "elementi") +
+          " · " + m[4] + " " + items(m[4], "volume", "volumi");
+      }],
+      [/^ready out of ([\d.,]+)$/, function (m) { return "pronti su " + m[1]; }],
+      [/^([\d.,]+) \/ ([\d.,]+) ready(?: · (.+))?$/, function (m) {
+        return m[1] + " / " + m[2] + " " + items(m[2], "pronto", "pronti") + (m[3] ? " · " + m[3] : "");
+      }],
+      [/^([\d.,]+) ready · ([\d.,]+) planned$/, function (m) {
+        return m[1] + " " + items(m[1], "pronto", "pronti") + " · " + m[2] + " " + items(m[2], "pianificato", "pianificati");
+      }],
+      [/^of ([\d.,]+) (items?)(?: · (\d+) active filters?)?$/, function (m) {
+        return "di " + m[1] + " " + items(m[1], "elemento", "elementi") +
+          (m[3] ? " · " + m[3] + (m[3] === "1" ? " filtro attivo" : " filtri attivi") : "");
+      }],
+      [/^([\d.,]+) of ([\d.,]+) (items?)$/, function (m) {
+        return m[1] + " di " + m[2] + " " + items(m[2], "elemento", "elementi");
+      }],
+      [/^([\d.,]+) items?$/, function (m) { return m[1] + " " + items(m[1], "elemento", "elementi"); }],
+      [/^([\d.,]+) files?$/, function (m) { return m[1] + " file"; }],
+      [/^([\d.,]+) volumes?$/, function (m) { return m[1] + " " + items(m[1], "volume", "volumi"); }],
+      [/^([\d.,]+) complete$/, function (m) { return m[1] + " " + items(m[1], "completo", "completi"); }],
+      [/^([\d.,]+) served$/, function (m) { return m[1] + " serviti"; }],
+      [/^([\d.,]+) planned$/, function (m) { return m[1] + " " + items(m[1], "pianificato", "pianificati"); }],
+      [/^([\d.,]+) ready$/, function (m) { return m[1] + " " + items(m[1], "pronto", "pronti"); }],
+      [/^([\d.,]+) selected(?: · (.+))?$/, function (m) {
+        return m[1] + " selezionati" + (m[2] ? " · " + m[2] : "");
+      }],
+      [/^([\d.,]+) jobs?$/, function (m) { return m[1] + " job"; }],
+      [/^([\d.,]+) pieces?$/, function (m) { return m[1] + " " + items(m[1], "pezzo", "pezzi"); }],
+      [/^([\d.,]+) live$/, function (m) { return m[1] + " attive"; }],
+      [/^([\d.,]+) in parallel$/, function (m) { return m[1] + " in parallelo"; }],
+      [/^([\d.,]+) parallel$/, function (m) { return m[1] + " in parallelo"; }],
+      [/^([\d.,]+) total$/, function (m) { return m[1] + " totale"; }],
+      [/^([\d.,]+) queued$/, function (m) { return m[1] + " in coda"; }],
+      [/^([\d.,]+) running · ([\d.,]+) queued$/, function (m) {
+        return m[1] + " in esecuzione · " + m[2] + " in coda";
+      }],
+      [/^([\d.,]+) pending$/, function (m) { return m[1] + " " + items(m[1], "in attesa", "in attesa"); }],
+      [/^([\d.,]+) started$/, function (m) { return m[1] + " avviate"; }],
+      [/^([\d.,]+) ok · ([\d.,]+) failed$/, function (m) {
+        return m[1] + " ok · " + m[2] + " falliti";
+      }],
+      [/^([\d.,]+) parsed · ([\d.,]+) rejected$/, function (m) {
+        return m[1] + " analizzati · " + m[2] + " rifiutati";
+      }],
+      [/^([\d.,]+) tried · ([\d.,]+) ok · ([\d.,]+) failed$/, function (m) {
+        return m[1] + " tentati · " + m[2] + " ok · " + m[3] + " falliti";
+      }],
+      [/^([\d.,]+) added · ([\d.,]+) renewed · ([\d.,]+) removed$/, function (m) {
+        return m[1] + " aggiunti · " + m[2] + " rinnovati · " + m[3] + " rimossi";
+      }],
+      [/^([\d.,]+) · ([\d.,]+) mapped · ([\d.,]+) direct$/, function (m) {
+        return m[1] + " · " + m[2] + " mappati · " + m[3] + " dirette";
+      }],
+      [/^([\d.,]+) unreachable · ([\d.,]+) gateway missing$/, function (m) {
+        return m[1] + " irraggiungibili · " + m[2] + " gateway assente";
+      }],
+      [/^([\d.,]+) items? · ([\d.,]+) complete$/, function (m) {
+        return m[1] + " " + items(m[1], "elemento", "elementi") + " · " + m[2] + " " + items(m[2], "completo", "completi");
+      }],
+      [/^(.+) served$/, function (m) { return m[1] + " serviti"; }],
+      [/^· Pending proposals: ([\d.,]+) · Documents: ([\d.,]+)$/, function (m) {
+        return "· Proposte in attesa: " + m[1] + " · Documenti: " + m[2];
+      }],
+      [/^Budget (core|extended|optional)$/, function (m) {
+        return "Budget " + { core: "base", extended: "esteso", optional: "opzionale" }[m[1]];
+      }],
+      [/^(model|dataset|software|manual) · (core|extended|optional)$/, function (m) {
+        const kind = { model: "modello", dataset: "dataset", software: "software", manual: "manuale" }[m[1]];
+        const tier = { core: "base", extended: "esteso", optional: "opzionale" }[m[2]];
+        return kind + " · " + tier;
+      }],
+      [/^(model|dataset|software|manual) \/ (core|extended|optional)$/, function (m) {
+        const kind = { model: "modello", dataset: "dataset", software: "software", manual: "manuale" }[m[1]];
+        const tier = { core: "base", extended: "esteso", optional: "opzionale" }[m[2]];
+        return kind + " / " + tier;
+      }],
+      [/^(.+) · ([^·]+) · (core|extended|optional)$/, function (m) {
+        return m[1] + " · " + m[2] + " · " + { core: "base", extended: "esteso", optional: "opzionale" }[m[3]];
+      }],
+      [/^([\d.,]+) started · ([\d.,]+) stopped$/, function (m) {
+        return m[1] + " avviate · " + m[2] + " ferme";
+      }],
+      [/^([\d.,]+) connected · ([\d.,]+) left$/, function (m) {
+        return m[1] + " connessi · " + m[2] + " rimasti";
+      }],
+      [/^([\d.,]+) verified · ([\d.,]+) failed$/, function (m) {
+        return m[1] + " verificati · " + m[2] + " falliti";
+      }],
+      [/^([\d.,]+) receive · ([\d.,]+) malformed · ([\d.,]+) disk$/, function (m) {
+        return m[1] + " ricevuti · " + m[2] + " malformati · " + m[3] + " disco";
+      }],
+      [/^(.+) down · (.+) up$/, function (m) { return m[1] + " giù · " + m[2] + " su"; }],
+      [/^([\d.,]+) \/ ([\d.,]+) published$/, function (m) {
+        return m[1] + " / " + m[2] + " " + items(m[2], "pubblicato", "pubblicati");
+      }],
+      [/^([\d.,]+) \/ ([\d.,]+) variants$/, function (m) {
+        return m[1] + " / " + m[2] + " varianti";
+      }],
+      [/^(docs|download|verify|import|scan) · ([\s\S]+)$/, function (m) {
+        const kind = { docs: "documentazione", download: "download", verify: "verifica", import: "import", scan: "scansione" }[m[1]];
+        return kind + " · " + m[2];
+      }],
+      [/^(done|failed|cancelled|queued|running|paused|stale) · ([\d.,]+) \/ ([\d.,]+) (items?)$/, function (m) {
+        const status = { done: "completato", failed: "non riuscito", cancelled: "annullato", queued: "in coda", running: "in esecuzione", paused: "in pausa", stale: "obsoleto" }[m[1]];
+        return status + " · " + m[2] + " / " + m[3] + " " + items(m[3], "elemento", "elementi");
+      }],
+      [/^(done|failed|cancelled|queued|running|paused|stale) · ([\s\S]+)$/, function (m) {
+        const status = { done: "completato", failed: "non riuscito", cancelled: "annullato", queued: "in coda", running: "in esecuzione", paused: "in pausa", stale: "obsoleto" }[m[1]];
+        return status + " · " + m[2];
+      }],
+      [/^([\d.,]+) active filters?$/, function (m) { return m[1] + (m[1] === "1" ? " filtro attivo" : " filtri attivi"); }],
+      [/^([\d.,]+)% complete$/, function (m) { return m[1] + "% completato"; }],
+      [/^updated ([\s\S]+)$/, function (m) { return "aggiornato " + m[1]; }],
+      [/^Open (.+)$/, function (m) { return "Apri " + m[1]; }],
+      [/^Download (.+)$/, function (m) { return "Scarica " + m[1]; }],
+      [/^Volume completion (.+)$/, function (m) { return "Completamento del volume " + m[1]; }],
+      [/^Sharing ([^·]+) · session active$/, function (m) { return "Condivisione " + m[1] + " · sessione attiva"; }],
+      [/^Sharing ([^·]+) · opted in$/, function (m) { return "Condivisione " + m[1] + " · adesione attiva"; }],
+      [/^([\s\S]+) · (core|extended|optional)$/, function (m) {
+        const tier = { core: "base", extended: "esteso", optional: "opzionale" }[m[2]];
+        return m[1] + " · " + tier;
+      }],
+    ];
+    for (let i = 0; i < rules.length; i++) {
+      const match = rules[i][0].exec(text);
+      if (match) return rules[i][1](match);
+    }
+    return null;
+  }
+
+  function translateText(value, usePhrases) {
+    const raw = String(value == null ? "" : value);
+    if (lang !== "it" || !raw) return raw;
+    const parts = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
+    const body = parts ? parts[2] : raw;
+    if (!body) return raw;
+    const dict = i18nDict();
+    if (!dict) return raw;
+    const normalized = body.replace(/\s+/g, " ").trim();
+    let translated = dict[normalized];
+    if (translated == null) translated = itPattern(normalized, dict);
+    if (translated == null && usePhrases && phraseCache) {
+      translated = normalized.replace(phraseCache.regex, function (match) {
+        return phraseCache.dict[match] || match;
+      });
+    }
+    if (translated == null || translated === body || translated === normalized) return raw;
+    return (parts ? parts[1] : "") + translated + (parts ? parts[3] : "");
+  }
+
+  function translatableParent(node) {
+    const parent = node && node.parentElement;
+    if (!parent) return null;
+    if (parent.closest("script, style, pre, code, textarea, .tag, .repo, .vol, [data-no-i18n]")) return null;
+    return parent;
+  }
+
+  function localizeTextNode(node) {
+    if (!node || node.nodeType !== 3) return;
+    if (!translatableParent(node)) return;
+    const current = node.nodeValue;
+    if (lang !== "it") {
+      if (textLast.has(node) && textLast.get(node) === current) {
+        const source = textSource.get(node);
+        textSource.delete(node);
+        textLast.delete(node);
+        if (source != null) node.nodeValue = source;
+      }
+      return;
+    }
+    if (textLast.has(node) && textLast.get(node) === current) return;
+    textSource.set(node, current);
+    const translated = translateText(current);
+    if (translated !== current) {
+      textLast.set(node, translated);
+      node.nodeValue = translated;
+    } else {
+      textLast.delete(node);
+    }
+  }
+
+  function localizeAttr(el, name) {
+    if (!el || el.nodeType !== 1 || I18N_ATTRS.indexOf(name) === -1) return;
+    if (el.closest("script, style, pre, code, .tag, .repo, .vol, [data-no-i18n]")) return;
+    const current = el.getAttribute(name);
+    if (current == null) return;
+    let last = attrLast.get(el);
+    if (lang !== "it") {
+      if (last && last[name] === current) {
+        const source = attrSource.get(el);
+        if (source && source[name] != null) el.setAttribute(name, source[name]);
+        if (last) delete last[name];
+        if (last && !Object.keys(last).length) attrLast.delete(el);
+        if (source && !Object.keys(source).length) attrSource.delete(el);
+      }
+      return;
+    }
+    if (last && last[name] === current) return;
+    const source = attrSource.get(el) || {};
+    source[name] = current;
+    attrSource.set(el, source);
+    const translated = translateText(current);
+    last = last || {};
+    if (translated !== current) {
+      last[name] = translated;
+      attrLast.set(el, last);
+      el.setAttribute(name, translated);
+    } else if (last) {
+      delete last[name];
+      if (!Object.keys(last).length) attrLast.delete(el);
+    }
+  }
+
+  function localizeNode(root) {
+    if (!root) return;
+    if (root.nodeType === 3) {
+      localizeTextNode(root);
+      return;
+    }
+    if (root.nodeType !== 1) return;
+    if (lang === "it") {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      let node = walker.nextNode();
+      while (node) {
+        localizeTextNode(node);
+        node = walker.nextNode();
+      }
+    } else {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      let node = walker.nextNode();
+      while (node) {
+        localizeTextNode(node);
+        node = walker.nextNode();
+      }
+    }
+    if (root.nodeType === 1) {
+      I18N_ATTRS.forEach(function (name) { localizeAttr(root, name); });
+      const nodes = root.querySelectorAll("*");
+      for (let i = 0; i < nodes.length; i++) {
+        I18N_ATTRS.forEach(function (name) { localizeAttr(nodes[i], name); });
+      }
+    }
+  }
+
+  function installI18nObserver() {
+    if (typeof MutationObserver !== "function" || i18nObserver) return;
+    i18nObserver = new MutationObserver(function (mutations) {
+      if (lang !== "it") return;
+      mutations.forEach(function (mutation) {
+        if (mutation.type === "characterData") {
+          localizeTextNode(mutation.target);
+        } else if (mutation.type === "attributes") {
+          localizeAttr(mutation.target, mutation.attributeName);
+        } else {
+          for (let i = 0; i < mutation.addedNodes.length; i++) {
+            localizeNode(mutation.addedNodes[i]);
+          }
+        }
+      });
+    });
+    i18nObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: I18N_ATTRS,
+    });
+  }
+
+  function paintLangSwitch() {
+    $$("#langSwitch [data-lang]").forEach(function (button) {
+      const active = button.dataset.lang === lang;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.classList.toggle("is-active", active);
+    });
+    const group = $("#langSwitch");
+    if (group) group.setAttribute("aria-label", lang === "it" ? "Lingua" : "Language");
+  }
+
+  function applyLanguage(next) {
+    lang = next === "it" ? "it" : "en";
+    try {
+      localStorage.setItem(LANG_KEY, lang);
+    } catch (err) {
+      /* storage may be disabled */
+    }
+    phraseCache = null;
+    document.documentElement.lang = lang;
+    document.title = lang === "it"
+      ? "Arca — l'arca offline per i modelli AI"
+      : "Arca — the offline ark for AI models";
+    const description = document.querySelector('meta[name="description"]');
+    if (description) {
+      description.setAttribute("content", lang === "it"
+        ? "Arca: un archivio locale in sola lettura per modelli AI, dataset e software. L'arca offline per i modelli AI."
+        : "Arca: a local read-only store for AI models, datasets and software. The offline ark for AI models.");
+    }
+    buildPhraseCache();
+    paintLangSwitch();
+    localizeNode(document.body);
+    if (catalogLoaded) {
+      updateMeta();
+      paintHealth();
+      renderCatalog();
+    }
+    if (admin.ready) renderAdmin();
+  }
+
+  function initI18n() {
+    installI18nObserver();
+    document.addEventListener("click", function (event) {
+      const button = event.target.closest ? event.target.closest("[data-lang]") : null;
+      if (!button) return;
+      event.preventDefault();
+      if (button.dataset.lang !== lang) applyLanguage(button.dataset.lang);
+    });
+    applyLanguage(lang);
+  }
+
+  function t(value) {
+    return translateText(value, true);
+  }
+
+  /* ------------------------------------------------------------------------
      Formatting
      ------------------------------------------------------------------------ */
 
@@ -5077,26 +5539,30 @@
     });
   }
 
+  function uiLocale() {
+    return lang === "it" ? "it-IT" : "en-US";
+  }
+
   function fmtNum(value) {
     const n = Number(value) || 0;
-    return n.toLocaleString("en-US");
+    return n.toLocaleString(uiLocale());
   }
 
   function fmtBytes(value) {
     const n = Number(value) || 0;
     if (n >= 1e12) {
-      return (n / 1e12).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " TB";
+      return (n / 1e12).toLocaleString(uiLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " TB";
     }
     if (n >= 1e9) {
-      return (n / 1e9).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " GB";
+      return (n / 1e9).toLocaleString(uiLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " GB";
     }
     if (n >= 1e6) {
-      return (n / 1e6).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " MB";
+      return (n / 1e6).toLocaleString(uiLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " MB";
     }
     if (n >= 1e3) {
-      return (n / 1e3).toLocaleString("en-US", { maximumFractionDigits: 0 }) + " KB";
+      return (n / 1e3).toLocaleString(uiLocale(), { maximumFractionDigits: 0 }) + " KB";
     }
-    return n.toLocaleString("en-US") + " B";
+    return n.toLocaleString(uiLocale()) + " B";
   }
 
   function fmtDate(value) {
@@ -5104,7 +5570,7 @@
     const date = new Date(value);
     if (isNaN(date.getTime())) return String(value);
     try {
-      return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(date);
+      return new Intl.DateTimeFormat(uiLocale(), { dateStyle: "medium", timeStyle: "short" }).format(date);
     } catch (err) {
       return String(value);
     }

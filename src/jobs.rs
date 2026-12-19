@@ -954,38 +954,44 @@ impl JobManager {
     }
 
     async fn run_docs(self: &Arc<Self>, job: &Job) -> Outcome {
-        let total = job.item_ids.len();
+        let langs = doc_langs(&job.params);
+        let total = job.item_ids.len() * langs.len();
         let mut proposals = Vec::new();
         let mut errors = Vec::new();
-        for (index, item_id) in job.item_ids.iter().enumerate() {
-            self.update(&job.id, |entry| {
-                entry.stage = format!("documentation {}/{}", index + 1, total);
-                entry.message = item_id.clone();
-                entry.progress = Some(Progress {
-                    done: index,
-                    total,
-                    unit: "items".to_string(),
-                    bytes_done: 0,
-                    bytes_total: 0,
+        let mut done = 0usize;
+        for item_id in &job.item_ids {
+            for lang in &langs {
+                self.update(&job.id, |entry| {
+                    entry.stage = format!("documentation {}/{} ({lang})", done + 1, total);
+                    entry.message = item_id.clone();
+                    entry.progress = Some(Progress {
+                        done,
+                        total,
+                        unit: "variants".to_string(),
+                        bytes_done: 0,
+                        bytes_total: 0,
+                    });
                 });
-            });
-            let control = self.control.read().await.clone();
-            let archive = self.index.read().await.clone();
-            match docs::generate(&control, &self.config, &archive, item_id).await {
-                Ok(proposal) => proposals.push(json!({
-                    "item_id": proposal.item_id,
-                    "proposal_id": proposal.id,
-                    "status": proposal.status,
-                    "warnings": proposal.validation.get("warnings").cloned().unwrap_or(json!([])),
-                })),
-                Err(err) => errors.push(format!("{item_id}: {err:#}")),
+                let control = self.control.read().await.clone();
+                let archive = self.index.read().await.clone();
+                match docs::generate(&control, &self.config, &archive, item_id, lang).await {
+                    Ok(proposal) => proposals.push(json!({
+                        "item_id": proposal.item_id,
+                        "proposal_id": proposal.id,
+                        "lang": proposal.lang,
+                        "status": proposal.status,
+                        "warnings": proposal.validation.get("warnings").cloned().unwrap_or(json!([])),
+                    })),
+                    Err(err) => errors.push(format!("{item_id} [{lang}]: {err:#}")),
+                }
+                done += 1;
             }
         }
         self.update(&job.id, |entry| {
             entry.progress = Some(Progress {
                 done: total,
                 total,
-                unit: "items".to_string(),
+                unit: "variants".to_string(),
                 bytes_done: 0,
                 bytes_total: 0,
             });
@@ -997,6 +1003,7 @@ impl JobManager {
             "proposals": proposals,
             "errors": errors,
             "generated": proposals.len(),
+            "langs": langs,
         }))
     }
 
@@ -1402,6 +1409,11 @@ impl JobManager {
             return;
         }
         let archive = self.index.read().await.clone();
+        let langs = if control.docs.languages.is_empty() {
+            vec!["en".to_string()]
+        } else {
+            control.docs.languages.clone()
+        };
         let already: Vec<String> = self
             .lock()
             .iter()
@@ -1419,7 +1431,11 @@ impl JobManager {
             if already.contains(id) {
                 continue;
             }
-            if docs::get_doc(&self.config, id).is_some() {
+            if langs.iter().all(|lang| {
+                docs::published_langs(&self.config, id)
+                    .iter()
+                    .any(|published| published == lang)
+            }) {
                 continue;
             }
             if archive
@@ -1436,7 +1452,7 @@ impl JobManager {
         if let Err(err) = self.enqueue(
             "docs",
             ids.clone(),
-            json!({ "auto": true }),
+            json!({ "auto": true, "langs": langs }),
             Some("Automatic documentation".to_string()),
         ) {
             warn!("automatic documentation not queued: {err:#}");
@@ -1495,6 +1511,26 @@ fn import_stage(phase: &str) -> &'static str {
 
 fn param_bool(params: &Value, key: &str) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn doc_langs(params: &Value) -> Vec<String> {
+    let mut langs: Vec<String> = params
+        .get("langs")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(docs::normalize_lang)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    docs::dedupe_langs(&mut langs);
+    if langs.is_empty() {
+        langs.push("en".to_string());
+    }
+    langs
 }
 
 fn append_log(path: &Path, text: &str) {

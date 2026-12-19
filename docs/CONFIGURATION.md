@@ -414,9 +414,18 @@ state/
     <id>.json        staged documentation proposals
   docs/
     <item-id>/
-      docs.json      approved document
-      docs.md        rendered Markdown
+      docs.json      approved English document (historical name)
+      docs.md        rendered English Markdown
+      docs.it.json   approved Italian document
+      docs.it.md     rendered Italian Markdown
 ```
+
+English keeps the historical `docs.json` and `docs.md` names. Other languages
+use `docs.<lang>.json` and `docs.<lang>.md`. A document without a `lang` field
+is treated as English, so archives created before 0.3.0 remain readable. The
+`docs.languages` setting chooses the variants generated automatically; the
+admin console can select languages per manual generation and approves each
+variant independently.
 
 `control.json` can contain provider API keys. It is separate from the archive
 and should be protected and backed up as sensitive configuration. The admin
