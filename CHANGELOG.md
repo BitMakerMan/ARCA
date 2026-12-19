@@ -43,7 +43,8 @@ version number is chosen at the release gate described in `RELEASE.md`.
 - **Release plan**: `RELEASE.md` defines the Arca Local, Trust, Share and Public
   phases, gates, test matrix, risk register and sign-off checklist.
 - **aarch64 CI check**: pull requests cross-build the Raspberry Pi target,
-  verify the resulting ELF architecture, and run `--version` under emulation.
+  verify the resulting ELF architecture, and run `--version` on a native arm64
+  runner.
 
 ### Fixed
 

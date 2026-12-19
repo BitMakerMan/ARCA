@@ -165,8 +165,8 @@ Current gaps to close or accept before the first release:
   SHA-256 plus a draft review is the current integrity story; say so plainly.
 - The release workflow depends on the GitHub-hosted runner and Docker for the
   aarch64 cross build. Record the image/tool versions in the release issue.
-- The aarch64 smoke test runs under emulation, not on a physical Pi. Hardware
-  evidence is a separate gate.
+- The aarch64 smoke test runs on a native arm64 runner, not on a physical Pi.
+  Hardware evidence is a separate gate.
 
 Resolved in the packaging change:
 
@@ -221,8 +221,8 @@ Resolved in the packaging change:
   - passes a controlled power-loss test and `fsck`;
   - is monitored with SMART and temperatures during the run.
 - The aarch64 artifact is built in CI, and at least a smoke test (`--version`)
-  runs under emulation; `info` on a fixture and a real Pi run are part of the
-  hardware gate.
+  runs on a native arm64 runner; `info` on a fixture and a real Pi run are part
+  of the hardware gate.
 - The x86_64 artifact is built on Ubuntu 22.04 (glibc 2.35), and the release
   workflow fails if either Linux binary requires glibc above 2.36 (Raspberry Pi
   OS Bookworm and Debian 12). A runner image upgrade cannot silently raise the
@@ -325,7 +325,7 @@ Before Arca Share is supported:
 | fmt, clippy, unit/integration tests | CI | CI | cross build; smoke test | manual | Every PR / release |
 | Release build | CI | CI | CI | manual | Every release |
 | Installer dry run and syntax | n/a | manual | manual | manual | Every packaging change |
-| Clean install, service, health | n/a | manual | emulated/manual | manual | Every release |
+| Clean install, service, health | n/a | manual | native runner/manual | manual | Every release |
 | Upgrade, rollback, uninstall | n/a | manual | manual | manual | Every release |
 | Mount guard (mounted/unmounted) | n/a | manual | manual | manual | Every release |
 | Reboot with disk | n/a | VM/manual | manual | manual | Every release |
@@ -370,7 +370,7 @@ IP addresses when they identify a private network.
 | R5 | Supply-chain compromise via dependencies or CI actions | Arbitrary code in a release | `Cargo.lock`, `cargo deny`, SHA-pinned actions, pinned fuzz tool, draft review, checksums | Mitigated; dependency advisories remain |
 | R6 | Sharing without a Trust layer accepts tampered content | Users serve or consume bad models | Sharing off by default; Trust layer required before Arca Share; verification and quarantine design | Open, gated |
 | R7 | No external security audit | Unknown vulnerabilities | Internal review, fuzzing, probes, documented residual risks; no 100% claim | Accepted |
-| R8 | aarch64 artifact not exercised on real hardware | Broken Pi release | Cross build, emulated smoke, real Pi gate; do not claim hardware validation without it | Open |
+| R8 | aarch64 artifact not exercised on real hardware | Broken Pi release | Cross build, native arm64 smoke, real Pi gate; do not claim hardware validation without it | Open |
 | R9 | Admin token stored in `sessionStorage` or query strings | Token leakage via XSS, history, logs | CSP, no token in logs, TLS, short-lived sessions (future), header preference | Residual |
 | R10 | No global rate limiting | Resource exhaustion on a LAN or proxy | Reverse proxy/firewall limits; document; consider later | Accepted for Local |
 | R11 | Known dependency advisories (`ringbuf`, `chrono`) | Potential denial of service or correctness issue | `deny.toml` reasons, monitor upstream, expiry/review date | Accepted with review |

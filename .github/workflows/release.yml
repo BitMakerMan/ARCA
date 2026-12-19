@@ -72,9 +72,6 @@ jobs:
       - name: Build
         run: cross build --locked --release --target aarch64-unknown-linux-gnu
 
-      - name: Smoke test under emulation
-        run: cross run --locked --release --target aarch64-unknown-linux-gnu -- --version
-
       - name: Package
         shell: bash
         run: |
@@ -101,6 +98,28 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
           if-no-files-found: error
+
+  # Execute the exact packaged binary on a native arm64 runner. QEMU is not
+  # used because it can hang on multithreaded binaries.
+  linux-aarch64-smoke:
+    name: Linux aarch64 native smoke
+    needs: linux-aarch64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-aarch64
+          path: dist
+
+      - name: Verify checksum and run
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c ./*.tar.gz.sha256
+          tar -xzf ./*-aarch64-unknown-linux-gnu.tar.gz arcad
+          ./arcad --version
 
   windows-x86_64:
     name: Windows x86_64
@@ -168,7 +187,7 @@ jobs:
 
   draft-release:
     name: Draft release
-    needs: [linux-x86_64, linux-aarch64, windows-x86_64, installer]
+    needs: [linux-x86_64, linux-aarch64, linux-aarch64-smoke, windows-x86_64, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

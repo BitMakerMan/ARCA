@@ -78,8 +78,32 @@ jobs:
       - name: Check binary
         run: readelf -h target/aarch64-unknown-linux-gnu/release/arcad | grep -q AArch64
 
-      - name: Smoke test under emulation
-        run: cross run --locked --release --target aarch64-unknown-linux-gnu -- --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arcad-aarch64
+          path: target/aarch64-unknown-linux-gnu/release/arcad
+          if-no-files-found: error
+
+  # QEMU (cross run) can hang on a multithreaded binary, including this one.
+  # Run the cross-built artifact on a native arm64 runner instead, so the
+  # exact release-style binary is exercised without emulation.
+  aarch64-smoke:
+    name: aarch64 native smoke
+    needs: aarch64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: arcad-aarch64
+          path: bin
+
+      - name: Run version smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x bin/arcad
+          bin/arcad --version
 
   fuzz:
     name: fuzz (${{ matrix.target }})
