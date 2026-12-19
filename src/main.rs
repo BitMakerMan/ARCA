@@ -251,6 +251,18 @@ enum ShareCommand {
         #[arg(long, value_delimiter = ',')]
         id: Vec<String>,
     },
+    /// Re-probe reachability for active sharing sessions
+    Reprobe {
+        /// Only these items (comma-separated); default: all active sessions
+        #[arg(long, value_delimiter = ',')]
+        id: Vec<String>,
+    },
+    /// Delete active reachability mappings without stopping sessions
+    Cleanup {
+        /// Only these items (comma-separated); default: all active sessions
+        #[arg(long, value_delimiter = ',')]
+        id: Vec<String>,
+    },
     /// Fetch metadata for an info hash or magnet and download the item
     Download {
         /// 40-hex v1 info hash or a magnet URI with xt=urn:btih:
@@ -832,6 +844,20 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
                 std::process::exit(1);
             }
         }
+        ShareCommand::Reprobe { id } => {
+            let ids = if id.is_empty() { None } else { Some(id) };
+            let path = manager.state_dir_path().join("sharing.reprobe");
+            write_share_signal(&path, ids.as_deref())?;
+            println!("Re-probe requested: {}", path.display());
+            println!("A foreground `arcad share start` will act within a second.");
+        }
+        ShareCommand::Cleanup { id } => {
+            let ids = if id.is_empty() { None } else { Some(id) };
+            let path = manager.state_dir_path().join("sharing.cleanup");
+            write_share_signal(&path, ids.as_deref())?;
+            println!("Cleanup requested: {}", path.display());
+            println!("A foreground `arcad share start` will act within a second.");
+        }
         ShareCommand::Download { input, id, target } => {
             let report = manager.download_metadata(&input, &id, &target).await?;
             println!(
@@ -842,32 +868,9 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
                 "Download: {} -> {} (info hash {})",
                 report.id, report.target, report.info_hash
             );
-            let stop_path = manager.state_dir_path().join("sharing.stop");
-            let _ = std::fs::remove_file(&stop_path);
             println!();
             println!("Sharing foreground running. Press Ctrl+C or run `arcad share stop` to stop.");
-            let mut tick = tokio::time::interval(Duration::from_millis(500));
-            loop {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {
-                        println!("\nStopping sharing sessions...");
-                        let _ = manager.stop(None);
-                        break;
-                    }
-                    _ = tick.tick() => {
-                        if stop_path.exists() {
-                            let _ = std::fs::remove_file(&stop_path);
-                            println!("Stop requested: stopping sharing sessions...");
-                            let _ = manager.stop(None);
-                            break;
-                        }
-                        if manager.status().sessions.is_empty() {
-                            println!("All sharing sessions finished.");
-                            break;
-                        }
-                    }
-                }
-            }
+            run_sharing_foreground(&manager).await;
             print_sharing_status(&manager.status());
         }
         ShareCommand::Stop => {
@@ -884,8 +887,6 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
         }
         ShareCommand::Start { id } => {
             let requested = if id.is_empty() { None } else { Some(id) };
-            let stop_path = manager.state_dir_path().join("sharing.stop");
-            let _ = std::fs::remove_file(&stop_path);
             let results = manager.start(requested).await?;
             for result in &results {
                 if result.started {
@@ -899,32 +900,78 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
             }
             println!();
             println!("Sharing foreground running. Press Ctrl+C or run `arcad share stop` to stop.");
-            let mut tick = tokio::time::interval(Duration::from_millis(500));
-            loop {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {
-                        println!("\nStopping sharing sessions...");
-                        let _ = manager.stop(None);
-                        break;
-                    }
-                    _ = tick.tick() => {
-                        if stop_path.exists() {
-                            let _ = std::fs::remove_file(&stop_path);
-                            println!("Stop requested: stopping sharing sessions...");
-                            let _ = manager.stop(None);
-                            break;
-                        }
-                        if manager.status().sessions.is_empty() {
-                            println!("All sharing sessions finished.");
-                            break;
-                        }
-                    }
-                }
-            }
+            run_sharing_foreground(&manager).await;
             print_sharing_status(&manager.status());
         }
     }
     Ok(())
+}
+
+async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManager) {
+    let stop_path = manager.state_dir_path().join("sharing.stop");
+    let reprobe_path = manager.state_dir_path().join("sharing.reprobe");
+    let cleanup_path = manager.state_dir_path().join("sharing.cleanup");
+    for path in [&stop_path, &reprobe_path, &cleanup_path] {
+        let _ = std::fs::remove_file(path);
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("\nStopping sharing sessions...");
+                let _ = manager.stop(None);
+                break;
+            }
+            _ = tick.tick() => {
+                if stop_path.exists() {
+                    let _ = std::fs::remove_file(&stop_path);
+                    println!("Stop requested: stopping sharing sessions...");
+                    let _ = manager.stop(None);
+                    break;
+                }
+                if reprobe_path.exists() {
+                    let ids = read_share_signal(&reprobe_path);
+                    let _ = std::fs::remove_file(&reprobe_path);
+                    let count = manager.reprobe_reachability(ids);
+                    println!("Re-probed reachability for {count} session(s).");
+                }
+                if cleanup_path.exists() {
+                    let ids = read_share_signal(&cleanup_path);
+                    let _ = std::fs::remove_file(&cleanup_path);
+                    let count = manager.cleanup_reachability(ids);
+                    println!("Cleaned up reachability for {count} session(s).");
+                }
+                if manager.status().sessions.is_empty() {
+                    println!("All sharing sessions finished.");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn write_share_signal(path: &Path, ids: Option<&[String]>) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = ids.map(|ids| ids.join("\n")).unwrap_or_default();
+    std::fs::write(path, body)?;
+    Ok(())
+}
+
+fn read_share_signal(path: &Path) -> Option<Vec<String>> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let ids: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        None
+    } else {
+        Some(ids)
+    }
 }
 
 fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
@@ -1009,6 +1056,44 @@ fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
         human_bytes(metadata.metadata_bytes),
         metadata.parsed_pieces,
         metadata.parse_rejections
+    );
+    let reachability = &status.reachability;
+    println!(
+        "Reach:   {} · wide={} · ipv6={} · reason={}",
+        if reachability.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        reachability.wide,
+        reachability.ipv6,
+        reachability.reason.as_deref().unwrap_or("none")
+    );
+    if !reachability.sessions.is_empty() {
+        for session in &reachability.sessions {
+            println!(
+                "  {}  ipv4={}  ipv6={}  external={}",
+                session.id,
+                session.view.ipv4,
+                session.view.ipv6_state,
+                if session.view.external_present {
+                    "present"
+                } else {
+                    "none"
+                }
+            );
+        }
+    }
+    let mapping = &reachability.mapping;
+    println!(
+        "Mapping: {} add ok / {} failed · {} renew ok / {} failed · {} delete ok / {} failed · {} conflicts",
+        mapping.add_succeeded,
+        mapping.add_failed,
+        mapping.renew_succeeded,
+        mapping.renew_failed,
+        mapping.delete_succeeded,
+        mapping.delete_failed,
+        mapping.conflicts
     );
 }
 

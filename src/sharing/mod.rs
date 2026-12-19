@@ -3,6 +3,7 @@
 pub mod manager;
 pub mod metadata;
 pub mod piece;
+pub mod reachability;
 pub mod runtime;
 pub mod session;
 pub mod state;

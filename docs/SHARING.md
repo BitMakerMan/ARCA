@@ -35,6 +35,9 @@ enabled = false
 `require` fails closed: Arca never downgrades to plaintext. MSE/PE is
 obfuscation, **not** authentication or anonymity.
 
+Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
+`[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
+
 ## Per-item opt-in
 
 Opt-in lives in `state/sharing.json` (versioned schema 1, written atomically)

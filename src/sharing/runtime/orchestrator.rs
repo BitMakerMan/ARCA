@@ -8,6 +8,7 @@ use crate::metainfo::{
     Metainfo, MetainfoStats, PrepareOptions, PrepareResult,
 };
 use crate::sharing::piece::{resolve_item_root, PieceMap, ResumeBitmap};
+use crate::sharing::reachability::ReachabilityHandle;
 use crate::sharing::session::{SessionConfig, SessionKey, SwarmSession};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashMap;
@@ -39,6 +40,7 @@ pub struct SessionHandle {
     control: Arc<AtomicU8>,
     notify: Arc<Notify>,
     progress: Arc<SessionProgress>,
+    reachability: Option<Arc<ReachabilityHandle>>,
     join: JoinHandle<SessionOutcome>,
 }
 
@@ -57,6 +59,10 @@ impl SessionHandle {
 
     pub fn progress(&self) -> SessionProgressSnapshot {
         self.progress.snapshot()
+    }
+
+    pub fn reachability(&self) -> Option<&ReachabilityHandle> {
+        self.reachability.as_deref()
     }
 
     pub fn pause(&self) -> Result<()> {
@@ -228,11 +234,27 @@ impl SharingRuntime {
     }
 
     pub fn start_download(&self, request: SessionRequest) -> Result<SessionHandle> {
-        self.start(request, ShareMode::Download)
+        self.start(request, ShareMode::Download, None)
+    }
+
+    pub fn start_download_with_reachability(
+        &self,
+        request: SessionRequest,
+        reachability: Option<Arc<ReachabilityHandle>>,
+    ) -> Result<SessionHandle> {
+        self.start(request, ShareMode::Download, reachability)
     }
 
     pub fn start_seed(&self, request: SessionRequest) -> Result<SessionHandle> {
-        self.start(request, ShareMode::Seed)
+        self.start(request, ShareMode::Seed, None)
+    }
+
+    pub fn start_seed_with_reachability(
+        &self,
+        request: SessionRequest,
+        reachability: Option<Arc<ReachabilityHandle>>,
+    ) -> Result<SessionHandle> {
+        self.start(request, ShareMode::Seed, reachability)
     }
 
     pub fn start_metadata_download(
@@ -335,11 +357,17 @@ impl SharingRuntime {
             control,
             notify,
             prepared,
+            None,
             true,
         )
     }
 
-    fn start(&self, request: SessionRequest, mode: ShareMode) -> Result<SessionHandle> {
+    fn start(
+        &self,
+        request: SessionRequest,
+        mode: ShareMode,
+        reachability: Option<Arc<ReachabilityHandle>>,
+    ) -> Result<SessionHandle> {
         let SessionRequest {
             root,
             lock,
@@ -396,6 +424,7 @@ impl SharingRuntime {
             control,
             notify,
             prepared,
+            reachability,
             false,
         )
     }
@@ -416,6 +445,7 @@ impl SharingRuntime {
         control: Arc<AtomicU8>,
         notify: Arc<Notify>,
         prepared: Prepared,
+        reachability: Option<Arc<ReachabilityHandle>>,
         provisional: bool,
     ) -> Result<SessionHandle> {
         let session_config = self.limits.bounded_session(session);
@@ -490,6 +520,7 @@ impl SharingRuntime {
             download_rate: self.limits.download_rate_bytes,
             stats: self.stats.clone(),
             progress: progress.clone(),
+            reachability: reachability.clone(),
         };
         let guard = RegistryGuard {
             registry: self.registry.clone(),
@@ -509,6 +540,7 @@ impl SharingRuntime {
             control,
             notify,
             progress,
+            reachability,
             join,
         })
     }

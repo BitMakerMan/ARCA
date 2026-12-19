@@ -56,6 +56,14 @@ pub fn router() -> Router<AppState> {
         .route("/sharing/cancel", post(sharing_cancel))
         .route("/sharing/resume", post(sharing_resume))
         .route("/sharing/backfill", post(sharing_backfill))
+        .route(
+            "/sharing/reachability/reprobe",
+            post(sharing_reachability_reprobe),
+        )
+        .route(
+            "/sharing/reachability/cleanup",
+            post(sharing_reachability_cleanup),
+        )
 }
 
 fn ok(value: Value) -> Response {
@@ -1326,6 +1334,30 @@ async fn sharing_backfill(State(state): State<AppState>, Json(body): Json<Value>
         Ok(Err(err)) => bad(format!("{err:#}")),
         Err(err) => internal(format!("backfill task failed: {err}")),
     }
+}
+
+async fn sharing_reachability_reprobe(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let count = state.jobs.sharing_reachability_reprobe(share_ids(&body));
+    ok(json!({
+        "ok": true,
+        "reprobed": count,
+        "sharing": state.jobs.sharing_status(),
+    }))
+}
+
+async fn sharing_reachability_cleanup(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let count = state.jobs.sharing_reachability_cleanup(share_ids(&body));
+    ok(json!({
+        "ok": true,
+        "cleaned": count,
+        "sharing": state.jobs.sharing_status(),
+    }))
 }
 
 #[cfg(test)]

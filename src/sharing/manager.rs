@@ -6,6 +6,11 @@ use crate::sharing::metadata::{
     fetch_metadata_from_endpoints, parse_info_dict, parse_info_hash, MetadataStats,
     MetadataStatsSnapshot,
 };
+use crate::sharing::reachability::{
+    MappingBuilder, MappingMetrics, MappingMetricsSnapshot, ReachabilityHandle, ReachabilityPolicy,
+    ReachabilityStats, ReachabilityStatsSnapshot, ReachabilityTargets, ReachabilityView,
+    SystemMappingBuilder,
+};
 use crate::sharing::runtime::{
     CombinedEndpoints, LiveEndpoints, ProvisionalSessionRequest, RuntimeLimits,
     RuntimeStatsSnapshot, SessionHandle, SessionOutcome, SessionProgressSnapshot, SessionRequest,
@@ -55,6 +60,25 @@ pub struct SharingStatus {
     pub sessions: Vec<ShareSessionStatus>,
     pub stats: RuntimeStatsSnapshot,
     pub metadata: MetadataStatsSnapshot,
+    pub reachability: ReachabilityReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReachabilityReport {
+    pub enabled: bool,
+    pub wide: bool,
+    pub ipv6: String,
+    pub reason: Option<String>,
+    pub sessions: Vec<SessionReachabilityStatus>,
+    pub stats: ReachabilityStatsSnapshot,
+    pub mapping: MappingMetricsSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionReachabilityStatus {
+    pub id: String,
+    #[serde(flatten)]
+    pub view: ReachabilityView,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,16 +101,28 @@ pub struct SharingManager {
     state: Mutex<SharingState>,
     handles: Mutex<HashMap<String, SessionHandle>>,
     metadata_stats: MetadataStats,
+    reachability_policy: ReachabilityPolicy,
+    reachability_builder: Arc<dyn MappingBuilder>,
+    reachability_stats: Arc<ReachabilityStats>,
+    mapping_metrics: Arc<MappingMetrics>,
 }
 
 impl SharingManager {
     pub fn new(config: Arc<Config>) -> Result<Arc<Self>> {
+        Self::new_with_builder(config, Arc::new(SystemMappingBuilder::default()))
+    }
+
+    pub(crate) fn new_with_builder(
+        config: Arc<Config>,
+        reachability_builder: Arc<dyn MappingBuilder>,
+    ) -> Result<Arc<Self>> {
         let state_dir = config.state_dir().to_path_buf();
         let state = SharingState::load(&state_dir)?;
         let runtime = SharingRuntime::new(limits_from_config(&config));
         for item in state.enabled_items() {
             runtime.opt_in(item.id);
         }
+        let reachability_policy = policy_from_config(&config);
         Ok(Arc::new(Self {
             config,
             state_dir,
@@ -94,6 +130,10 @@ impl SharingManager {
             state: Mutex::new(state),
             handles: Mutex::new(HashMap::new()),
             metadata_stats: MetadataStats::new(),
+            reachability_policy,
+            reachability_builder,
+            reachability_stats: Arc::new(ReachabilityStats::default()),
+            mapping_metrics: Arc::new(MappingMetrics::default()),
         }))
     }
 
@@ -106,6 +146,7 @@ impl SharingManager {
                 tracing::warn!("sharing disabled: cannot load state: {error:#}");
                 let state_dir = config.state_dir().to_path_buf();
                 let runtime = SharingRuntime::new(limits_from_config(&config));
+                let reachability_policy = policy_from_config(&config);
                 Arc::new(Self {
                     config,
                     state_dir,
@@ -113,6 +154,10 @@ impl SharingManager {
                     state: Mutex::new(SharingState::default()),
                     handles: Mutex::new(HashMap::new()),
                     metadata_stats: MetadataStats::new(),
+                    reachability_policy,
+                    reachability_builder: Arc::new(SystemMappingBuilder::default()),
+                    reachability_stats: Arc::new(ReachabilityStats::default()),
+                    mapping_metrics: Arc::new(MappingMetrics::default()),
                 })
             }
         }
@@ -165,6 +210,29 @@ impl SharingManager {
                 active: handles.contains_key(&item.id),
             })
             .collect();
+        let reachability_sessions = handles
+            .iter()
+            .filter_map(|(id, handle)| {
+                handle
+                    .reachability()
+                    .map(|reachability| SessionReachabilityStatus {
+                        id: id.clone(),
+                        view: reachability.view(),
+                    })
+            })
+            .collect();
+        let reachability = ReachabilityReport {
+            enabled: self.reachability_policy.enabled,
+            wide: self.reachability_policy.wide,
+            ipv6: self.reachability_policy.ipv6.as_str().to_string(),
+            reason: self
+                .reachability_policy
+                .reason_without_targets()
+                .map(|reason| reason.as_str().to_string()),
+            sessions: reachability_sessions,
+            stats: self.reachability_stats.snapshot(),
+            mapping: self.mapping_metrics.snapshot(),
+        };
         SharingStatus {
             enabled: state.enabled,
             state_path: SharingState::path(&self.state_dir).display().to_string(),
@@ -172,7 +240,44 @@ impl SharingManager {
             sessions,
             stats: self.runtime.stats(),
             metadata: self.metadata_stats.snapshot(),
+            reachability,
         }
+    }
+
+    pub fn reachability_policy(&self) -> &ReachabilityPolicy {
+        &self.reachability_policy
+    }
+
+    pub fn reprobe_reachability(&self, requested: Option<Vec<String>>) -> usize {
+        self.reachability_action(requested, |handle| handle.reprobe())
+    }
+
+    pub fn cleanup_reachability(&self, requested: Option<Vec<String>>) -> usize {
+        self.reachability_action(requested, |handle| handle.cleanup())
+    }
+
+    fn reachability_action<F>(&self, requested: Option<Vec<String>>, action: F) -> usize
+    where
+        F: Fn(&ReachabilityHandle) -> bool,
+    {
+        let mut handles = self.handles();
+        handles.retain(|_, handle| !handle.is_finished());
+        let mut count = 0;
+        for (id, handle) in handles.iter() {
+            let selected = requested
+                .as_ref()
+                .map(|ids| ids.iter().any(|wanted| wanted == id))
+                .unwrap_or(true);
+            if !selected {
+                continue;
+            }
+            if let Some(reachability) = handle.reachability() {
+                if action(reachability) {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     pub fn enable(&self, id: &str, mode: ItemMode) -> Result<()> {
@@ -327,6 +432,15 @@ impl SharingManager {
         };
         let connector = Connector::new(transport.clone(), utp);
         let listener = self.bind_listener(&transport).await?;
+        let reachability_targets =
+            ReachabilityTargets::resolve(&self.reachability_policy, listener.as_ref());
+        let reachability = Arc::new(ReachabilityHandle::new(
+            self.reachability_policy.clone(),
+            reachability_targets,
+            Arc::clone(&self.reachability_builder),
+            Arc::clone(&self.reachability_stats),
+            Arc::clone(&self.mapping_metrics),
+        ));
         let endpoints = self.endpoints()?;
         let session = SessionConfig {
             max_peers: sharing.max_connections,
@@ -345,8 +459,12 @@ impl SharingManager {
             read_only: volume.read_only,
         };
         let handle = match mode {
-            ShareMode::Download => self.runtime.start_download(request)?,
-            ShareMode::Seed => self.runtime.start_seed(request)?,
+            ShareMode::Download => self
+                .runtime
+                .start_download_with_reachability(request, Some(reachability))?,
+            ShareMode::Seed => self
+                .runtime
+                .start_seed_with_reachability(request, Some(reachability))?,
         };
         let mut handles = self.handles();
         if handles.contains_key(id) {
@@ -650,6 +768,10 @@ pub struct BackfillSummary {
     pub failures: Vec<String>,
 }
 
+fn policy_from_config(config: &Config) -> ReachabilityPolicy {
+    ReachabilityPolicy::from_config(&config.sharing).unwrap_or_default()
+}
+
 fn limits_from_config(config: &Config) -> RuntimeLimits {
     let sharing = &config.sharing;
     RuntimeLimits {
@@ -715,13 +837,18 @@ mod tests {
         decode_message, encode_data, MetadataMessage, METADATA_PIECE_SIZE,
     };
     use crate::sharing::piece::PieceBitmap;
+    use crate::sharing::reachability::{
+        MappingBuilder, NatPmpAdapter, ProtocolAdapter, ReachabilityPolicy,
+    };
     use crate::sharing::session::encode_bitfield;
     use crate::sharing::transport::connection::{Connection, Limits};
     use crate::sharing::transport::wire::Message;
+    use async_trait::async_trait;
     use sha1::Sha1;
     use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, UdpSocket};
     use tokio::task::JoinHandle;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -843,6 +970,85 @@ mod tests {
         );
         std::fs::write(&path, body).unwrap();
         Config::load(&path).unwrap()
+    }
+
+    fn config_with_reachability(root: &std::path::Path) -> Config {
+        let path = root.join("arca.toml");
+        std::fs::create_dir_all(root.join("archive")).unwrap();
+        let archive = toml_string(&root.join("archive").display().to_string());
+        let body = format!(
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nmode = \"wide\"\nprotocol = \"tcp\"\nencryption = \"disable\"\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n\n[sharing.reachability]\nenabled = true\nprotocols = [\"natpmp\"]\nlease_secs = 3600\nrenew_secs = 1800\nrefresh_secs = 600\n",
+        );
+        std::fs::write(&path, body).unwrap();
+        Config::load(&path).unwrap()
+    }
+
+    struct NatPmpFixtureBuilder {
+        gateway: SocketAddr,
+    }
+
+    #[async_trait]
+    impl MappingBuilder for NatPmpFixtureBuilder {
+        async fn build(&self, _policy: &ReachabilityPolicy) -> Vec<Arc<dyn ProtocolAdapter>> {
+            let adapter = NatPmpAdapter::new(self.gateway, Duration::from_millis(500), 2).unwrap();
+            vec![Arc::new(adapter)]
+        }
+    }
+
+    fn natpmp_map_response(opcode: u8, internal: u16, external: u16, lifetime: u32) -> Vec<u8> {
+        let mut response = vec![0u8; 16];
+        response[1] = 0x80 | opcode;
+        response[8..10].copy_from_slice(&internal.to_be_bytes());
+        response[10..12].copy_from_slice(&external.to_be_bytes());
+        response[12..16].copy_from_slice(&lifetime.to_be_bytes());
+        response
+    }
+
+    fn natpmp_address_response(address: &str) -> Vec<u8> {
+        let mut response = vec![0u8; 12];
+        response[1] = 0x80;
+        response[8..12].copy_from_slice(&address.parse::<std::net::Ipv4Addr>().unwrap().octets());
+        response
+    }
+
+    async fn natpmp_fixture(deletes: Arc<AtomicUsize>) -> (SocketAddr, JoinHandle<()>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let mut buffer = [0u8; 1500];
+            loop {
+                let Ok(Ok((size, peer))) =
+                    tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+                        .await
+                else {
+                    break;
+                };
+                let request = &buffer[..size];
+                if request.len() < 2 {
+                    continue;
+                }
+                let opcode = request[1];
+                let response = if opcode == 0 {
+                    natpmp_address_response("203.0.113.5")
+                } else if opcode == 2 {
+                    if request.len() < 12 {
+                        continue;
+                    }
+                    let internal = u16::from_be_bytes([request[4], request[5]]);
+                    let external = u16::from_be_bytes([request[6], request[7]]);
+                    let lifetime =
+                        u32::from_be_bytes([request[8], request[9], request[10], request[11]]);
+                    if lifetime == 0 {
+                        deletes.fetch_add(1, Ordering::SeqCst);
+                    }
+                    natpmp_map_response(opcode, internal, external, lifetime)
+                } else {
+                    continue;
+                };
+                let _ = socket.send_to(&response, peer).await;
+            }
+        });
+        (address, task)
     }
 
     fn write_lock_for(root: &std::path::Path, id: &str, target: &str) -> Lock {
@@ -1211,8 +1417,66 @@ mod tests {
         .unwrap();
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
         assert_eq!(manager.runtime().active_sessions(), 0);
-        assert!(manager.status().sessions.is_empty());
+        let status = manager.status();
+        assert!(status.sessions.is_empty());
+        assert!(status.reachability.sessions.is_empty());
+        assert_eq!(status.reachability.stats.sessions_started, 0);
+        assert_eq!(status.reachability.mapping.add_succeeded, 0);
         assert!(manager.runtime().is_opted_in("demo"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn reachability_maps_a_real_listener_and_stops() {
+        let root = temp_dir("reachability-e2e");
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let (gateway, fixture) = natpmp_fixture(deletes.clone()).await;
+        let manager = SharingManager::new_with_builder(
+            Arc::new(config_with_reachability(&root)),
+            Arc::new(NatPmpFixtureBuilder { gateway }),
+        )
+        .unwrap();
+        let archive = root.join("archive");
+        write_lock_for(&archive, "demo", "01_modelli/demo");
+        std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        manager.enable("demo", ItemMode::Seed).unwrap();
+
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert!(results[0].started, "{}", results[0].error);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = manager.status();
+            if status
+                .reachability
+                .sessions
+                .iter()
+                .any(|session| session.id == "demo" && session.view.ipv4.state == "mapped")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "reachability did not become mapped: {:?}",
+                status.reachability
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(manager.stop(Some(vec!["demo".to_string()])).unwrap(), 1);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), manager.wait("demo"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, SessionOutcome::Stopped);
+        assert!(deletes.load(Ordering::SeqCst) >= 1);
+        let status = manager.status();
+        assert_eq!(status.reachability.stats.sessions_started, 1);
+        assert_eq!(status.reachability.stats.sessions_stopped, 1);
+        assert!(status.reachability.mapping.add_succeeded >= 1);
+        assert!(status.reachability.mapping.delete_succeeded >= 1);
+        fixture.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 
