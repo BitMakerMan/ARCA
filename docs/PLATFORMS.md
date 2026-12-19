@@ -10,9 +10,9 @@ version numbers.
 
 | Platform | Architecture | Status | Install path | Evidence |
 |---|---|---|---|---|
-| Windows 10/11 | x86_64 | Supported | Release zip; `arcad.exe` portable | CI on `windows-latest`; unit and integration tests; release build |
-| Debian 12+ / Ubuntu 22.04+ | x86_64 | Supported | systemd installer | CI; recorded install, upgrade, mount-guard and uninstall run |
-| Raspberry Pi OS 64-bit Bookworm+ (Pi 4 or newer) | aarch64 | Packaging supported; hardware validation pending | systemd installer | Cross build plus native arm64 `--version` smoke in CI; physical Pi gate open |
+| Windows 10/11 | x86_64 | Supported | Release zip; `arcad.exe` portable | CI on `windows-latest`; 512 tests; release build and live server smoke on 2026-12-19 ([VALIDATION](VALIDATION.md)) |
+| Debian 12+ / Ubuntu 22.04+ | x86_64 | Supported | systemd installer | CI; installer, upgrade, mount-guard and uninstall lifecycle on Ubuntu 24.04.1 on 2026-12-19 ([VALIDATION](VALIDATION.md)) |
+| Raspberry Pi OS 64-bit Bookworm+ (Pi 4 or newer) | aarch64 | Packaging supported; hardware validation pending | systemd installer | Cross build plus native arm64 `--version` smoke in CI; physical Pi gate open ([VALIDATION](VALIDATION.md)) |
 | Other 64-bit Linux with systemd | x86_64 / aarch64 | Expected; not in the test matrix | systemd installer | Community reports only |
 | Windows Server 2016+ | x86_64 | Expected; not in the test matrix | Portable executable | Not tested in CI |
 | macOS | x86_64 / arm64 | Not supported | Build from source only (untested) | No CI, artifact or test matrix |
@@ -37,7 +37,9 @@ Status meanings:
 - The released x86_64 binary requires glibc 2.35 or newer. The release workflow
   fails if either Linux artifact requires glibc above 2.36, so Debian 12 and
   Raspberry Pi OS Bookworm remain compatible. The aarch64 build uses an older
-  cross sysroot.
+  cross sysroot. A binary built locally on a newer distribution can require a
+  newer glibc; use a release asset or the pinned release job for deployment
+  evidence.
 - Alpine/musl and 32-bit userlands are not covered by the published builds.
 - See [INSTALL-LINUX.md](INSTALL-LINUX.md) for the disk layout, mount guard,
   upgrade, backup and uninstall procedures.
@@ -111,6 +113,8 @@ Status meanings:
 
 - [RELEASE.md](../RELEASE.md): phases, gates, test matrix, risk register and
   sign-off checklist.
+- [VALIDATION.md](VALIDATION.md): commands and results recorded on the current
+  release candidate, including the exact gaps.
 - [SECURITY.md](../SECURITY.md): threat model, residual risks and reporting.
 - [INSTALL-LINUX.md](INSTALL-LINUX.md): Linux and Raspberry Pi operations.
 - [packaging/windows/README.md](../packaging/windows/README.md): Windows

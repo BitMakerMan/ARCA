@@ -156,6 +156,15 @@ console stores its own engine settings in `state\control.json`, initialized with
 8 jobs and a 50 GB reserve. The **Engines** tab edits those values, and admin
 jobs use them. If you use both CLI and admin downloads, set both places.
 
+## [sharing]
+
+Sharing has an additive, optional `[sharing]` block. It is disabled by default
+and is not required to archive or serve models. Enabling an item and starting a
+session are separate explicit actions; no listener or discovery traffic starts
+before both. Keys, discovery, reachability, limits and the licence gate are
+documented in [SHARING.md](SHARING.md#configuration). The token and volume rules
+above still apply.
+
 ## [[volumes]]
 
 | Key | Type | Default | Description |

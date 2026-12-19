@@ -48,6 +48,7 @@ user; see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 | `download` | Download Hugging Face items or clone git items. |
 | `verify` | Check lock files for presence and size; optionally re-hash them. |
 | `info` | Show configuration, volumes, admin state, and index totals. |
+| `share` | Opt items into sharing, run foreground sessions, backfill metainfo and download from an info hash. |
 
 ---
 
@@ -472,6 +473,71 @@ status, and index totals. It does not write to the archive.
 
 ```powershell
 .\arcad.exe --config .\config\arca.toml info
+```
+
+---
+
+## share
+
+```text
+arcad.exe share enable <ID> [--mode auto|seed|download] [--accept-license-risk]
+arcad.exe share disable <ID>
+arcad.exe share status
+arcad.exe share start [--id <ID,...>]
+arcad.exe share stop
+arcad.exe share backfill [--id <ID,...>]
+arcad.exe share reprobe [--id <ID,...>]
+arcad.exe share cleanup [--id <ID,...>]
+arcad.exe share download <INFO_HASH|MAGNET> --id <ID> --target <PATH>
+```
+
+Sharing is opt-in, per item and disabled by default. `enable` only records the
+choice in `state/sharing.json`; it does not start a listener, discovery or any
+network traffic. A foreground `start` owns the sessions until `Ctrl+C` or
+`share stop`. The public server remains read-only and sharing never starts with
+it. Configuration and protocol details are in [SHARING.md](SHARING.md).
+
+| Command | Meaning |
+|---|---|
+| `enable` | Persist an opt-in. `--mode auto` (default) seeds when a complete lock exists and downloads otherwise; `seed` and `download` force one direction. |
+| `disable` | Remove the opt-in and stop that item's runtime session. |
+| `status` | Show persisted opt-ins and counts-only runtime state. |
+| `start` | Run opted-in sessions in the foreground; `--id` restricts the set. |
+| `stop` | Ask a foreground `start` to stop within a second. |
+| `backfill` | Derive and persist v1 piece metainfo for complete locks. |
+| `reprobe` | Ask a foreground `start` to re-probe reachability. |
+| `cleanup` | Ask a foreground `start` to delete active reachability mappings. |
+| `download` | Fetch metadata for a v1 info hash or magnet, verify it and download; this explicit command is the opt-in. |
+
+`--id` on `start`, `backfill`, `reprobe` and `cleanup` accepts a comma-separated
+list or repeated flags. `share start` exits non-zero when no session starts;
+`share backfill` exits non-zero when an item reports an error.
+
+### Licence and redistribution gate
+
+`enable` and the admin route evaluate the manifest fields `license`, `gated` and
+`redistributable`. `redistributable = false` is a hard block with no override.
+Gated, conditional, unknown or undeclared items require a per-item
+acknowledgement on a LAN:
+
+```powershell
+.\arcad.exe share enable demo --mode seed --accept-license-risk
+```
+
+Wide mode blocks those items. The acknowledgement is bound to a fingerprint of
+the policy facts, so a licence or redistribution change invalidates it and the
+next start refuses to seed. Download-only opt-in is never refused; `auto` is
+treated as seeding only when a lock and all files are already present. Pickle
+formats add an advisory warning but do not change the decision. The full
+contract, including `409 license_ack_required` and `409 sharing_blocked`, is in
+[SHARING.md](SHARING.md#license-and-redistribution-policy).
+
+```powershell
+.\arcad.exe share enable demo --mode auto
+.\arcad.exe --config .\config\arca.toml share start
+
+# Another terminal asks the foreground session to stop.
+.\arcad.exe --config .\config\arca.toml share stop
 ```
 
 ---

@@ -236,7 +236,8 @@ Resolved in the packaging change:
   must be an accepted risk with an owner and an expiry.
 
 Packaging evidence recorded on 2026-12-19 (Ubuntu 24.04.1 under WSL2, systemd
-255, a loop-mounted ext4 image as the archive disk):
+255, a loop-mounted ext4 image as the archive disk; the full transcript is in
+[docs/VALIDATION.md](docs/VALIDATION.md)):
 
 - `bash -n` and `shellcheck -x` pass for `build.sh`, `install.sh` and
   `uninstall.sh`.
@@ -248,7 +249,8 @@ Packaging evidence recorded on 2026-12-19 (Ubuntu 24.04.1 under WSL2, systemd
 - With the archive unmounted the installer refuses to run, and the installed
   unit reports `ConditionResult=no` and `inactive`; after remounting it becomes
   active again.
-- `systemd-analyze verify` reports no unit errors.
+- `systemd-analyze verify` reports no unit errors; the
+  `systemd-analyze security` score is recorded in `docs/VALIDATION.md`.
 - The uninstaller removes the unit and binary while keeping configuration,
   state and archive.
 - The release bundle layout and per-asset SHA-256 verification were rehearsed
@@ -269,6 +271,9 @@ audit, and the release notes must not imply one.
 - The admin plane is disabled or token-protected on non-loopback binds.
 - Public routes remain read-only.
 - No sharing listener or discovery traffic starts while sharing is disabled.
+- The licence/redistribution policy tests cover the hard block, acknowledgement
+  binding, wide-mode blocking, the download-only bypass and missing manifests;
+  the start path re-checks the policy before seeding.
 - Fuzz targets for wire, metadata, UPnP, NAT-PMP/PCP and path handling have no
   open crash from the release commit.
 - Dependency advisories are triaged; accepted advisories have a reason and an
@@ -287,7 +292,10 @@ audit, and the release notes must not imply one.
 - `docs/INSTALL-LINUX.md` covers disk preparation, mount guard, upgrade,
   backup, uninstall and troubleshooting.
 - `docs/CONFIGURATION.md` covers Linux paths, service operation and tokens.
-- `docs/CLI.md` and `docs/API.md` match the release binary.
+- `docs/CLI.md` and `docs/API.md` match the release binary, including the
+  `share` commands and the licence gate.
+- `docs/VALIDATION.md` records the current candidate, the exact commands and the
+  open hardware gates.
 - `SECURITY.md` lists residual risks and how to report a vulnerability.
 - `CHANGELOG.md` has a dated release section, not only "Unreleased".
 - Release notes are written in English, list known limitations and do not

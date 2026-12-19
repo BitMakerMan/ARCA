@@ -14,7 +14,7 @@ upgrade. Read the script before running it with `sudo`.
 | Platform | Status |
 |---|---|
 | Debian 12+ / Ubuntu 22.04+ x86_64, systemd | Supported |
-| Raspberry Pi OS 64-bit Bookworm or newer (aarch64), systemd | Supported |
+| Raspberry Pi OS 64-bit Bookworm or newer (aarch64), systemd | Supported packaging; physical hardware validation pending |
 | Other 64-bit Linux with systemd | Expected to work; not part of the test matrix |
 | 32-bit ARM (armv7/armv6) | Not supported by the published build; build from source if you accept the limits |
 | Windows | Separate portable `.exe` build |
@@ -449,12 +449,18 @@ is outside the release matrix.
 ## Validation status
 
 The release gate and the exact test matrix are recorded in
-[RELEASE.md](../RELEASE.md). On Linux x86_64 the installer, upgrade, mount guard
-and uninstaller were exercised under systemd with a loop-mounted ext4 disk; the
-aarch64 binary is built and checked in the release workflow. A real Raspberry
-Pi with a 10 TB HDD, a power-loss test and a restore test are release gates, not
-assumptions. Until those runs are recorded, treat Raspberry Pi deployment as
-supported packaging with pending hardware evidence, and keep backups.
+[RELEASE.md](../RELEASE.md). On 2026-12-19 the installer, upgrade, mount guard
+and uninstaller were exercised on Ubuntu 24.04.1 under WSL2 (systemd 255) with a
+loop-mounted ext4 disk: the service passed `/health`, `systemd-analyze verify`
+accepted the unit, the mount guard failed closed with `ConditionResult=no`, and
+uninstall preserved configuration, state and archive. The commands and results
+are in [VALIDATION.md](VALIDATION.md).
+
+The aarch64 artifact is built in CI and the packaged binary runs `--version` on
+a native arm64 runner. A real Raspberry Pi with a 10 TB HDD, a power-loss test,
+a restore test and a 72-hour soak are release gates, not assumptions. Until
+those runs are recorded, treat Raspberry Pi deployment as supported packaging
+with pending hardware evidence, and keep backups.
 
 ## See also
 

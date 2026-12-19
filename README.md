@@ -115,8 +115,9 @@ sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
 The full guide covers disk preparation, ext4, `nofail`, the mount guard, LAN
 and TLS exposure, upgrades, backups and uninstall:
 [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md). The release gates and the
-hardware-validation status are in [RELEASE.md](RELEASE.md). The official
-support matrix, including Windows and unsupported combinations, is in
+hardware-validation status are in [RELEASE.md](RELEASE.md); recorded results
+are in [docs/VALIDATION.md](docs/VALIDATION.md). The official support matrix,
+including Windows and unsupported combinations, is in
 [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## Portable layout
@@ -396,9 +397,10 @@ to start a portable instance. On Windows the binary uses the static CRT and
 does not require the Visual C++ Redistributable. On Linux, use the installer
 above so the service, paths and permissions are created correctly.
 
-Linux and Raspberry Pi packaging is part of the next release candidate; the
-real-hardware validation status is tracked in [RELEASE.md](RELEASE.md). Docker
-packaging and a Windows service installer remain on the roadmap.
+Linux and Raspberry Pi packaging is part of the next release candidate; recorded
+validation is in [docs/VALIDATION.md](docs/VALIDATION.md) and the remaining
+release gates are in [RELEASE.md](RELEASE.md). Docker packaging and a Windows
+service installer remain on the roadmap.
 
 ## Documentation
 
@@ -409,7 +411,8 @@ packaging and a Windows service installer remain on the roadmap.
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | TOML reference, tokens, volumes, budget, state, data layout, operations |
 | [docs/PLATFORMS.md](docs/PLATFORMS.md) | Official Windows, Linux and Raspberry Pi support matrix, branch and version policy |
 | [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md) | Linux and Raspberry Pi installation, HDD setup, systemd, upgrades, backups |
-| [docs/SHARING.md](docs/SHARING.md) | Opt-in sharing operations, discovery and limits |
+| [docs/SHARING.md](docs/SHARING.md) | Opt-in sharing operations, licence guardrails, discovery and limits |
+| [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -417,17 +420,21 @@ packaging and a Windows service installer remain on the roadmap.
 
 ## Status and roadmap
 
-The current code line is **0.2.5** plus the Linux/Raspberry Pi packaging work
-described in [RELEASE.md](RELEASE.md). It includes the empty-start portable
-layout, manifest and lock contracts, native Hugging Face downloads, local import
-and archive adoption, bulk import from a read-only source scan, multi-volume
-serving, the Hugging Face-compatible API, the read-only public server, the admin
-console, job queue, documentation pipeline, the folder browser, and an opt-in
-sharing runtime.
+The current code line is **0.2.5** plus the Linux/Raspberry Pi packaging and
+licence-guardrail work described in [RELEASE.md](RELEASE.md). It includes the
+empty-start portable layout, manifest and lock contracts, native Hugging Face
+downloads, local import and archive adoption, bulk import from a read-only
+source scan, multi-volume serving, the Hugging Face-compatible API, the
+read-only public server, the admin console, job queue, documentation pipeline,
+the folder browser, and an opt-in sharing runtime with manifest-based
+redistribution guardrails.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
-[docs/PLATFORMS.md](docs/PLATFORMS.md).
+[docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation on commit
+`671fa02` is in [docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64
+and the native arm64 smoke pass; the physical Raspberry Pi, 10 TB disk,
+power-loss, restore and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 

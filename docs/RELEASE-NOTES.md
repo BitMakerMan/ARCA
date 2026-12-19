@@ -1,9 +1,11 @@
-# Release notes — sharing hardening
+# Release notes — sharing hardening and platform packaging
 
-These notes describe the hardening work on the `feat/sharing-hardening` branch.
-The crate version stays **0.2.5**: the work is additive and does not change the
-manifest schema, public-plane routes, existing command semantics or protocol
-behaviour, so no semver bump is required.
+These notes describe the hardening and Linux/Raspberry Pi packaging work on the
+`release/linux-packaging` branch, open as pull request #12. The crate version
+remains **0.2.5** in the tree; the release number is chosen at the gate in
+[`RELEASE.md`](../RELEASE.md). The work keeps the manifest schema, public-plane
+routes and protocol behaviour unchanged. The sharing opt-in path gains the
+licence gate described below; download-only opt-in remains open.
 
 ## What shipped
 
@@ -22,8 +24,24 @@ behaviour, so no semver bump is required.
 - **Observability**: `GET /api/admin/sharing/metrics` exposes a fixed 12-signal,
   counts-only OpenMetrics document with bounded labels and a 100-series cap.
   The existing admin status JSON is unchanged.
+- **Licence and redistribution guardrails**: `share enable` and the admin route
+  evaluate the manifest `license`, `gated` and `redistributable` fields.
+  `redistributable = false` is a hard block. Gated, conditional, unknown and
+  undeclared items require a fingerprinted per-item acknowledgement on a LAN and
+  are blocked in wide mode. The start path re-checks the policy before seeding;
+  download-only opt-in is never refused. See
+  [`SHARING.md`](SHARING.md#license-and-redistribution-policy).
+- **Linux and Raspberry Pi packaging**: a systemd installer and uninstaller, a
+  dedicated `arca` account, a hardened unit with a mount guard, an absolute-path
+  configuration example, and `INSTALL-LINUX.md` covering ext4, `nofail`, LAN/TLS
+  exposure, upgrades, backups and uninstall. The tag-driven release workflow
+  builds Windows x86_64, Linux x86_64 and Linux aarch64, produces an installer
+  bundle, per-asset SHA-256 files and `SHA256SUMS`, and creates a draft release
+  for two-person review.
 - **Evidence**: the gate report is in
-  [`specs/sharing-hardening/release-gate.md`](../specs/sharing-hardening/release-gate.md).
+  [`specs/sharing-hardening/release-gate.md`](../specs/sharing-hardening/release-gate.md);
+  the final command-and-result record is in
+  [`VALIDATION.md`](VALIDATION.md).
 
 ## Operator surface
 
@@ -66,6 +84,12 @@ python3 tools/soak/run_soak.py --duration 1800 --peers 128 --sessions 16 --out t
 
 # Crash/restart matrix (Linux + Docker for mapping points)
 python3 tools/crash/run_crash.py --out tools/crash/results
+
+# Linux installer lifecycle (systemd and a disposable ext4 mount)
+sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
+systemctl is-active arcad
+curl -fsS http://127.0.0.1:8080/health
+sudo ./packaging/linux/uninstall.sh
 ```
 
 ## Evidence locations
@@ -76,6 +100,7 @@ python3 tools/crash/run_crash.py --out tools/crash/results
   and `.timeseries.json`.
 - Crash matrix: `tools/crash/results/crash-20261218T034951Z.json`.
 - Release gate report: `specs/sharing-hardening/release-gate.md`.
+- Final Windows, Linux, aarch64 and sharing validation: `docs/VALIDATION.md`.
 
 ## Known limitations
 
@@ -91,5 +116,11 @@ python3 tools/crash/run_crash.py --out tools/crash/results
   required cell.
 - The soak and crash harnesses run on a single Linux host/loopback and Docker
   bridge networks, not a real WAN.
-- Packaging (Docker/Linux image, Windows service) and new protocol features
-  remain out of scope.
+- A physical Raspberry Pi 4 with a 10 TB HDD, a power-loss test, a restore test
+  and a 72-hour soak were not available. The systemd packaging is supported;
+  Raspberry Pi hardware validation remains an open release gate.
+- A Windows service installer, MSI/MSIX, Docker images, a second UI language and
+  new protocol features remain out of scope for this release candidate.
+- The security scope is the sharing stack and the supply chain, not a full
+  external audit. Release assets are checksummed but not cryptographically
+  signed.

@@ -63,6 +63,13 @@ version number is chosen at the release gate described in `RELEASE.md`.
 - **Windows packaging notes**: `packaging/windows/README.md` documents the
   portable executable as the supported Windows path and the requirements for a
   future service installer.
+- **Validation record**: `docs/VALIDATION.md` records the 2026-12-19 checks on
+  Windows 11, Ubuntu 24.04.1 under WSL2, the installer lifecycle, the aarch64 CI
+  build and the sharing stack, including the Raspberry Pi hardware, power-loss,
+  restore and long-soak gaps that remain open.
+- **Sharing CLI reference**: `docs/CLI.md` documents every `share` subcommand,
+  `--accept-license-risk`, and the boundary between download-only opt-in and
+  seeding.
 
 ### Changed
 
@@ -71,6 +78,10 @@ version number is chosen at the release gate described in `RELEASE.md`.
   and redistribution facts plus warnings for opted-in items.
 - `build.ps1` now uses `cargo build --locked`, matching `build.sh` and the
   committed `Cargo.lock`.
+- `README.md`, `PLAN.md`, `docs/PLATFORMS.md`, `docs/INSTALL-LINUX.md`,
+  `docs/CONFIGURATION.md`, `docs/RELEASE-NOTES.md` and the Windows packaging
+  notes now share the same validation date and distinguish packaging support
+  from physical Raspberry Pi validation.
 
 ### Fixed
 
