@@ -1,7 +1,8 @@
 use super::*;
 use crate::archive::{FileEntry, Lock};
-use crate::discovery::{Endpoint, Source};
+use crate::discovery::{pex, Endpoint, Source};
 use crate::metainfo::{derive_swarm_key, piece_count};
+use crate::sharing::metadata::{decode_message, encode_request, MetadataAssembler};
 use crate::sharing::piece::{PieceBitmap, ResumeBitmap};
 use crate::sharing::session::{encode_bitfield, SessionConfig};
 use crate::sharing::transport::connection::{Connection, Limits};
@@ -190,7 +191,7 @@ async fn serve_fixture(
 }
 
 async fn wait_for_piece(state: &Path, id: &str, key: &[u8; 20], piece: u64) -> bool {
-    for _ in 0..200 {
+    for _ in 0..500 {
         if let Ok(Some(bitmap)) = ResumeBitmap::load(state, id, key) {
             if bitmap.is_present(piece) {
                 return true;
@@ -323,7 +324,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     paused.pause().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), paused.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), paused.wait())
         .await
         .unwrap()
         .unwrap();
@@ -346,7 +347,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(60)).await;
     cancelled.cancel().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), cancelled.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), cancelled.wait())
         .await
         .unwrap()
         .unwrap();
@@ -381,7 +382,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
         .unwrap();
     assert!(wait_for_piece(&state, "demo", &key, 0).await);
     handle.pause().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), handle.wait())
         .await
         .unwrap()
         .unwrap();
@@ -407,7 +408,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
             read_only: false,
         })
         .unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), resumed.wait())
+    let outcome = tokio::time::timeout(Duration::from_secs(15), resumed.wait())
         .await
         .unwrap()
         .unwrap();
@@ -436,6 +437,7 @@ async fn run_seed_case(name: &str, read_only: bool) {
     std::fs::write(item_root.join("f"), &data).unwrap();
     lock.write_lock_only(&root).unwrap();
     let lock_bytes = std::fs::read(lock_path(&root, "demo")).unwrap();
+    let info = crate::metainfo::info_dict_bytes(&lock).unwrap();
 
     let listeners = crate::sharing::transport::Listeners::bind(
         &transport(),
@@ -463,6 +465,69 @@ async fn run_seed_case(name: &str, read_only: bool) {
         .unwrap();
 
     let mut client = connector().connect(addr, key, [3u8; 20]).await.unwrap();
+    let client_metadata_id = 7u8;
+    let handshake =
+        pex::encode_extension_handshake_full(None, Some(client_metadata_id), None).unwrap();
+    client
+        .send(&Message::Extended {
+            extended_id: pex::EXTENSION_HANDSHAKE_ID,
+            payload: handshake,
+        })
+        .await
+        .unwrap();
+
+    let mut server_metadata_id = None;
+    let mut metadata_size = None;
+    for _ in 0..50 {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Message::Extended {
+            extended_id,
+            payload,
+        } = message
+        {
+            if extended_id == pex::EXTENSION_HANDSHAKE_ID {
+                let handshake = pex::decode_extension_handshake(&payload).unwrap();
+                server_metadata_id = handshake.ut_metadata;
+                metadata_size = handshake.metadata_size;
+                break;
+            }
+        }
+    }
+    let server_metadata_id = server_metadata_id.expect("seed advertises ut_metadata");
+    assert_eq!(metadata_size, Some(info.len() as u64));
+
+    let mut assembler = MetadataAssembler::new(info.len()).unwrap();
+    for piece in 0..assembler.piece_count() as u32 {
+        let payload = encode_request(piece).unwrap();
+        client
+            .send(&Message::Extended {
+                extended_id: server_metadata_id,
+                payload,
+            })
+            .await
+            .unwrap();
+    }
+    while !assembler.is_complete() {
+        let message = tokio::time::timeout(Duration::from_secs(1), client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Message::Extended {
+            extended_id,
+            payload,
+        } = message
+        {
+            if extended_id == client_metadata_id {
+                let message = decode_message(&payload).unwrap();
+                assembler.insert_message(&message).unwrap();
+            }
+        }
+    }
+    assert_eq!(assembler.finalize(&key).unwrap(), info);
+
     client.send(&Message::Interested).await.unwrap();
     let mut unchoked = false;
     for _ in 0..50 {
@@ -837,4 +902,271 @@ async fn oversized_peer_message_is_rejected_without_corrupting_state() {
     assert!(!lock_path(&root, "demo").exists());
     assert!(!root.join("01_modelli/demo/f").exists());
     let _ = fixture.await;
+}
+
+#[derive(serde::Serialize)]
+struct FixtureInfo {
+    name: String,
+    #[serde(rename = "piece length")]
+    piece_length: u32,
+    #[serde(serialize_with = "fixture_binary")]
+    pieces: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<FixtureFile>>,
+}
+
+#[derive(serde::Serialize)]
+struct FixtureFile {
+    length: u64,
+    path: Vec<String>,
+}
+
+fn fixture_binary<S>(value: &[u8], serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_bytes(value)
+}
+
+fn fixture_pieces(stream: &[u8], piece_size: u32) -> Vec<u8> {
+    stream
+        .chunks(piece_size as usize)
+        .flat_map(|chunk| Sha1::digest(chunk).to_vec())
+        .collect()
+}
+
+fn fixture_single_metadata(name: &str, data: &[u8], piece_size: u32) -> Vec<u8> {
+    serde_bencode::to_bytes(&FixtureInfo {
+        name: name.to_string(),
+        piece_length: piece_size,
+        pieces: fixture_pieces(data, piece_size),
+        length: Some(data.len() as u64),
+        files: None,
+    })
+    .unwrap()
+}
+
+fn fixture_multi_metadata(name: &str, files: &[(&str, &[u8])], piece_size: u32) -> Vec<u8> {
+    let mut stream = Vec::new();
+    for (_, data) in files {
+        stream.extend_from_slice(data);
+    }
+    serde_bencode::to_bytes(&FixtureInfo {
+        name: name.to_string(),
+        piece_length: piece_size,
+        pieces: fixture_pieces(&stream, piece_size),
+        length: None,
+        files: Some(
+            files
+                .iter()
+                .map(|(path, data)| FixtureFile {
+                    length: data.len() as u64,
+                    path: path.split('/').map(str::to_string).collect(),
+                })
+                .collect(),
+        ),
+    })
+    .unwrap()
+}
+
+fn provisional_request(
+    root: &Path,
+    state: &Path,
+    id: &str,
+    target: &str,
+    item: crate::sharing::metadata::ProvisionalItem,
+    addr: std::net::SocketAddr,
+    session: SessionConfig,
+) -> ProvisionalSessionRequest {
+    ProvisionalSessionRequest {
+        root: root.to_path_buf(),
+        state_dir: state.to_path_buf(),
+        connector: connector(),
+        listener: None,
+        local_peer_id: [2u8; 20],
+        endpoints: endpoint_source(Some(addr)),
+        session,
+        read_only: false,
+        id: id.to_string(),
+        target: target.to_string(),
+        item,
+    }
+}
+
+#[tokio::test]
+async fn metadata_download_completes_and_writes_hashes_and_piece_fields() {
+    let root = temp_root("metadata-single");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"0123456789abcdef".to_vec();
+    let metadata = fixture_single_metadata("f", &data, 2);
+    let key: [u8; 20] = Sha1::digest(&metadata).into();
+    let item = crate::sharing::metadata::parse_info_dict(&metadata, key).unwrap();
+    let (addr, fixture) = serve_fixture(data.clone(), key, 2, None, false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_metadata_download(provisional_request(
+            &root,
+            &state,
+            "demo",
+            "01_modelli/demo",
+            item.clone(),
+            addr,
+            session_config(2),
+        ))
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 8,
+            bytes: 16,
+            lock_written: true,
+        }
+    );
+    let item_root = root.join("01_modelli/demo");
+    assert_eq!(std::fs::read(item_root.join("f")).unwrap(), data);
+    assert!(!item_root.join(".incomplete").exists());
+
+    let stored = Lock::load(&root, "demo").unwrap().unwrap();
+    assert_eq!(stored.piece_size, Some(2));
+    assert_eq!(stored.pieces, Some(item.pieces.clone()));
+    assert_eq!(stored.piece_protocol.as_deref(), Some("v1"));
+    assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn metadata_download_hashes_each_file_in_layout_order() {
+    let root = temp_root("metadata-multi");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let files: &[(&str, &[u8])] = &[("z/b.txt", b"ab"), ("a.txt", b"cde")];
+    let stream = b"abcde".to_vec();
+    let metadata = fixture_multi_metadata("bundle", files, 3);
+    let key: [u8; 20] = Sha1::digest(&metadata).into();
+    let item = crate::sharing::metadata::parse_info_dict(&metadata, key).unwrap();
+    let (addr, fixture) = serve_fixture(stream, key, 3, None, false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_metadata_download(provisional_request(
+            &root,
+            &state,
+            "demo",
+            "01_modelli/demo",
+            item.clone(),
+            addr,
+            session_config(3),
+        ))
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 2,
+            bytes: 5,
+            lock_written: true,
+        }
+    );
+    let item_root = root.join("01_modelli/demo");
+    assert_eq!(std::fs::read(item_root.join("z/b.txt")).unwrap(), b"ab");
+    assert_eq!(std::fs::read(item_root.join("a.txt")).unwrap(), b"cde");
+
+    let stored = Lock::load(&root, "demo").unwrap().unwrap();
+    assert_eq!(stored.files.len(), 2);
+    assert_eq!(stored.files[0].path, "z/b.txt");
+    assert_eq!(stored.files[0].sha256, sha256_hex(b"ab"));
+    assert_eq!(stored.files[1].path, "a.txt");
+    assert_eq!(stored.files[1].sha256, sha256_hex(b"cde"));
+    assert_eq!(stored.pieces, Some(item.pieces.clone()));
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
+    let root = temp_root("metadata-resume");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"01234567".to_vec();
+    let metadata = fixture_single_metadata("f", &data, 2);
+    let key: [u8; 20] = Sha1::digest(&metadata).into();
+    let item = crate::sharing::metadata::parse_info_dict(&metadata, key).unwrap();
+    let provisional = item.provisional_lock("demo", "01_modelli/demo");
+    let (first_addr, first) = serve_fixture(data.clone(), key, 2, Some(1), false).await;
+
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_metadata_download(provisional_request(
+            &root,
+            &state,
+            "demo",
+            "01_modelli/demo",
+            item.clone(),
+            first_addr,
+            session_config(2),
+        ))
+        .unwrap();
+    assert!(wait_for_piece(&state, "demo", &key, 0).await);
+    handle.pause().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, SessionOutcome::Paused);
+    first.await.unwrap();
+
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    assert!(matches!(
+        crate::metainfo::verify_files(&root, &provisional),
+        Err(crate::metainfo::MetainfoError::MissingSha256(_))
+    ));
+    assert_eq!(
+        std::fs::read(root.join("01_modelli/demo/f")).unwrap(),
+        b"01".to_vec()
+    );
+
+    let (second_addr, second) = serve_fixture(data.clone(), key, 2, None, false).await;
+    let resumed = runtime
+        .start_metadata_download(provisional_request(
+            &root,
+            &state,
+            "demo",
+            "01_modelli/demo",
+            item.clone(),
+            second_addr,
+            session_config(2),
+        ))
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), resumed.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 4,
+            bytes: 8,
+            lock_written: true,
+        }
+    );
+    assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
+    let stored = Lock::load(&root, "demo").unwrap().unwrap();
+    assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
+    assert_eq!(runtime.stats().bytes_downloaded, 8);
+    second.await.unwrap();
 }

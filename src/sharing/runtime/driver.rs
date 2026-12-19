@@ -5,14 +5,19 @@ use super::{
 use crate::archive::Lock;
 use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
-use crate::sharing::session::{PeerConnection, PeerState, ReceiveOutcome, SwarmSession};
+use crate::sharing::session::{
+    PeerConnection, PeerState, PexOutcome, ReceiveOutcome, SwarmSession,
+};
 use crate::sharing::transport::connection::Connection;
 use crate::sharing::transport::wire::Message;
 use crate::sharing::transport::{Connector, Listeners, TransportConfig};
 use anyhow::{anyhow, Context, Result};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,10 +25,13 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+const FINALIZE_BUFFER: usize = 64 * 1024;
+
 pub(crate) struct DownloadFinalizer {
     root: PathBuf,
     lock: Lock,
     metainfo: Metainfo,
+    provisional: bool,
 }
 
 impl DownloadFinalizer {
@@ -32,16 +40,58 @@ impl DownloadFinalizer {
             root,
             lock,
             metainfo,
+            provisional: false,
         }
     }
 
-    fn write_lock(&self) -> Result<()> {
+    pub(crate) fn new_provisional(root: PathBuf, lock: Lock, metainfo: Metainfo) -> Self {
+        Self {
+            root,
+            lock,
+            metainfo,
+            provisional: true,
+        }
+    }
+
+    fn completed_lock(&self) -> Result<Lock> {
         let mut lock = self.lock.clone();
+        if self.provisional {
+            let item_root = crate::sharing::piece::resolve_item_root(&self.root, &lock.target)?;
+            for file in &mut lock.files {
+                if file.sha256.trim().is_empty() {
+                    let relative =
+                        crate::metainfo::normalize_path(&file.path).with_context(|| {
+                            format!("unsafe path in completion lock: {}", file.path)
+                        })?;
+                    let path = item_root.join(&relative);
+                    file.sha256 = hash_file(&path)
+                        .with_context(|| format!("cannot compute SHA-256 for {relative}"))?;
+                }
+            }
+        }
         lock.piece_size = Some(self.metainfo.piece_size);
         lock.pieces = Some(self.metainfo.pieces.clone());
         lock.piece_protocol = Some(self.metainfo.protocol.clone());
+        Ok(lock)
+    }
+
+    fn write_lock(&self, lock: &Lock) -> Result<()> {
         lock.write_lock_only(&self.root)
     }
+}
+
+fn hash_file(path: &Path) -> Result<String> {
+    let mut handle = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; FINALIZE_BUFFER];
+    loop {
+        let read = handle.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 pub(crate) struct DriverSetup {
@@ -452,7 +502,14 @@ fn finish_download(
     stats: &RuntimeStats,
 ) -> Result<()> {
     let finalizer = finalizer.ok_or_else(|| anyhow!("download session has no finalizer"))?;
-    if let Err(error) = metainfo::verify_files(&finalizer.root, &finalizer.lock)
+    let lock = match finalizer.completed_lock() {
+        Ok(lock) => lock,
+        Err(error) => {
+            stats.disk_error();
+            return Err(error).context("cannot finalize the downloaded files");
+        }
+    };
+    if let Err(error) = metainfo::verify_files(&finalizer.root, &lock)
         .context("downloaded files failed verification")
     {
         stats.piece_failed();
@@ -466,7 +523,7 @@ fn finish_download(
         stats.disk_error();
         return Err(error);
     }
-    if let Err(error) = finalizer.write_lock() {
+    if let Err(error) = finalizer.write_lock(&lock) {
         let _ = session.store().mark_incomplete();
         stats.lock_failed();
         return Err(error).context("cannot write the completion lock");
@@ -778,7 +835,12 @@ async fn handle_message(
             extended_id,
             payload,
         } => {
-            let _ = session.on_extended(peer, extended_id, &payload, now);
+            if let Ok(PexOutcome::Metadata {
+                response: Some(response),
+            }) = session.on_extended(peer, extended_id, &payload, now)
+            {
+                outgoing.push(response);
+            }
         }
         Message::Cancel { .. } | Message::KeepAlive => {}
     }

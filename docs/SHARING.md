@@ -69,6 +69,44 @@ item or import target) is active, and jobs are refused while a sharing session
 for the item/target is active. One item lives on one volume; a read-only
 volume can seed but cannot receive a download or write a lock.
 
+## Downloading a fresh item from metadata
+
+An item that is not present locally can be started from its BitTorrent v1 info
+hash. Supply a 40-hex info hash or a magnet URI carrying `xt=urn:btih:` (hex or
+32-character base32), plus an explicit item id and target:
+
+```console
+arcad share download 0123456789abcdef0123456789abcdef01234567 --id demo --target 01_modelli/demo
+arcad share download "magnet:?xt=urn:btih:...&dn=demo" --id demo --target 01_modelli/demo
+```
+
+- The id must be a safe item id and must not already exist as a lock; the target
+  must be a safe relative path on the first writable volume and must not be used
+  by another lock or active session. Duplicates are refused before any item file
+  is written.
+- This explicit action is the opt-in: it persists the item in
+  `state/sharing.json` with `mode = download` and starts one session in the
+  foreground. Constructing the server or `SharingManager` never starts metadata
+  exchange or sharing by itself; startup stays inert.
+- Arca discovers bounded peers for the info hash, fetches the metadata over
+  `ut_metadata`, verifies SHA-1 against the info hash, parses the v1 info
+  dictionary with strict path checks, then runs the normal runtime download:
+  verified pieces, per-file SHA-256, and the lock written last.
+- A seed session advertises and serves the item's verified v1 info dictionary
+  over `ut_metadata` (16 KiB pieces) only after its SHA-1 matches the prepared
+  swarm key, so other clients can obtain metadata from Arca.
+
+The command prints the metadata byte count, parsed piece count and endpoint
+count, then the live session status. A failed fetch or parse stops before any
+piece is written and leaves no lock, and `Ctrl+C` or `arcad share stop` ends the
+foreground session. `arcad share status` reports counts-only metadata counters
+(fetches started/succeeded/failed, metadata bytes, parsed pieces, parse
+rejections) alongside the existing runtime counters.
+
+Retrying is safe: rerun the same command. Pieces already written are reused from
+the persisted resume bitmap and only missing pieces are requested; a valid lock
+appears only after every file verifies.
+
 ## Running and stopping
 
 ```console
@@ -121,9 +159,40 @@ If `share status` reports verification failures, retry is safe: mismatched
 blocks are discarded and never written. If disk errors persist, the session
 fails without a lock.
 
+## Metadata exchange failure handling and hardening
+
+Metadata is untrusted until the assembled bytes match the requested info hash.
+The phase fails closed: a failed fetch, parse, path check or hash comparison
+never writes item files and never writes a lock. The opt-in persisted by
+`share download` remains so the same command can be retried.
+
+Failure classes and behaviour:
+
+- No peers or no `ut_metadata` peer: the fetch ends with an error before any
+  item file or lock is created.
+- Reject/timeout storms: each piece gets one initial request plus up to three
+  retries, at most eight pieces are in flight, at most three peers are tried,
+  and the whole phase has a 60 s deadline. A peer that rejects or stalls is
+  abandoned and the next peer is tried; if none succeeds the phase fails closed.
+- Oversized advertisement: a `metadata_size` above 16 MiB or a piece count above
+  1024 is rejected without allocating or parsing the metadata.
+- Malformed or inconsistent data: wrong `total_size`, wrong piece length,
+  duplicate pieces, invalid bencode or an assembled SHA-1 mismatch discard the
+  peer's assembly; pieces from different peers are never merged.
+- Unsafe or invalid info dictionary: absolute, parent-traversing, empty,
+  duplicate or case-colliding paths (and inconsistent file/piece sizes) reject
+  the whole metadata before any path is used.
+- Post-metadata failures: the provisional item and resume bitmap are kept and
+  no early lock is written; retry downloads only the missing pieces.
+
+Retrying is safe: rerun `arcad share download` or `arcad share start`. Counts-only
+`Metadata:` counters (started/succeeded/failed, bytes, parsed pieces, parse
+rejections) show the outcome without exposing addresses or contents.
+
 ## qBittorrent interoperability
 
-The required both-directions gate passed with qBittorrent-nox 5.3.1 (image
+The required gate passed in **both directions for both the transport and the
+`ut_metadata` exchange** with qBittorrent-nox **v5.3.1** (image
 `qbittorrentofficial/qbittorrent-nox:latest`) over `tcp+utp` with
 `encryption = prefer`. Reproduce it with:
 
@@ -132,8 +201,32 @@ cargo build
 interop/run_qbittorrent.sh
 ```
 
-The script starts qBittorrent with host networking, adds Arca as a peer with
-`/api/v2/torrents/addPeers`, proves qBittorrent downloads an Arca-shared item,
-then proves Arca downloads an item seeded by qBittorrent. It verifies file
-SHA-256 and the lock-last completion order. Docker is required; the cargo test
-suite remains offline and never depends on Docker.
+The script starts qBittorrent with host networking and runs four phases:
+
+- **A1 transport:** qBittorrent adds the `.torrent` (it already has metadata)
+  and downloads an Arca-shared item.
+- **A2 metadata:** qBittorrent adds only
+  `magnet:?xt=urn:btih:<hash>` (no local metadata), connects to Arca as the only
+  static peer, obtains the info dictionary over `ut_metadata`, then downloads
+  and verifies the content.
+- **B1 transport:** qBittorrent seeds the fixture; Arca starts from a prepared
+  lock and downloads.
+- **B2 metadata:** qBittorrent seeds; Arca has no lock and runs
+  `arcad share download <info-hash> --id demo --target 01_modelli/demo`, fetches
+  the metadata from qBittorrent, downloads, and writes the lock last with
+  per-file SHA-256.
+
+Observed behaviour and quirks:
+
+- qBittorrent sends `ut_metadata` requests on the id Arca advertises and expects
+  responses on the id it advertised in its own extension handshake. Arca records
+  that id per peer and answers there.
+- Metadata is exchanged in BEP 9 16 KiB pieces regardless of the item piece size:
+  the fixture has one 256 KiB content piece but a 139-byte (one-piece) info
+  dictionary.
+- A magnet/info hash plus a static peer is enough for the metadata phase; no
+  tracker or DHT is required.
+- Arca's seed log can report connect/receive errors when qBittorrent disconnects
+  after downloading; these do not affect completion.
+- Docker, the image or host networking being unavailable makes the script exit
+  `2` (blocked). The cargo test suite stays offline and never depends on Docker.

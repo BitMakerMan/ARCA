@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod manager;
+pub mod metadata;
 pub mod piece;
 pub mod runtime;
 pub mod session;
