@@ -52,13 +52,26 @@ where
 }
 
 pub fn derive_swarm_key(lock: &Lock) -> Result<SwarmKey> {
-    let info = encode_info_dict(lock)?;
+    let info = info_dict_bytes(lock)?;
     let digest = Sha1::digest(&info);
     Ok(SwarmKey(digest.into()))
 }
 
+/// Returns the v1 info dictionary for the lock.
+///
+/// Locks completed by a peer download store the exact bytes received from the
+/// swarm. Using them verbatim is required to announce the same infohash on a
+/// re-seed, because a peer may have used a single-file layout, extra keys or a
+/// non-canonical bencoding. Older locks fall back to the canonical encoding
+/// derived from the piece fields.
 pub fn info_dict_bytes(lock: &Lock) -> Result<Vec<u8>> {
-    encode_info_dict(lock)
+    let _ = complete_metainfo(lock)?;
+    match lock.info_dict.as_deref() {
+        Some(raw) => hex::decode(raw).map_err(|_| {
+            MetainfoError::InvalidMetainfo("info dictionary is not valid hex".to_string())
+        }),
+        None => encode_info_dict(lock),
+    }
 }
 
 fn encode_info_dict(lock: &Lock) -> Result<Vec<u8>> {
@@ -153,6 +166,7 @@ mod tests {
             piece_size: Some(262_144),
             pieces: Some(pieces),
             piece_protocol: Some("v1".to_string()),
+            info_dict: None,
         }
     }
 
@@ -213,6 +227,70 @@ mod tests {
             derive_swarm_key(&lock).unwrap().to_hex(),
             "c1799f3ad1ac9c4b7853143c20ae4acffe78946a"
         );
+    }
+
+    #[test]
+    fn stored_raw_info_dict_is_used_verbatim() {
+        let mut lock = single_lock();
+        let piece = hex::decode(ABC_SHA1).unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"d6:lengthi3e4:name4:demo12:piece lengthi262144e6:pieces20:");
+        raw.extend_from_slice(&piece);
+        raw.extend_from_slice(b"7:privatei1ee");
+        lock.info_dict = Some(hex::encode(&raw));
+
+        assert_eq!(info_dict_bytes(&lock).unwrap(), raw);
+        assert_eq!(
+            derive_swarm_key(&lock).unwrap().as_bytes(),
+            &Sha1::digest(&raw)[..]
+        );
+        assert_ne!(
+            derive_swarm_key(&lock).unwrap(),
+            derive_swarm_key(&single_lock()).unwrap()
+        );
+    }
+
+    #[test]
+    fn non_canonical_multi_file_dict_survives_reseed() {
+        let mut lock = complete_lock(
+            "demo",
+            "01_modelli/demo",
+            vec![entry("z/b.txt", 1), entry("a.txt", 1)],
+            vec!["0".repeat(40)],
+        );
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"d5:filesld6:lengthi1e4:pathl1:z5:b.txteed6:lengthi1e4:pathl5:a.txteee4:name4:demo12:piece lengthi262144e6:pieces20:",
+        );
+        raw.extend_from_slice(&[0u8; 20]);
+        raw.push(b'e');
+        lock.info_dict = Some(hex::encode(&raw));
+
+        assert_eq!(info_dict_bytes(&lock).unwrap(), raw);
+        assert_eq!(
+            derive_swarm_key(&lock).unwrap().as_bytes(),
+            &Sha1::digest(&raw)[..]
+        );
+        assert_ne!(
+            derive_swarm_key(&lock).unwrap(),
+            derive_swarm_key(&complete_lock(
+                "demo",
+                "01_modelli/demo",
+                vec![entry("z/b.txt", 1), entry("a.txt", 1)],
+                vec!["0".repeat(40)],
+            ))
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_stored_info_dict_is_refused() {
+        let mut lock = single_lock();
+        lock.info_dict = Some("zz".to_string());
+        assert!(matches!(
+            info_dict_bytes(&lock),
+            Err(MetainfoError::InvalidMetainfo(_))
+        ));
     }
 
     #[test]
@@ -381,6 +459,7 @@ mod tests {
             piece_size: Some(262_144),
             pieces: Some(vec![piece.to_string()]),
             piece_protocol: Some("v1".to_string()),
+            info_dict: None,
         }
     }
 

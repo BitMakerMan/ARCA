@@ -336,6 +336,18 @@ pub fn resume_path(state_dir: &Path, item_id: &str, swarm_key: &[u8; ROOT_BYTES]
     state_dir.join("sharing").join("resume").join(name)
 }
 
+/// Partial-download marker for an item/swarm pair. Keeping it under the state
+/// directory avoids collisions with a torrent file literally named
+/// `.incomplete`.
+pub fn incomplete_path(state_dir: &Path, item_id: &str, swarm_key: &[u8; ROOT_BYTES]) -> PathBuf {
+    let name = format!(
+        "{}-{}.incomplete",
+        hex::encode(item_id.as_bytes()),
+        hex::encode(swarm_key)
+    );
+    state_dir.join("sharing").join("resume").join(name)
+}
+
 fn validate_item_id(item_id: &str) -> Result<()> {
     if item_id.is_empty() || item_id.len() > MAX_ITEM_ID_BYTES {
         return Err(PieceError::InvalidItemId);

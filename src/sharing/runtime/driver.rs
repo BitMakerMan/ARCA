@@ -7,7 +7,7 @@ use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
 use crate::sharing::reachability::ReachabilityHandle;
 use crate::sharing::session::{
-    PeerConnection, PeerState, PexOutcome, ReceiveOutcome, SwarmSession,
+    PeerConnection, PeerState, PexOutcome, ReceiveOutcome, SessionError, SwarmSession,
 };
 use crate::sharing::transport::connection::Connection;
 use crate::sharing::transport::wire::Message;
@@ -73,6 +73,11 @@ impl DownloadFinalizer {
         lock.piece_size = Some(self.metainfo.piece_size);
         lock.pieces = Some(self.metainfo.pieces.clone());
         lock.piece_protocol = Some(self.metainfo.protocol.clone());
+        if lock.info_dict.is_none() {
+            // Persist the exact bytes used to derive the swarm key so that a
+            // later re-seed announces the same infohash.
+            lock.info_dict = Some(hex::encode(metainfo::info_dict_bytes(&lock)?));
+        }
         Ok(lock)
     }
 
@@ -317,7 +322,7 @@ pub(crate) async fn run(
         }
 
         let now = Instant::now();
-        connect_pending(
+        if !connect_pending(
             &mut session,
             &connector,
             local_peer_id,
@@ -327,16 +332,22 @@ pub(crate) async fn run(
             upload_limiter.clone(),
             now,
             &stats,
+            &control,
+            &notify,
         )
-        .await;
+        .await
+        {
+            // A control command arrived while connecting; the top of the loop
+            // turns it into the right outcome without waiting for timeouts.
+            continue;
+        }
         flush_pending(
             &mut session,
             &mut peers,
             &mut download_gate,
             &mut pending,
             now,
-        )
-        .await;
+        );
 
         tokio::select! {
             _ = notify.notified() => {
@@ -353,8 +364,7 @@ pub(crate) async fn run(
                     &mut pending,
                     Instant::now(),
                     &stats,
-                )
-                .await;
+                );
                 update_progress(&session, &progress, "running");
             }
             maybe = event_rx.recv() => {
@@ -368,8 +378,7 @@ pub(crate) async fn run(
                             event,
                             Instant::now(),
                             &stats,
-                        )
-                        .await;
+                        );
                         if let Err(error) = result {
                             outcome = SessionOutcome::Failed {
                                 reason: format!("{error:#}"),
@@ -575,10 +584,12 @@ async fn connect_pending(
     upload_limiter: Option<Arc<RateLimiter>>,
     now: Instant,
     stats: &Arc<RuntimeStats>,
-) {
+    control: &AtomicU8,
+    notify: &Notify,
+) -> bool {
     let capacity = session.config().max_peers.min(max_connections.max(1));
     if peers.len() >= capacity {
-        return;
+        return true;
     }
     let connected: HashSet<SocketAddr> = session.peers().peers().map(|peer| peer.addr).collect();
     let ready = session.discovery().ready(now);
@@ -589,10 +600,22 @@ async fn connect_pending(
         if connected.contains(&endpoint.addr) {
             continue;
         }
-        match session
-            .connect_peer(connector, endpoint.addr, local_peer_id, now)
-            .await
-        {
+        let result = {
+            let attempt = session.connect_peer(connector, endpoint.addr, local_peer_id, now);
+            tokio::pin!(attempt);
+            tokio::select! {
+                result = &mut attempt => result,
+                _ = notify.notified() => {
+                    // Cancelling the connect future closes the socket; the
+                    // session only records an attempt, so no state is lost.
+                    if control_outcome(control).is_some() {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+        };
+        match result {
             Ok(connection) => {
                 spawn_peer(
                     session,
@@ -601,8 +624,7 @@ async fn connect_pending(
                     event_tx,
                     upload_limiter.clone(),
                     stats,
-                )
-                .await;
+                );
             }
             Err(_) => {
                 stats.connect_failed();
@@ -610,6 +632,7 @@ async fn connect_pending(
             }
         }
     }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,13 +657,13 @@ async fn adopt_inbound(
     match session.add_peer(now, addr, peer_key, supports_extensions) {
         Ok(peer) => {
             let connection = PeerConnection::from_connection(peer, addr, connection);
-            spawn_peer(session, connection, peers, event_tx, upload_limiter, stats).await;
+            spawn_peer(session, connection, peers, event_tx, upload_limiter, stats);
         }
         Err(_) => connection.close().await,
     }
 }
 
-async fn spawn_peer(
+fn spawn_peer(
     session: &mut SwarmSession,
     connection: PeerConnection,
     peers: &mut HashMap<PeerId, PeerTask>,
@@ -667,11 +690,11 @@ async fn spawn_peer(
             handle,
         },
     );
-    if let Ok(messages) = session.initial_messages(peer) {
-        for message in messages {
-            if tx.send(message).await.is_err() {
-                break;
-            }
+    let messages = session.initial_messages(peer).unwrap_or_default();
+    for message in messages {
+        if tx.try_send(message).is_err() {
+            drop_peer(session, peers, peer, stats);
+            break;
         }
     }
 }
@@ -730,7 +753,7 @@ async fn peer_loop(
     connection.close().await;
 }
 
-async fn handle_event(
+fn handle_event(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
@@ -741,7 +764,7 @@ async fn handle_event(
 ) -> Result<()> {
     match event {
         PeerEvent::Message { peer, message } => {
-            handle_message(session, peers, peer, message, gate, pending, now, stats).await
+            handle_message(session, peers, peer, message, gate, pending, now, stats)
         }
         PeerEvent::Closed { peer } => {
             if peers.remove(&peer).is_some() {
@@ -753,8 +776,55 @@ async fn handle_event(
     }
 }
 
+fn drop_peer(
+    session: &mut SwarmSession,
+    peers: &mut HashMap<PeerId, PeerTask>,
+    peer: PeerId,
+    stats: &RuntimeStats,
+) {
+    if peers.remove(&peer).is_some() {
+        stats.peer_disconnected();
+    }
+    session.on_peer_disconnected(peer);
+}
+
+fn handle_session_error(
+    session: &mut SwarmSession,
+    peers: &mut HashMap<PeerId, PeerTask>,
+    peer: PeerId,
+    error: SessionError,
+    stats: &RuntimeStats,
+) -> Result<()> {
+    let peer_fault = match &error {
+        SessionError::UnknownPeer
+        | SessionError::PeerBanned
+        | SessionError::InvalidBitfield { .. }
+        | SessionError::InvalidExtension(_) => true,
+        SessionError::Piece(error) => error.is_peer_fault(),
+        _ => false,
+    };
+    if peer_fault {
+        stats.malformed_message();
+        drop_peer(session, peers, peer, stats);
+        Ok(())
+    } else {
+        Err(anyhow!(error.to_string()))
+    }
+}
+
+macro_rules! peer_call {
+    ($session:ident, $peers:ident, $peer:ident, $stats:ident, $expr:expr) => {
+        match $expr {
+            Ok(value) => value,
+            Err(error) => {
+                return handle_session_error($session, $peers, $peer, error, $stats);
+            }
+        }
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn handle_message(
+fn handle_message(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     peer: PeerId,
@@ -767,29 +837,47 @@ async fn handle_message(
     let mut outgoing = Vec::new();
     match message {
         Message::Bitfield { bits } => {
-            outgoing.extend(session.on_bitfield(peer, &bits, now)?);
+            outgoing.extend(peer_call!(
+                session,
+                peers,
+                peer,
+                stats,
+                session.on_bitfield(peer, &bits, now)
+            ));
         }
         Message::Have { piece } => {
-            outgoing.extend(session.on_have(peer, piece, now)?);
+            outgoing.extend(peer_call!(
+                session,
+                peers,
+                peer,
+                stats,
+                session.on_have(peer, piece, now)
+            ));
         }
         Message::Choke => {
-            session.on_choke(peer)?;
+            peer_call!(session, peers, peer, stats, session.on_choke(peer));
         }
         Message::Unchoke => {
-            session.on_unchoke(peer)?;
+            peer_call!(session, peers, peer, stats, session.on_unchoke(peer));
         }
         Message::Interested => {
-            session.on_interested(peer)?;
+            peer_call!(session, peers, peer, stats, session.on_interested(peer));
         }
         Message::NotInterested => {
-            session.on_not_interested(peer)?;
+            peer_call!(session, peers, peer, stats, session.on_not_interested(peer));
         }
         Message::Request {
             index,
             begin,
             length,
         } => {
-            if let Some(response) = session.on_request(peer, index, begin, length)? {
+            if let Some(response) = peer_call!(
+                session,
+                peers,
+                peer,
+                stats,
+                session.on_request(peer, index, begin, length)
+            ) {
                 outgoing.push(response);
             }
         }
@@ -811,8 +899,7 @@ async fn handle_message(
                             begin: cancel.request.begin,
                             length: cancel.request.length,
                         },
-                    )
-                    .await;
+                    );
                 }
             }
             ReceiveOutcome::Mismatch { cancels, .. } => {
@@ -828,13 +915,18 @@ async fn handle_message(
                             begin: cancel.request.begin,
                             length: cancel.request.length,
                         },
-                    )
-                    .await;
+                    );
                 }
             }
             ReceiveOutcome::Rejected { reason } => {
                 stats.disk_error();
                 return Err(anyhow!("local piece store rejected a block: {reason}"));
+            }
+            ReceiveOutcome::PeerFault { reason } => {
+                stats.malformed_message();
+                drop_peer(session, peers, peer, stats);
+                debug_assert!(!reason.is_empty());
+                return Ok(());
             }
             ReceiveOutcome::Incomplete { .. } => {
                 stats.block_received(block.len() as u64);
@@ -844,27 +936,26 @@ async fn handle_message(
         Message::Extended {
             extended_id,
             payload,
-        } => {
-            if let Ok(PexOutcome::Metadata {
+        } => match session.on_extended(peer, extended_id, &payload, now) {
+            Ok(PexOutcome::Metadata {
                 response: Some(response),
-            }) = session.on_extended(peer, extended_id, &payload, now)
-            {
-                outgoing.push(response);
-            }
-        }
+            }) => outgoing.push(response),
+            Ok(_) => {}
+            Err(error) => return handle_session_error(session, peers, peer, error, stats),
+        },
         Message::Cancel { .. } | Message::KeepAlive => {}
     }
 
     if !outgoing.is_empty() {
         for message in outgoing {
-            let _ = send_message(peers, peer, message).await;
+            let _ = send_message(peers, peer, message);
         }
     }
-    dispatch_requests(session, peers, gate, pending, now).await;
+    dispatch_requests(session, peers, gate, pending, now);
     Ok(())
 }
 
-async fn handle_tick(
+fn handle_tick(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
@@ -880,13 +971,10 @@ async fn handle_tick(
         } else {
             Message::Choke
         };
-        let _ = send_message(peers, change.peer, message).await;
+        let _ = send_message(peers, change.peer, message);
     }
     for peer in tick.banned {
-        if peers.remove(&peer).is_some() {
-            session.on_peer_disconnected(peer);
-            stats.peer_disconnected();
-        }
+        drop_peer(session, peers, peer, stats);
     }
     if let Ok(Some(message)) = session.pex_message(now) {
         let extension_peers: Vec<PeerId> = session
@@ -896,13 +984,13 @@ async fn handle_tick(
             .map(|record| record.id)
             .collect();
         for peer in extension_peers {
-            let _ = send_message(peers, peer, message.clone()).await;
+            let _ = send_message(peers, peer, message.clone());
         }
     }
-    dispatch_requests(session, peers, gate, pending, now).await;
+    dispatch_requests(session, peers, gate, pending, now);
 }
 
-async fn dispatch_requests(
+fn dispatch_requests(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
@@ -916,10 +1004,10 @@ async fn dispatch_requests(
             pending.extend(requests);
         }
     }
-    flush_pending(session, peers, gate, pending, now).await;
+    flush_pending(session, peers, gate, pending, now);
 }
 
-async fn flush_pending(
+fn flush_pending(
     session: &mut SwarmSession,
     peers: &mut HashMap<PeerId, PeerTask>,
     gate: &mut DownloadGate,
@@ -937,15 +1025,15 @@ async fn flush_pending(
         let Some((peer, message)) = pending.pop_front() else {
             break;
         };
-        if !send_message(peers, peer, message).await && peers.remove(&peer).is_some() {
+        if !send_message(peers, peer, message) && peers.remove(&peer).is_some() {
             session.on_peer_disconnected(peer);
         }
     }
 }
 
-async fn send_message(peers: &HashMap<PeerId, PeerTask>, peer: PeerId, message: Message) -> bool {
+fn send_message(peers: &HashMap<PeerId, PeerTask>, peer: PeerId, message: Message) -> bool {
     match peers.get(&peer) {
-        Some(task) => task.tx.send(message).await.is_ok(),
+        Some(task) => task.tx.try_send(message).is_ok(),
         None => false,
     }
 }

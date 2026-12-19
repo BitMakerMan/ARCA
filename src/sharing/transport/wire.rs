@@ -304,6 +304,57 @@ where
     Message::decode(body[0], &body[1..])
 }
 
+const READ_CHUNK: usize = 16 * 1024;
+
+/// Reads one peer message while keeping partially received bytes in `buffer`.
+///
+/// Unlike [`read_message`], cancelling the returned future at any await point
+/// does not lose data: bytes already read stay in the caller-owned buffer and
+/// the next call resumes where the previous one stopped. `AsyncReadExt::read`
+/// is cancellation safe, so it is used instead of `read_exact`.
+pub async fn read_message_buffered<R>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    max_size: usize,
+) -> Result<Message>
+where
+    R: AsyncRead + Unpin,
+{
+    loop {
+        if let Some(message) = take_frame(buffer, max_size)? {
+            return Ok(message);
+        }
+        let mut chunk = [0u8; READ_CHUNK];
+        let read = reader
+            .read(&mut chunk)
+            .await
+            .context("cannot read from the peer connection")?;
+        if read == 0 {
+            bail!("peer closed the connection");
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn take_frame(buffer: &mut Vec<u8>, max_size: usize) -> Result<Option<Message>> {
+    if buffer.len() < 4 {
+        return Ok(None);
+    }
+    let length = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
+    if length > MAX_MESSAGE_SIZE || length > max_size {
+        bail!("peer message of {length} bytes exceeds the size limit");
+    }
+    if buffer.len() < 4 + length {
+        return Ok(None);
+    }
+    buffer.drain(..4);
+    if length == 0 {
+        return Ok(Some(Message::KeepAlive));
+    }
+    let body: Vec<u8> = buffer.drain(..length).collect();
+    Ok(Some(Message::decode(body[0], &body[1..])?))
+}
+
 pub fn decode_frame(bytes: &[u8]) -> Result<Message> {
     let message = pex::parse_message(bytes)?;
     Message::decode(message.id, &message.payload)

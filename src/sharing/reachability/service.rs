@@ -210,11 +210,25 @@ fn concrete_ipv4(addr: SocketAddr) -> Option<SocketAddr> {
 fn is_public_ipv4(addr: SocketAddr) -> bool {
     match addr.ip() {
         IpAddr::V4(ip) => {
-            !ip.is_unspecified()
-                && !ip.is_multicast()
-                && !ip.is_loopback()
-                && !ip.is_private()
-                && !ip.is_link_local()
+            if ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+            {
+                return false;
+            }
+            let octets = ip.octets();
+            // Shared address space (RFC 6598), "this network", IETF protocol
+            // assignments, benchmarking and reserved class E are not publicly
+            // reachable either.
+            !((octets[0] == 0)
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                || (octets[0] == 198 && (18..=19).contains(&octets[1]))
+                || octets[0] >= 240)
         }
         IpAddr::V6(_) => false,
     }
@@ -222,7 +236,20 @@ fn is_public_ipv4(addr: SocketAddr) -> bool {
 
 fn usable_ipv6(addr: SocketAddr) -> bool {
     match addr.ip() {
-        IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback(),
+        IpAddr::V6(ip) => {
+            if ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_loopback()
+                || ip.to_ipv4_mapped().is_some()
+            {
+                return false;
+            }
+            let segments = ip.segments();
+            let unique_local = segments[0] & 0xfe00 == 0xfc00;
+            let link_local = segments[0] & 0xffc0 == 0xfe80;
+            let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+            !(unique_local || link_local || documentation)
+        }
         IpAddr::V4(_) => false,
     }
 }
@@ -1339,5 +1366,28 @@ mod tests {
         restarted.stop().await;
         assert_eq!(adapter.adds(), 2);
         assert_eq!(adapter.deletes(), 2);
+    }
+
+    #[test]
+    fn address_classification_excludes_non_public_ranges() {
+        let public = |address: &str| is_public_ipv4(address.parse().unwrap());
+        let usable6 = |address: &str| usable_ipv6(address.parse().unwrap());
+
+        assert!(public("8.8.8.8:6881"));
+        assert!(!public("203.0.113.10:6881"));
+        assert!(!public("100.127.255.254:6881"));
+        assert!(!public("0.1.2.3:6881"));
+        assert!(!public("192.0.0.1:6881"));
+        assert!(!public("198.18.0.1:6881"));
+        assert!(!public("198.19.255.255:6881"));
+        assert!(!public("240.0.0.1:6881"));
+        assert!(!public("255.255.255.255:6881"));
+
+        assert!(usable6("[2001:4860:4860::8888]:6881"));
+        assert!(!usable6("[fc00::1]:6881"));
+        assert!(!usable6("[fd12:3456::1]:6881"));
+        assert!(!usable6("[fe80::1]:6881"));
+        assert!(!usable6("[2001:db8::1]:6881"));
+        assert!(!usable6("[::ffff:8.8.8.8]:6881"));
     }
 }

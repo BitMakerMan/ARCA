@@ -915,22 +915,22 @@ async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManage
         let _ = std::fs::remove_file(path);
     }
     let mut tick = tokio::time::interval(Duration::from_millis(500));
+    // Register the shutdown signals once: rebuilding the futures every loop
+    // iteration can drop a signal delivered between polls.
+    let shutdown = shutdown_requested();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            _ = shutdown_requested() => {
+            _ = &mut shutdown => {
                 println!("\nStopping sharing sessions...");
-                let _ = manager
-                    .stop_and_wait(None, Duration::from_secs(10))
-                    .await;
+                stop_sharing(manager).await;
                 break;
             }
             _ = tick.tick() => {
                 if stop_path.exists() {
                     let _ = std::fs::remove_file(&stop_path);
                     println!("Stop requested: stopping sharing sessions...");
-                    let _ = manager
-                        .stop_and_wait(None, Duration::from_secs(10))
-                        .await;
+                    stop_sharing(manager).await;
                     break;
                 }
                 if reprobe_path.exists() {
@@ -951,6 +951,20 @@ async fn run_sharing_foreground(manager: &crate::sharing::manager::SharingManage
                 }
             }
         }
+    }
+}
+
+async fn stop_sharing(manager: &crate::sharing::manager::SharingManager) {
+    match manager.stop_and_wait(None, Duration::from_secs(10)).await {
+        Ok(report) if !report.timed_out.is_empty() => {
+            eprintln!(
+                "warning: {} sharing session(s) did not stop in time: {}",
+                report.timed_out.len(),
+                report.timed_out.join(", ")
+            );
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("warning: cannot stop sharing sessions: {error:#}"),
     }
 }
 
@@ -1196,6 +1210,7 @@ async fn cmd_serve(
         index_state.clone(),
     );
     jobs.start();
+    let shutdown_jobs = jobs.clone();
 
     let state = AppState {
         config: config.clone(),
@@ -1315,6 +1330,13 @@ async fn cmd_serve(
     .with_graceful_shutdown(shutdown_signal())
     .await
     .context("HTTP server terminated with an error")?;
+    let stalled = shutdown_jobs.shutdown(Duration::from_secs(5)).await;
+    if !stalled.is_empty() {
+        warn!(
+            sessions = %stalled.join(", "),
+            "sharing sessions did not stop before the shutdown timeout"
+        );
+    }
     Ok(())
 }
 

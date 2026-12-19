@@ -60,6 +60,7 @@ fn make_lock(id: &str, target: &str, files: &[(&str, &[u8])], piece_size: u32) -
         piece_size: Some(piece_size),
         pieces: Some(pieces),
         piece_protocol: Some("v1".to_string()),
+        info_dict: None,
     }
 }
 
@@ -329,7 +330,11 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
         .unwrap()
         .unwrap();
     assert_eq!(outcome, SessionOutcome::Paused);
-    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    let key = crate::metainfo::derive_swarm_key(&lock).unwrap();
+    assert!(
+        crate::sharing::piece::bitmap::incomplete_path(&state, "demo", key.as_bytes()).exists()
+    );
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert!(!lock_path(&root, "demo").exists());
 
     let cancelled = runtime
@@ -1040,6 +1045,15 @@ async fn metadata_download_completes_and_writes_hashes_and_piece_fields() {
     assert_eq!(stored.pieces, Some(item.pieces.clone()));
     assert_eq!(stored.piece_protocol.as_deref(), Some("v1"));
     assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    // The completion lock keeps the exact info dictionary received from the
+    // swarm, so a later seed announces the same infohash. The fixture uses a
+    // single-file layout that differs from the canonical multi-file encoding.
+    assert_eq!(
+        stored.info_dict.as_deref(),
+        Some(hex::encode(&metadata).as_str())
+    );
+    assert_eq!(crate::metainfo::info_dict_bytes(&stored).unwrap(), metadata);
+    assert_eq!(swarm_key(&stored), key);
     fixture.await.unwrap();
 }
 
@@ -1129,7 +1143,11 @@ async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
     first.await.unwrap();
 
     assert!(!lock_path(&root, "demo").exists());
-    assert!(root.join("01_modelli/demo/.incomplete").exists());
+    assert!(
+        crate::sharing::piece::bitmap::incomplete_path(&state, "demo", &key).exists(),
+        "the partial marker must live in the state directory"
+    );
+    assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert!(matches!(
         crate::metainfo::verify_files(&root, &provisional),
         Err(crate::metainfo::MetainfoError::MissingSha256(_))
@@ -1166,6 +1184,7 @@ async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
     assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
     let stored = Lock::load(&root, "demo").unwrap().unwrap();
     assert_eq!(stored.files[0].sha256, sha256_hex(&data));
+    assert!(!crate::sharing::piece::bitmap::incomplete_path(&state, "demo", &key).exists());
     assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert_eq!(runtime.stats().bytes_downloaded, 8);
     second.await.unwrap();

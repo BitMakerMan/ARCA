@@ -140,6 +140,36 @@ impl JobManager {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// Stops native jobs and sharing sessions before the process exits.
+    /// Returns the ids of sharing sessions that missed the timeout.
+    pub async fn shutdown(&self, timeout: Duration) -> Vec<String> {
+        {
+            let cancellations = self
+                .cancellations
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            for token in cancellations.values() {
+                token.store(true, Ordering::SeqCst);
+            }
+        }
+        self.notify.notify_waiters();
+        match self.sharing.stop_and_wait(None, timeout).await {
+            Ok(report) => {
+                if !report.timed_out.is_empty() {
+                    warn!(
+                        sessions = %report.timed_out.join(", "),
+                        "sharing shutdown timed out"
+                    );
+                }
+                report.timed_out
+            }
+            Err(error) => {
+                warn!("cannot stop sharing sessions: {error:#}");
+                Vec::new()
+            }
+        }
+    }
+
     fn persist(&self) {
         let jobs = self.lock();
         self.persist_locked(&jobs);

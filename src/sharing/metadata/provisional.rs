@@ -19,6 +19,9 @@ pub struct ProvisionalItem {
     pub layout: CanonicalLayout,
     pub total_bytes: u64,
     pub single_file: bool,
+    /// Original info dictionary bytes, kept verbatim so a re-seed announces
+    /// the same infohash even for non-canonical encodings.
+    pub info_dict: Vec<u8>,
 }
 
 impl ProvisionalItem {
@@ -55,6 +58,7 @@ impl ProvisionalItem {
             piece_size: Some(self.piece_size),
             pieces: Some(self.pieces.clone()),
             piece_protocol: Some(PROTOCOL_V1.to_string()),
+            info_dict: Some(hex::encode(&self.info_dict)),
         }
     }
 }
@@ -172,6 +176,7 @@ pub fn parse_info_dict(metadata: &[u8], info_hash: [u8; 20]) -> Result<Provision
         layout: CanonicalLayout { files, total_bytes },
         total_bytes,
         single_file,
+        info_dict: metadata.to_vec(),
     })
 }
 
