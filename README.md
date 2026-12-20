@@ -512,12 +512,12 @@ flow.
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): the 0.5.0 Windows E2E and 69-check
-browser run plus the full Rust suite, and the earlier 0.4.0 admin run, Linux
-x86_64, Docker interoperability, crash-recovery, native arm64 smoke and 0.3.0
-network-flow records. The physical
-Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak gates remain open
-and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.6.0 Settings browser run and
+release-asset verification, the 0.5.0 Windows E2E and 69-check browser run plus
+the full Rust suite, and the earlier 0.4.0 admin run, Linux x86_64, Docker
+interoperability, crash-recovery, native arm64 smoke and 0.3.0 network-flow
+records. The physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour
+soak gates remain open and are not claimed.
 
 Not implemented yet:
 
