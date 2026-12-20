@@ -3,15 +3,34 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## 0.3.0 - unreleased
+## 0.3.0 - 2026-12-20
 
-Bilingual Italian/English interface and generated documentation. The manifest
-and lock contracts do not change. The public documentation route gains an
+Bilingual Italian/English interface and generated documentation, completed
+sharing administration, and a guided **Add & download** flow. The manifest and
+lock contracts do not change. The public documentation route gains an
 optional language query and an additive response envelope; English-only archives
 remain valid and readable.
 
 ### Added
 
+- **Add & download wizard**: the admin console accepts a Hugging Face model or
+  dataset link (or an `org/model` shorthand, `/tree/<revision>`, `hf.co` links)
+  or a git remote, normalises it, inspects the commit, licence, gated flag and
+  size, shows the manifest diff and budget impact, then applies the change and
+  optionally queues a normal download job. Read-only volumes disable the apply
+  step. The existing JSON manifest editor remains for bulk imports, and the
+  wizard uses the same manifest, lock, hash, budget, licence, backup and audit
+  paths. The manifest form also normalises pasted repository URLs.
+- **Sharing configuration editor**: the Sharing tab edits the raw `[sharing]`
+  TOML block, validates the complete candidate with the startup loader, keeps
+  comments and unrelated sections, writes a timestamped backup, preserves the
+  configuration and backup file permissions, replaces the file after validation
+  and guards the save with the file SHA-256. A restart applies the change.
+- **Sharing download and per-item actions**: fetch metadata from a magnet link
+  or info hash and start a download session from the UI; per-item **Backfill**;
+  persisted **paused** state that survives the session leaving the live list
+  and an `arcad` restart; live peer and endpoint detail (bounded), shown in a
+  new session detail column.
 - **Interface language switch**: English and Italian in the public interface and
   the admin console, with English as the default. The reader's choice is stored
   in the browser and applied to the document title, description, dates and
@@ -34,7 +53,18 @@ remain valid and readable.
   `/api/admin/docs/generate` accepts `langs` or a single `lang`.
 - **Tests**: language aliases, deduplication, legacy proposal compatibility,
   localized Markdown labels, reader fallback, English-only archives, per-language
-  admin status, and fact-pack determinism.
+  admin status, and fact-pack determinism; sharing settings extraction,
+  validation, backup and stale-hash conflicts; paused-state persistence; and
+  browser checks for the wizard, sharing panels, language switch and mobile
+  layout.
+
+### Fixed
+
+- **Listener release after a sharing session**: stopping a session now cancels
+  the uTP dispatcher and waits for the accept task to drop, so TCP and uTP
+  listeners are released before the stop is reported complete. A following
+  session can bind `sharing.listen` without restarting `arcad`. A regression
+  test drops a transport and rebinds the same UDP port.
 
 ## 0.2.6 - 2026-12-19
 

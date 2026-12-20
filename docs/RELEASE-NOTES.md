@@ -1,126 +1,165 @@
-# Release notes — Arca 0.2.6
+# Release notes — Arca 0.3.0
 
-These notes describe the hardening and Linux/Raspberry Pi packaging work in
-Arca 0.2.6. The release keeps the manifest schema, public-plane routes and
-protocol behaviour unchanged. The sharing opt-in path gains the licence gate
-described below; download-only opt-in remains open. The bilingual interface
-remains planned for 0.3.0.
+Arca 0.3.0 delivers the bilingual interface and documentation milestone, the
+completed sharing administration surface, and a guided **Add & download** flow
+in the admin console. The manifest, lock and wire contracts are unchanged, and
+the `v0.2.6` tag and release assets remain final and untouched.
+
+The release was validated on 2026-12-20 with isolated Windows instances. It does
+not claim Raspberry Pi hardware validation, an external security audit, or
+cryptographic signing. See [Known limitations](#known-limitations) and the
+command record in [`VALIDATION.md`](VALIDATION.md).
 
 ## What shipped
 
-- **Parser hardening**: five cargo-fuzz targets (v1 wire, bencode/`ut_metadata`,
-  UPnP XML/SOAP, NAT-PMP/PCP, path normalization), deterministic seed corpora, a
-  bounded PR job and a longer nightly run. Two `atoi` overflow reproductions in
-  the bencode parser were fixed at the Arca boundary with regression tests.
-- **Interoperability**: a digest-pinned qBittorrent and Transmission matrix with
-  16 required cells (tcp/uTP × disable/prefer/require, plus metadata and NAT
-  spot checks). The recorded run is 16/16.
-- **Soak/scale**: a bounded 30-minute run on the 0.2.5 hardening line at ~128
-  simultaneous TCP connections and 16 sessions stayed inside the RSS, FD, CPU,
-  disk and growth ceilings. The 0.2.6 CI run repeats the shorter soak smoke.
-- **Crash/restart**: six canonical kill points passed against the real `arcad`,
-  covering mapping cleanup, lock-last completion, bitmap/partial resume,
-  file/piece verification and path safety. Two recovery defects were fixed.
-- **Observability**: `GET /api/admin/sharing/metrics` exposes a fixed 12-signal,
-  counts-only OpenMetrics document with bounded labels and a 100-series cap.
-  The existing admin status JSON is unchanged.
-- **Licence and redistribution guardrails**: `share enable` and the admin route
-  evaluate the manifest `license`, `gated` and `redistributable` fields.
-  `redistributable = false` is a hard block. Gated, conditional, unknown and
-  undeclared items require a fingerprinted per-item acknowledgement on a LAN and
-  are blocked in wide mode. The start path re-checks the policy before seeding;
-  download-only opt-in is never refused. See
-  [`SHARING.md`](SHARING.md#license-and-redistribution-policy).
-- **Linux and Raspberry Pi packaging**: a systemd installer and uninstaller, a
-  dedicated `arca` account, a hardened unit with a mount guard, an absolute-path
-  configuration example, and `INSTALL-LINUX.md` covering ext4, `nofail`, LAN/TLS
-  exposure, upgrades, backups and uninstall. The tag-driven release workflow
-  builds Windows x86_64, Linux x86_64 and Linux aarch64, produces an installer
-  bundle, per-asset SHA-256 files and `SHA256SUMS`, and creates a draft release
-  for two-person review.
-- **Evidence**: the gate report is in
-  [`specs/sharing-hardening/release-gate.md`](../specs/sharing-hardening/release-gate.md);
-  the final command-and-result record is in
-  [`VALIDATION.md`](VALIDATION.md).
+### Bilingual interface
+
+- English and Italian cover the public pages and the admin console. English is
+  the default; the choice is stored in the browser and survives a reload.
+- Titles, descriptions, dates, numbers, empty states, dialogs, validation
+  messages and the accessibility attributes are localized. Item identifiers,
+  repositories, paths and generated document prose are not translated.
+- The translation catalog, CSS and JavaScript are compiled into `arcad`. There
+  is no translation service, external runtime, CDN or network dependency.
+
+### Bilingual documentation
+
+- English and Italian variants are generated from the same deterministic fact
+  pack. Numbers, hashes, licences and provenance are identical across languages;
+  only the narrative differs.
+- Each language is stored and reviewed as its own proposal. Approval publishes
+  `docs.json` / `docs.md` for English and `docs.<lang>.json` / `docs.<lang>.md`
+  for other languages.
+- `GET /api/docs/{id}?lang=it` returns the served variant in `lang`, the request
+  in `lang_requested`, `lang_fallback` when the variant is missing, and
+  `available_langs`. Unknown languages fall back to English; older documents
+  without a `lang` field are treated as English.
+- The admin Documentation tab shows published, pending, stale and missing
+  variants per item and opens each language separately.
+
+### Guided Add & download
+
+- Paste a Hugging Face model or dataset link, an `hf.co` link, a `/tree/<rev>`
+  URL or an `org/model` shorthand. The form normalizes it, suggests the id,
+  target, kind and revision, and inspects the commit, licence, gated flag and
+  size.
+- Review the manifest diff and budget impact, then apply the change and
+  optionally queue a normal download job. Git remotes use the same flow and
+  bypass Hugging Face inspection.
+- Read-only volumes disable the apply step. The wizard uses the existing
+  manifest, lock, hash, budget, licence, backup and audit paths; it does not
+  bypass them. The JSON manifest editor remains for bulk imports.
+- A metadata download reserves its id and target while the network fetch runs,
+  so a job or a second fetch cannot race the same target.
+
+### Completed sharing administration
+
+- **Configuration editor**: edit only the raw `[sharing]` TOML block. Arca
+  validates the complete candidate with the startup loader, preserves comments
+  and unrelated sections, keeps file permissions, writes a timestamped backup,
+  replaces the file after validation and rejects a stale base SHA-256 with `409`.
+  Restart `arcad` to apply the change.
+- **Magnet and info-hash download**: fetch metadata and start a download from the
+  Sharing tab. The item and target are reserved during the bounded fetch.
+- **Per-item actions**: opt in, start, pause, resume, stop, cancel and backfill
+  from the table.
+- **Persisted pause**: `paused` is stored in `state/sharing.json`, so a paused
+  item still shows as paused after the session leaves the live list and after an
+  `arcad` restart. Resume starts a fresh session and clears the flag.
+- **Session detail**: bounded peer and endpoint lists (32 each) beside the
+  counts, plus a detail column in the session table.
+- **Listener lifecycle**: stopping a session releases the TCP and uTP listening
+  sockets before the stop completes. A following session can reuse the
+  configured address without restarting `arcad`.
+
+## Compatibility and upgrade
+
+- Replace the binary; no migration step is required. Existing manifests, locks,
+  indexes, state and English-only documents remain readable.
+- `state/sharing.json` gains an optional `paused` field with a default of
+  `false`; older state files load unchanged.
+- The public documentation response is additive. Existing clients that read
+  `markdown`, `summary` and the other 0.2.6 fields keep working.
+- Sharing stays opt-in, per item and disabled by default. There is no protocol,
+  manifest or lock change in this release.
+- The `v0.2.6` tag, release notes and assets are not moved or replaced.
 
 ## Operator surface
 
 ```console
-# Live status JSON (operator plane)
-curl -H "x-arca-admin: $ARCA_ADMIN_TOKEN" \
-  http://127.0.0.1:8080/api/admin/sharing/status
+# Raw [sharing] block and the full-file SHA-256
+curl -H "X-Arca-Admin: $ARCA_ADMIN_TOKEN" \
+  http://127.0.0.1:8080/api/admin/sharing/settings
 
-# Prometheus/OpenMetrics text (operator plane)
-curl -H "x-arca-admin: $ARCA_ADMIN_TOKEN" \
-  http://127.0.0.1:8080/api/admin/sharing/metrics
+# Save an edited block (restart required)
+curl -X PUT -H "X-Arca-Admin: $ARCA_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"toml":"[sharing]\nenabled = false\n...","base_sha256":"<hash>"}' \
+  http://127.0.0.1:8080/api/admin/sharing/settings
+
+# Fetch metadata and start a download from a magnet link
+curl -X POST -H "X-Arca-Admin: $ARCA_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"magnet":"magnet:?xt=urn:btih:<info-hash>","id":"demo","target":"01_modelli/demo"}' \
+  http://127.0.0.1:8080/api/admin/sharing/download
 ```
 
-The metrics endpoint returns `application/openmetrics-text; version=1.0.0;
-charset=utf-8` and ends with `# EOF`. The 12 signals and their bounded labels
-are documented in [`SHARING.md`](SHARING.md#admin-openmetrics-endpoint). The
-export never includes peer addresses, item ids, info hashes, file names, file
-contents or secrets.
+The GUI path is **Admin → Add & download** for a new item and **Admin →
+Sharing** for opt-ins, sessions, backfill, magnet download and the `[sharing]`
+editor. The endpoints are documented in [`API.md`](API.md) and
+[`SHARING.md`](SHARING.md).
 
-`/api/admin/sharing/status` keeps item/session ids and optional external
-reachability endpoint addresses for operator display. It does not include file
-contents or secrets. This is an accepted operator-plane limitation; use the
-metrics endpoint when address-free output is required.
+## Validation
 
-## Reproduction commands
-
-```console
-# Fuzzing (nightly toolchain and cargo-fuzz required)
-cargo +nightly fuzz run wire -- -max_total_time=300 -timeout=25 -rss_limit_mb=2048
-cargo +nightly fuzz run metadata -- -max_total_time=300 -timeout=25 -rss_limit_mb=2048
-cargo +nightly fuzz run upnp -- -max_total_time=300 -timeout=25 -rss_limit_mb=2048
-cargo +nightly fuzz run natpmp_pcp -- -max_total_time=300 -timeout=25 -rss_limit_mb=2048
-cargo +nightly fuzz run path -- -max_total_time=300 -timeout=25 -rss_limit_mb=2048
-
-# Pinned interop matrix (Linux + Docker)
-python3 interop/run_matrix.py --out interop/results
-
-# Bounded soak (full D18 shape)
-python3 tools/soak/run_soak.py --duration 1800 --peers 128 --sessions 16 --out tools/soak/results
-
-# Crash/restart matrix (Linux + Docker for mapping points)
-python3 tools/crash/run_crash.py --out tools/crash/results
-
-# Linux installer lifecycle (systemd and a disposable ext4 mount)
-sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
-systemctl is-active arcad
-curl -fsS http://127.0.0.1:8080/health
-sudo ./packaging/linux/uninstall.sh
-```
-
-## Evidence locations
-
-- Fuzz targets and corpora: `fuzz/`.
-- Interop report: `interop/results/matrix-20261219T181848Z.json`.
-- Soak summary and timeseries: `tools/soak/results/soak-20261218T004649Z.json`
-  and `.timeseries.json` (0.2.5 hardening line).
-- Crash matrix: `tools/crash/results/crash-20261219T180648Z.json`.
-- Release gate report: `specs/sharing-hardening/release-gate.md`.
-- Final Windows, Linux, aarch64 and sharing validation: `docs/VALIDATION.md`.
+- Windows 11 x86_64, Rust 1.100.1: `cargo fmt --all -- --check`,
+  `cargo clippy --locked --all-targets -- -D warnings`, 529 tests with
+  `cargo test --locked --all-targets`, `node --check src/web/app.js`, and a
+  release build reporting `arcad 0.3.0`.
+- Real Hugging Face flow against an isolated instance: inspect
+  `hf-internal-testing/tiny-random-bert` at commit
+  `f171d7baecaf37b5da5a3616d8833b9969753535`, apply it through the manifest
+  preview, download all 7 files, verify every SHA-256 and size, and confirm the
+  catalog entry is complete.
+- Git and import flows: clone a local git fixture at
+  `e1ca8d837f0014666063fb3305997975d3d02e39`, import a local folder with two
+  files and 300072 bytes, verify both hashes, and exercise the same import on a
+  second instance.
+- Bilingual docs with a local Ollama `gemma3:4b`: generate and approve English
+  and Italian proposals, verify `docs.json` and `docs.it.json`, and check
+  `?lang=it`, the English default and the unknown-language fallback.
+- Sharing settings: save, backup, stale-hash `409`, invalid-value `400`, restart
+  and reload. Sharing actions: backfill, licence acknowledgement, start, pause,
+  persisted pause across restart, resume and stop.
+- Real magnet flow between two instances: metadata exchange, one peer, one
+  piece, 135024 bytes, matching SHA-256 for both files, lock and catalog
+  complete. This run found the listener-release defect fixed in 0.3.0.
+- Real browser check with Playwright and Chrome: four catalog items, English and
+  Italian switch with persistence, live Hugging Face inspect, Italian document
+  dialog, sharing settings and mobile layout without horizontal overflow, with
+  no console errors.
+- The detailed commands and evidence are recorded in
+  [`VALIDATION.md`](VALIDATION.md).
 
 ## Known limitations
 
-- The foreground CLI does not export live per-session request-queue depth. The
-  soak gate bounds request pressure at the synthetic peer and records the
-  limitation as an accepted risk (owner: release engineering, expiry
-  2026-03-18).
-- The interop matrix runs on Linux with Docker. Windows is covered by the
-  unit/CI matrix; the containerized clients are not run on Windows.
-- qBittorrent with client-forced encryption stalled against Arca `require` in
-  an exploratory run. It is outside the 16 required cells, where the Arca
-  encryption mode is the required axis; it is not an accepted risk for a
-  required cell.
-- The soak and crash harnesses run on a single Linux host/loopback and Docker
-  bridge networks, not a real WAN.
-- A physical Raspberry Pi 4 with a 10 TB HDD, a power-loss test, a restore test
-  and a 72-hour soak were not available. The systemd packaging is supported;
-  Raspberry Pi hardware validation remains an open release gate.
-- A Windows service installer, MSI/MSIX, Docker images, a second UI language and
-  new protocol features remain out of scope for this release.
-- The security scope is the sharing stack and the supply chain, not a full
-  external audit. Release assets are checksummed but not cryptographically
-  signed.
+- **One live session per listen address.** `sharing.listen` is a single socket.
+  Starting a second item while a session is active returns a bind error; stop
+  the active session first, or run another instance on a different address.
+  Sequential sessions reuse the address after the 0.3.0 listener fix.
+- A physical Raspberry Pi 4 with a 10 TB HDD, a power-loss run, a restore test
+  and a 72-hour soak were not available. Linux and Raspberry Pi systemd
+  packaging remains supported, but hardware validation is still an open gate.
+- No external security audit and no cryptographic signing of tags or release
+  assets. Assets are checksummed, not signed.
+- Docker images are not published. The repository is private and has no
+  Dockerfile; the native binary remains the recommended Raspberry Pi path.
+- Documentation generation needs a configured LLM provider. The release run used
+  a local Ollama model; cloud providers and very small models were not part of
+  this validation.
+- The 0.2.6 fuzzing, pinned qBittorrent/Transmission matrix and longer soak were
+  not repeated for 0.3.0 because the wire and sharing protocol are unchanged.
+  The 0.3.0 run repeated the unit, clippy, E2E and browser checks above.
+- The GLM model was not downloaded during the release run. The operator will
+  import it through Arca separately.
+- The interface was exercised in headless Chrome. Safari, Firefox and physical
+  mobile devices were not part of this record.

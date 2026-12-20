@@ -83,6 +83,61 @@
     sharingMode: "auto",
     sharingPaused: Object.create(null),
     sharingMetrics: "",
+    sharingSettings: null,
+    sharingSettingsDraft: "",
+    sharingSettingsDirty: false,
+    sharingSettingsBusy: false,
+    sharingSettingsLoading: false,
+    sharingSettingsError: "",
+    sharingSettingsNotice: "",
+    sharingDownloadMagnet: "",
+    sharingDownloadId: "",
+    sharingDownloadTarget: "",
+    sharingDownloadBusy: false,
+    sharingDownloadError: "",
+    sharingDownloadNotice: "",
+    download: {
+      plan: null,
+      volume: "",
+      planLoading: false,
+      lastSource: "",
+      inspect: null,
+      preview: null,
+      pending: null,
+      stale: false,
+      busy: false,
+      error: "",
+      notice: "",
+      job: null,
+      autoId: "",
+      autoTarget: "",
+      form: {
+        source: "",
+        kind: "auto",
+        id: "",
+        repo: "",
+        revision: "main",
+        target: "",
+        family: "",
+        category: "",
+        tier: "core",
+        format: "",
+        role: "",
+        size_gb: "",
+        license: "",
+        gated: false,
+        redistributable: true,
+        notes: "",
+        tags: "",
+        allow: "",
+        ignore: "",
+        selectPattern: "",
+        selectCount: 0,
+        selectExtra: "",
+        selectSpread: true,
+        force: false,
+      },
+    },
     providerBusy: false,
     jobs: [],
     summary: null,
@@ -741,7 +796,7 @@
       '<div class="card-tags">' +
       (tags.length
         ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
-        : '<span class="tag">' + esc(category) + "</span>") +
+        : '<span class="tag cat">' + esc(category) + "</span>") +
       "</div>" +
       '<div class="card-foot">' +
       '<span class="size">' + fmtBytes(item.size_bytes) + "</span>" +
@@ -1483,10 +1538,26 @@
       });
       return;
     }
+    if (target.closest("[data-sharing-settings-save]")) {
+      event.preventDefault();
+      saveSharingSettings();
+      return;
+    }
+    if (target.closest("[data-sharing-settings-reload]")) {
+      event.preventDefault();
+      reloadSharingSettings();
+      return;
+    }
     const sharing = target.closest("[data-sharing-action]");
     if (sharing) {
       event.preventDefault();
       shareAction(sharing.dataset.sharingAction, sharing.dataset.sharingId || "", sharing.dataset.sharingMode || "");
+      return;
+    }
+    const downloadAction = target.closest("[data-download-action]");
+    if (downloadAction) {
+      event.preventDefault();
+      handleDownloadAction(downloadAction.dataset.downloadAction);
       return;
     }
     const action = target.closest("[data-admin-action]");
@@ -1667,6 +1738,15 @@
       shareAction("enable", "");
       return;
     }
+    if (event.target.id === "sharingDownloadForm") {
+      submitSharingDownload(event);
+      return;
+    }
+    if (event.target.id === "downloadForm") {
+      event.preventDefault();
+      reviewDownload();
+      return;
+    }
     if (event.target.id === "enginesForm") {
       saveEngines(event);
       return;
@@ -1712,6 +1792,32 @@
       admin.sharingId = event.target.value || "";
       return;
     }
+    if (event.target.id === "sharingSettingsToml") {
+      admin.sharingSettingsDraft = event.target.value || "";
+      admin.sharingSettingsDirty = true;
+      admin.sharingSettingsNotice = "";
+      const save = document.querySelector("[data-sharing-settings-save]");
+      if (save) save.disabled = false;
+      return;
+    }
+    if (event.target.id === "sharingMagnet") {
+      admin.sharingDownloadMagnet = event.target.value || "";
+      suggestSharingDownloadFields(true);
+      return;
+    }
+    if (event.target.id === "sharingDownloadId") {
+      admin.sharingDownloadId = event.target.value || "";
+      suggestSharingDownloadFields(false);
+      return;
+    }
+    if (event.target.id === "sharingDownloadTarget") {
+      admin.sharingDownloadTarget = event.target.value || "";
+      return;
+    }
+    if (event.target.closest("#downloadForm")) {
+      rememberDownloadField(event.target);
+      return;
+    }
     if (event.target.closest("#manifestForm, #manifestImportForm")) {
       markManifestDirty();
     }
@@ -1742,6 +1848,28 @@
     }
     if (event.target.id === "sharingMode") {
       admin.sharingMode = event.target.value || "auto";
+      return;
+    }
+    if (event.target.id === "manifestRepo") {
+      normaliseManifestRepoField();
+      markManifestDirty();
+      return;
+    }
+    if (event.target.closest("#downloadForm")) {
+      rememberDownloadField(event.target);
+      if (event.target.id === "downloadSource") {
+        applyDownloadSource();
+        return;
+      }
+      if (event.target.id === "downloadVolume") {
+        loadDownloadPlan(event.target.value);
+        return;
+      }
+      if (event.target.id === "downloadKind") {
+        admin.download.inspect = null;
+        if (!String(admin.download.form.id || "").trim()) suggestDownloadIdentity();
+        return;
+      }
       return;
     }
     const taskField = event.target.closest("[data-task][data-task-field]");
@@ -1909,7 +2037,8 @@
       const monitorSharing = admin.tab === "sharing";
       if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan && !monitorSharing) return;
       if (admin.tab === "import" && !admin.importJobId) return;
-      if (monitorSharing && admin.sharingBusy) return;
+      if (monitorSharing && (admin.sharingBusy || admin.sharingSettingsBusy ||
+          admin.sharingSettingsDirty || admin.sharingDownloadBusy)) return;
       const active = document.activeElement;
       if (!admin.scanJobId && active && $("#adminContent") && $("#adminContent").contains(active) &&
           /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
@@ -1939,6 +2068,17 @@
         admin.sharingError = "";
       }).catch(function (err) {
         admin.sharingError = (err && err.message) || "Sharing status unavailable";
+        throw err;
+      }));
+      if (!admin.sharingSettings && !admin.sharingSettingsLoading && !admin.sharingSettingsError) {
+        calls.push(loadSharingSettings());
+      }
+    }
+    if (admin.tab === "download" && !admin.download.busy && !admin.download.planLoading) {
+      calls.push(fetchDownloadPlan(admin.download.volume).then(function () {
+        admin.download.error = "";
+      }).catch(function (err) {
+        if (!admin.download.plan) admin.download.error = (err && err.message) || "Cannot load the volumes";
         throw err;
       }));
     }
@@ -2053,6 +2193,7 @@
     const content = $("#adminContent");
     if (!content) return;
     if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
+    else if (admin.tab === "download") content.innerHTML = adminDownloadHTML();
     else if (admin.tab === "sharing") content.innerHTML = adminSharingHTML();
     else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
     else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
@@ -2138,17 +2279,961 @@
   function applySharingStatus(status) {
     admin.sharing = status || null;
     const map = Object.create(null);
+    const pausedMap = Object.create(null);
     const items = status && Array.isArray(status.items) ? status.items : [];
     items.forEach(function (item) {
       if (!item || !item.enabled) return;
-      map[item.id] = { enabled: true, active: !!item.active, mode: item.mode || "auto" };
+      map[item.id] = {
+        enabled: true,
+        active: !!item.active,
+        paused: !!item.paused,
+        mode: item.mode || "auto",
+      };
+      if (item.paused) pausedMap[item.id] = true;
     });
     sharingItems = map;
+    admin.sharingPaused = pausedMap;
     if (catalogLoaded) renderCatalog();
     const detailBadge = $("#detailSharingBadge");
     if (detailBadge && currentDetailId) {
       detailBadge.innerHTML = sharingBadgeHTML(currentDetailId);
     }
+  }
+
+  async function loadSharingSettings() {
+    if (admin.sharingSettingsLoading) return;
+    admin.sharingSettingsLoading = true;
+    try {
+      const data = await adminApi("/api/admin/sharing/settings");
+      if (!admin.sharingSettingsDirty && data && data.settings) {
+        admin.sharingSettings = data.settings;
+        admin.sharingSettingsDraft = data.settings.toml || "";
+        admin.sharingSettingsDirty = false;
+      }
+      admin.sharingSettingsError = "";
+    } catch (err) {
+      admin.sharingSettingsError = (err && err.message) || "Sharing configuration unavailable";
+    } finally {
+      admin.sharingSettingsLoading = false;
+    }
+  }
+
+  async function saveSharingSettings() {
+    const settings = admin.sharingSettings;
+    if (!settings || admin.sharingSettingsBusy || !admin.sharingSettingsDirty) return;
+    admin.sharingSettingsBusy = true;
+    admin.sharingSettingsError = "";
+    admin.sharingSettingsNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/sharing/settings", {
+        method: "PUT",
+        body: { toml: admin.sharingSettingsDraft, base_sha256: settings.sha256 },
+      });
+      const saved = data.settings || {};
+      admin.sharingSettings = {
+        path: saved.path || settings.path,
+        sha256: saved.sha256 || "",
+        toml: saved.toml || admin.sharingSettingsDraft,
+        restart_required: !!data.restart_required,
+      };
+      admin.sharingSettingsDraft = admin.sharingSettings.toml;
+      admin.sharingSettingsDirty = false;
+      admin.sharingSettingsNotice = "Saved. Restart arcad to apply the new [sharing] configuration." +
+        (saved.backup ? " Backup: " + saved.backup : "");
+    } catch (err) {
+      const conflict = err && err.status === 409;
+      admin.sharingSettingsError = ((err && err.message) || "Cannot save the sharing configuration") +
+        (conflict ? " Reload the settings, reapply your edits, then save again." : "");
+    } finally {
+      admin.sharingSettingsBusy = false;
+      renderAdmin();
+    }
+  }
+
+  async function reloadSharingSettings() {
+    if (admin.sharingSettingsDirty &&
+        !window.confirm(t("Discard the unsaved [sharing] changes and reload from disk?"))) {
+      return;
+    }
+    admin.sharingSettingsDirty = false;
+    admin.sharingSettingsError = "";
+    admin.sharingSettingsNotice = "";
+    admin.sharingSettingsLoading = true;
+    renderAdmin();
+    await loadSharingSettings();
+    renderAdmin();
+  }
+
+  function sharingMagnetName(value) {
+    const match = /[?&]dn=([^&]+)/i.exec(String(value || ""));
+    if (!match) return "";
+    try {
+      return decodeURIComponent(match[1].replace(/\+/g, " "));
+    } catch (err) {
+      return match[1];
+    }
+  }
+
+  function suggestSharingDownloadFields(fromMagnet) {
+    const idField = $("#sharingDownloadId");
+    const targetField = $("#sharingDownloadTarget");
+    if (fromMagnet && idField && !String(idField.value || "").trim()) {
+      const name = sharingMagnetName(admin.sharingDownloadMagnet);
+      if (name) {
+        admin.sharingDownloadId = downloadSlug(name);
+        idField.value = admin.sharingDownloadId;
+      }
+    }
+    if (targetField && !String(targetField.value || "").trim()) {
+      const id = String((idField && idField.value) || admin.sharingDownloadId || "").trim();
+      admin.sharingDownloadTarget = id ? "01_modelli/" + id : "";
+      if (admin.sharingDownloadTarget) targetField.value = admin.sharingDownloadTarget;
+    }
+  }
+
+  async function submitSharingDownload(event) {
+    event.preventDefault();
+    if (admin.sharingDownloadBusy) return;
+    const magnetField = $("#sharingMagnet");
+    const idField = $("#sharingDownloadId");
+    const targetField = $("#sharingDownloadTarget");
+    const magnet = (magnetField ? magnetField.value : admin.sharingDownloadMagnet).trim();
+    const id = (idField ? idField.value : admin.sharingDownloadId).trim();
+    let target = (targetField ? targetField.value : admin.sharingDownloadTarget).trim();
+    admin.sharingDownloadMagnet = magnet;
+    admin.sharingDownloadId = id;
+    admin.sharingDownloadTarget = target;
+    if (!magnet) {
+      admin.sharingDownloadError = "Paste a magnet link or a 40-character info hash.";
+      renderAdmin();
+      return;
+    }
+    if (!id) {
+      admin.sharingDownloadError = "Enter the item id to create.";
+      renderAdmin();
+      return;
+    }
+    if (!target) {
+      target = "01_modelli/" + id;
+      admin.sharingDownloadTarget = target;
+    }
+    admin.sharingDownloadBusy = true;
+    admin.sharingDownloadError = "";
+    admin.sharingDownloadNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/sharing/download", {
+        method: "POST",
+        body: { magnet: magnet, id: id, target: target },
+      });
+      const report = data.download || {};
+      admin.sharingDownloadNotice = "Download started for " + (report.id || id) + " → " +
+        (report.target || target) + " on volume " + (report.volume || "?") + ": " +
+        fmtNum(report.metadata_bytes) + " metadata bytes, " + fmtNum(report.pieces) + " pieces, " +
+        fmtNum(report.endpoints) + " endpoint(s).";
+      admin.sharingDownloadMagnet = "";
+      admin.sharingDownloadId = "";
+      admin.sharingDownloadTarget = "";
+      if (data.sharing) applySharingStatus(data.sharing);
+      showToast("Sharing download started: " + (report.id || id));
+      await refreshAdminData(true);
+    } catch (err) {
+      admin.sharingDownloadError = (err && err.message) || "Sharing download failed";
+    } finally {
+      admin.sharingDownloadBusy = false;
+      renderAdmin();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Add & download wizard
+     ------------------------------------------------------------------------ */
+
+  function blankDownloadForm(volume) {
+    return {
+      source: "",
+      kind: "auto",
+      id: "",
+      repo: "",
+      revision: "main",
+      target: "",
+      family: "",
+      category: "",
+      tier: "core",
+      format: "",
+      role: "",
+      size_gb: "",
+      license: "",
+      gated: false,
+      redistributable: true,
+      notes: "",
+      tags: "",
+      allow: "",
+      ignore: "",
+      selectPattern: "",
+      selectCount: 0,
+      selectExtra: "",
+      selectSpread: true,
+      force: false,
+      volume: volume || "",
+    };
+  }
+
+  const HF_HOST_RE = /(^|\.)huggingface\.co$/i;
+  const GIT_HOST_RE = /(^|\.)(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|git\.sr\.ht)$/i;
+  const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|conin\$|conout\$|clock\$)(\..*)?$/i;
+
+  /**
+   * Accepts a Hugging Face link, an `org/model` shorthand or a git remote and
+   * returns the canonical fields the manifest needs. A leading sentence with a
+   * URL is deliberately rejected: silently choosing one of several links would
+   * make the download unpredictable.
+   */
+  function downloadSourceParts(value, hint) {
+    const raw = String(value == null ? "" : value).trim();
+    if (!raw) return { error: "" };
+    const kindHint = String(hint || "auto").toLowerCase();
+    let candidate = raw;
+    if (/^hf\.co\//i.test(candidate)) candidate = "https://huggingface.co/" + candidate.slice(6);
+    if (/^huggingface\.co\//i.test(candidate)) candidate = "https://" + candidate;
+
+    if (/^https?:\/\//i.test(candidate)) {
+      let url;
+      try {
+        url = new URL(candidate);
+      } catch (err) {
+        return { error: "This link is not a valid URL." };
+      }
+      const host = url.hostname.toLowerCase();
+      if (HF_HOST_RE.test(host)) {
+        const parts = url.pathname.split("/").filter(Boolean);
+        let kind = kindHint === "dataset" ? "dataset" : "model";
+        if (parts[0] === "datasets") {
+          kind = "dataset";
+          parts.shift();
+        } else if (parts[0] === "spaces") {
+          return { error: "Hugging Face Spaces are not supported: Arca stores models, datasets and git repositories." };
+        } else if (parts[0] === "models") {
+          parts.shift();
+        }
+        if (parts.length < 2) {
+          return { error: "The link must contain the organisation and repository, for example huggingface.co/Qwen/Qwen3-8B." };
+        }
+        const repo = parts[0] + "/" + parts[1];
+        let revision = "";
+        if (parts[2] === "tree" || parts[2] === "blob" || parts[2] === "resolve") {
+          revision = parts.slice(3).join("/");
+        }
+        return { repo: repo, kind: kind, revision: revision, network: true, hf: true, git: false };
+      }
+      return { repo: candidate, kind: "git", revision: "", network: false, hf: false, git: true };
+    }
+
+    if (/^(git@|ssh:\/\/|git:\/\/|git\+)/i.test(raw)) {
+      return { repo: raw, kind: "git", revision: "", network: false, hf: false, git: true };
+    }
+    const bareHost = /^(www\.)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|git\.sr\.ht)\//i.exec(raw);
+    if (bareHost) {
+      return { repo: "https://" + raw, kind: "git", revision: "", network: false, hf: false, git: true };
+    }
+    if (/\.git(?:[#?].*)?$/i.test(raw)) {
+      return { repo: raw, kind: "git", revision: "", network: false, hf: false, git: true };
+    }
+
+    const repo = raw.replace(/^\/+|\/+$/g, "");
+    if (/\s/.test(repo) || !/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) {
+      return { error: "Paste a Hugging Face model/dataset link, an org/model, or a git repository URL." };
+    }
+    if (kindHint === "git") {
+      return { repo: "https://github.com/" + repo, kind: "git", revision: "", network: false, hf: false, git: true };
+    }
+    return {
+      repo: repo,
+      kind: kindHint === "dataset" ? "dataset" : "model",
+      revision: "",
+      network: true,
+      hf: true,
+      git: false,
+    };
+  }
+
+  function downloadSlug(value) {
+    let slug = String(value || "")
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/^git@/, "")
+      .replace(/\.git$/i, "")
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    if (!slug) slug = "item";
+    if (WINDOWS_RESERVED_RE.test(slug)) slug += "-item";
+    return slug.slice(0, 72).replace(/[^a-z0-9]+$/g, "") || "item";
+  }
+
+  function downloadIdFor(repo, kind) {
+    const name = String(repo || "").split(/[\/:]/).filter(Boolean).pop() || "item";
+    return downloadSlug(name);
+  }
+
+  function downloadTargetFor(id, kind) {
+    if (kind === "git") return "03_software/" + id;
+    if (kind === "dataset") return "02_dataset/" + id;
+    return "01_modelli/01_llm/" + id;
+  }
+
+  function suggestDownloadIdentity() {
+    const form = admin.download.form;
+    const parsed = downloadSourceParts(form.source, form.kind);
+    if (parsed.error || !parsed.repo) return;
+    const kind = parsed.kind === "git" ? "git" :
+      (form.kind === "auto" ? (parsed.kind || "model") : form.kind);
+    const id = downloadIdFor(parsed.repo, kind);
+    const target = downloadTargetFor(id, kind);
+    const previousId = admin.download.autoId;
+    const previousTarget = admin.download.autoTarget;
+    if (!String(form.id || "").trim() || form.id === previousId) {
+      form.id = id;
+      admin.download.autoId = id;
+      const field = $("#downloadId");
+      if (field && (!field.value.trim() || field.value === previousId)) field.value = id;
+    }
+    if (!String(form.target || "").trim() || form.target === previousTarget) {
+      form.target = target;
+      admin.download.autoTarget = target;
+      const field = $("#downloadTarget");
+      if (field && (!field.value.trim() || field.value === previousTarget)) field.value = target;
+    }
+  }
+
+  function setDownloadField(id, value) {
+    const field = $("#" + id);
+    if (field) field.value = value == null ? "" : String(value);
+  }
+
+  function applyDownloadSource() {
+    const form = admin.download.form;
+    const parsed = downloadSourceParts(form.source, form.kind);
+    if (parsed.error) {
+      admin.download.error = parsed.error;
+      return false;
+    }
+    if (!parsed.repo) return true;
+    const source = String(form.source || "").trim();
+    const changed = source !== admin.download.lastSource;
+    admin.download.lastSource = source;
+    form.repo = parsed.repo;
+    setDownloadField("downloadRepo", parsed.repo);
+    if (changed) {
+      // A new source is a new intent: never keep a revision picked for the
+      // previous repository. An empty value falls back to the default branch
+      // when the item is built.
+      form.revision = parsed.revision || "";
+      setDownloadField("downloadRevision", form.revision);
+      if (parsed.kind) {
+        form.kind = parsed.kind;
+        const field = $("#downloadKind");
+        if (field) field.value = parsed.kind;
+      }
+      admin.download.inspect = null;
+    }
+    admin.download.error = "";
+    suggestDownloadIdentity();
+    markDownloadStale();
+    return true;
+  }
+
+  function normaliseManifestRepoField() {
+    const field = $("#manifestRepo");
+    if (!field) return;
+    const kindField = $("#manifestKind");
+    const parsed = downloadSourceParts(field.value, kindField ? kindField.value : "model");
+    if (parsed.error) {
+      showToast(parsed.error);
+      return;
+    }
+    if (!parsed.repo) return;
+    if (parsed.repo !== field.value.trim()) {
+      field.value = parsed.repo;
+      showToast("Repository normalised to " + parsed.repo);
+    }
+    if (kindField) {
+      if (parsed.git) kindField.value = "git";
+      else if (parsed.kind === "dataset" && kindField.value === "model") kindField.value = "dataset";
+      else if (parsed.kind === "model" && kindField.value === "auto") kindField.value = "model";
+    }
+    if (parsed.revision) {
+      const revision = $("#manifestRevision");
+      if (revision && !revision.value.trim()) revision.value = parsed.revision;
+    }
+  }
+
+  function rememberDownloadField(target) {
+    const key = target && target.dataset ? target.dataset.downloadField : "";
+    if (!key) return;
+    const form = admin.download.form;
+    form[key] = target.type === "checkbox" ? !!target.checked : target.value;
+    if (key === "source" || key === "kind" || key === "volume") admin.download.inspect = null;
+    if (key === "volume") admin.download.volume = String(target.value || "");
+    markDownloadStale();
+  }
+
+  function syncDownloadForm() {
+    const root = $("#downloadForm");
+    if (!root) return;
+    const fields = root.querySelectorAll("[data-download-field]");
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i];
+      const key = field.dataset.downloadField;
+      if (!key) continue;
+      admin.download.form[key] = field.type === "checkbox" ? !!field.checked : field.value;
+    }
+  }
+
+  function markDownloadStale() {
+    if (!admin.download.preview && !admin.download.pending) return;
+    admin.download.stale = true;
+    const buttons = document.querySelectorAll("[data-download-apply]");
+    for (let i = 0; i < buttons.length; i++) buttons[i].disabled = true;
+    const note = $("#downloadPreviewState");
+    if (note) note.textContent = t("The form changed after the review: review it again before applying.");
+  }
+
+  function downloadItemFromForm(requireIdentity) {
+    const form = admin.download.form;
+    const parsed = downloadSourceParts(form.source, form.kind);
+    let repo = String(form.repo || "").trim();
+    if (!repo) repo = parsed.repo || "";
+    let kind = String(form.kind || "auto");
+    if (parsed.git) kind = "git";
+    else if (kind === "auto") kind = parsed.kind || "model";
+    if (kind !== "git" && kind !== "dataset" && kind !== "model") kind = "model";
+    if (!repo) return { error: "Paste a source or enter the repository." };
+    if (kind !== "git" && repo.indexOf("/") === -1) {
+      return { error: "A Hugging Face repository must use the org/model form." };
+    }
+    const autoId = downloadIdFor(repo, kind);
+    const autoTarget = downloadTargetFor(autoId, kind);
+    let id = String(form.id || "").trim();
+    let target = String(form.target || "").trim();
+    if (!id) id = autoId;
+    if (!target) target = downloadTargetFor(id, kind);
+    if (!id || !target) return { error: "Enter an item id and a target folder." };
+    const item = {
+      id: id,
+      kind: kind,
+      repo: repo,
+      revision: kind === "git" ? (String(form.revision || "").trim() || "main") :
+        (String(form.revision || "").trim() || parsed.revision || "main"),
+      target: target,
+      family: String(form.family || "").trim(),
+      category: String(form.category || "").trim(),
+      tier: String(form.tier || "core"),
+      format: String(form.format || "").trim(),
+      role: String(form.role || "").trim(),
+      size_gb: Math.max(0, Number(form.size_gb) || 0),
+      license: String(form.license || "").trim(),
+      gated: !!form.gated,
+      redistributable: !!form.redistributable,
+      notes: String(form.notes || "").trim(),
+      tags: splitManifestList(form.tags),
+    };
+    const allow = splitManifestList(form.allow);
+    if (allow.length) item.allow = allow;
+    const ignore = splitManifestList(form.ignore);
+    if (ignore.length) item.ignore = ignore;
+    const pattern = String(form.selectPattern || "").trim();
+    if (pattern) {
+      item.select = {
+        pattern: pattern,
+        count: Math.max(0, Math.round(Number(form.selectCount) || 0)),
+        spread: !!form.selectSpread,
+        extra: splitManifestList(form.selectExtra),
+      };
+    }
+    return { item: item, parsed: parsed, autoId: autoId, autoTarget: autoTarget };
+  }
+
+  function downloadVolumeInfo(id) {
+    const volumes = (admin.download.plan && admin.download.plan.volumes) || [];
+    return volumes.find(function (volume) { return volume.id === id; }) || null;
+  }
+
+  async function fetchDownloadPlan(volume) {
+    const suffix = volume ? "?volume=" + encodeURIComponent(volume) : "";
+    const data = await adminApi("/api/admin/manifest" + suffix);
+    admin.download.plan = data;
+    admin.download.volume = data.volume ? data.volume.id : volume;
+    admin.download.form.volume = admin.download.volume;
+    return data;
+  }
+
+  async function loadDownloadPlan(volume, force) {
+    if (admin.download.planLoading) return;
+    const selected = volume != null ? volume : (admin.download.volume || "");
+    if (!force && admin.download.plan &&
+        ((admin.download.plan.volume && admin.download.plan.volume.id) === selected || !selected)) {
+      return;
+    }
+    admin.download.planLoading = true;
+    try {
+      await fetchDownloadPlan(selected);
+      admin.download.error = "";
+    } catch (err) {
+      if (!admin.download.plan) admin.download.error = (err && err.message) || "Cannot load the volumes";
+    } finally {
+      admin.download.planLoading = false;
+      renderAdmin();
+    }
+  }
+
+  async function inspectDownload() {
+    if (admin.download.busy) return;
+    syncDownloadForm();
+    if (!applyDownloadSource()) {
+      renderAdmin();
+      return;
+    }
+    const form = admin.download.form;
+    const built = downloadItemFromForm(false);
+    if (built.error) {
+      admin.download.error = built.error;
+      renderAdmin();
+      return;
+    }
+    const volume = String(form.volume || admin.download.volume || "").trim();
+    if (!volume) {
+      admin.download.error = "Choose a volume first.";
+      renderAdmin();
+      return;
+    }
+    admin.download.busy = true;
+    admin.download.error = "";
+    admin.download.notice = "";
+    renderAdmin();
+    try {
+      let info;
+      if (built.item.kind === "git") {
+        info = {
+          network: false,
+          kind: "git",
+          repo: built.item.repo,
+          message: "Git repository: Arca will clone it during the download job.",
+        };
+      } else {
+        info = await adminApi("/api/admin/manifest/inspect", {
+          method: "POST",
+          body: { volume: volume, item: built.item },
+        });
+      }
+      admin.download.inspect = info;
+      if (info && info.repo) {
+        form.repo = info.repo;
+        setDownloadField("downloadRepo", info.repo);
+      }
+      if (info && info.kind) {
+        form.kind = info.kind === "git" ? "git" : info.kind;
+        setDownloadField("downloadKind", form.kind);
+      }
+      if (info && info.revision_requested) {
+        form.revision = info.revision_requested;
+        setDownloadField("downloadRevision", info.revision_requested);
+      }
+      if (info && info.license && !String(form.license || "").trim()) {
+        form.license = info.license;
+        setDownloadField("downloadLicense", info.license);
+      }
+      if (info && info.gated != null) form.gated = !!info.gated;
+      if (info && info.suggested_size_gb != null && !String(form.size_gb || "").trim()) {
+        form.size_gb = info.suggested_size_gb;
+        setDownloadField("downloadSize", info.suggested_size_gb);
+      }
+      suggestDownloadIdentity();
+      admin.download.notice = info && info.network
+        ? "Source inspected at commit " + (info.commit ? info.commit.slice(0, 12) : "unknown") + "."
+        : "Source accepted. Review the fields and add it to the manifest.";
+      markDownloadStale();
+    } catch (err) {
+      admin.download.inspect = null;
+      admin.download.error = (err && err.message) || "Inspection failed";
+    } finally {
+      admin.download.busy = false;
+      renderAdmin();
+    }
+  }
+
+  async function reviewDownload() {
+    if (admin.download.busy) return;
+    syncDownloadForm();
+    if (!applyDownloadSource()) {
+      renderAdmin();
+      return;
+    }
+    const form = admin.download.form;
+    const volume = String(form.volume || admin.download.volume || "").trim();
+    if (!volume) {
+      admin.download.error = "Choose a volume first.";
+      renderAdmin();
+      return;
+    }
+    const info = downloadVolumeInfo(volume);
+    if (info && info.read_only) {
+      admin.download.error = "Volume " + volume + " is read-only: choose a writable volume.";
+      renderAdmin();
+      return;
+    }
+    const built = downloadItemFromForm(true);
+    if (built.error) {
+      admin.download.error = built.error;
+      renderAdmin();
+      return;
+    }
+    form.id = built.item.id;
+    form.target = built.item.target;
+    form.repo = built.item.repo;
+    form.kind = built.item.kind;
+    admin.download.busy = true;
+    admin.download.error = "";
+    admin.download.notice = "";
+    admin.download.stale = false;
+    renderAdmin();
+    try {
+      const preview = await adminApi("/api/admin/manifest/preview", {
+        method: "POST",
+        body: { volume: volume, action: "upsert", item: built.item },
+      });
+      admin.download.preview = preview;
+      admin.download.pending = { volume: volume, action: "upsert", item: built.item };
+      admin.download.stale = false;
+      admin.download.error = preview && preview.ok ? "" : "The preview found problems: fix them and review again.";
+      if (preview && preview.ok) {
+        admin.download.notice = "Review ready: the manifest change is shown below. Nothing has been saved yet.";
+      }
+    } catch (err) {
+      admin.download.preview = null;
+      admin.download.pending = null;
+      admin.download.error = (err && err.message) || "Preview failed";
+    } finally {
+      admin.download.busy = false;
+      renderAdmin();
+      const panel = $("#downloadPreviewPanel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  async function applyDownload(withJob) {
+    const preview = admin.download.preview;
+    const pending = admin.download.pending;
+    if (!preview || !pending || !preview.ok) return;
+    if (admin.download.busy) return;
+    if (admin.download.stale) {
+      admin.download.error = "The form changed after the review: review it again before applying.";
+      renderAdmin();
+      return;
+    }
+    const volume = pending.volume;
+    const itemId = pending.item.id;
+    const readable = downloadVolumeInfo(volume);
+    if (readable && readable.read_only) {
+      admin.download.error = "Volume " + volume + " is read-only.";
+      renderAdmin();
+      return;
+    }
+    admin.download.busy = true;
+    admin.download.error = "";
+    admin.download.notice = "";
+    admin.download.job = null;
+    renderAdmin();
+    try {
+      await adminApi("/api/admin/manifest/apply", {
+        method: "POST",
+        body: Object.assign({}, pending, { base_sha256: preview.base_sha256 }),
+      });
+      admin.download.preview = null;
+      admin.download.pending = null;
+      admin.download.inspect = null;
+      admin.download.stale = false;
+      const form = admin.download.form;
+      const force = !!form.force;
+      admin.download.notice = "Added " + itemId + " to the manifest on volume " + volume + ".";
+      if (withJob) {
+        try {
+          const data = await adminApi("/api/admin/jobs", {
+            method: "POST",
+            body: {
+              kind: "download",
+              item_ids: [itemId],
+              params: { volume: volume, force: force },
+            },
+          });
+          admin.download.job = (data && data.job) || null;
+          admin.download.notice = "Added " + itemId + " to the manifest and queued download job " +
+            ((admin.download.job && admin.download.job.id) || "") + ".";
+          showToast("Download queued");
+        } catch (jobErr) {
+          admin.download.error = "Added " + itemId + " to the manifest, but the download could not be queued: " +
+            ((jobErr && jobErr.message) || "unknown error");
+        }
+      }
+      admin.download.form = blankDownloadForm(volume);
+      admin.download.autoId = "";
+      admin.download.autoTarget = "";
+      admin.download.lastSource = "";
+      try {
+        await fetchDownloadPlan(volume);
+      } catch (err) {
+        /* the manifest change is already applied; the plan refreshes later */
+      }
+      try {
+        await loadCatalog();
+      } catch (err) {
+        /* the catalog refreshes with the server interval */
+      }
+    } catch (err) {
+      if (err && err.status === 409) {
+        admin.download.preview = null;
+        admin.download.pending = null;
+        admin.download.stale = false;
+        admin.download.error = "The manifest changed on disk after the review: review again for a fresh preview.";
+      } else {
+        admin.download.error = (err && err.message) || "Cannot apply the manifest change";
+      }
+    } finally {
+      admin.download.busy = false;
+      renderAdmin();
+    }
+  }
+
+  function resetDownload() {
+    if (admin.download.busy) return;
+    if ((admin.download.preview || admin.download.pending) &&
+        !window.confirm(t("Discard this review and clear the form?"))) {
+      return;
+    }
+    const volume = admin.download.volume;
+    admin.download.form = blankDownloadForm(volume);
+    admin.download.inspect = null;
+    admin.download.preview = null;
+    admin.download.pending = null;
+    admin.download.stale = false;
+    admin.download.autoId = "";
+    admin.download.autoTarget = "";
+    admin.download.lastSource = "";
+    admin.download.error = "";
+    admin.download.notice = "";
+    admin.download.job = null;
+    renderAdmin();
+  }
+
+  function handleDownloadAction(action) {
+    if (action === "inspect") inspectDownload();
+    else if (action === "review") reviewDownload();
+    else if (action === "apply-run") applyDownload(true);
+    else if (action === "apply-only") applyDownload(false);
+    else if (action === "reset") resetDownload();
+    else if (action === "reload") loadDownloadPlan(admin.download.volume, true);
+  }
+
+  function downloadInspectHTML() {
+    const info = admin.download.inspect;
+    if (!info) return "";
+    return '<section class="panel"><div class="panel-head"><h2>Source preview</h2><span class="panel-note">read-only</span></div>' +
+      manifestInspectHTML(info) + "</section>";
+  }
+
+  function downloadPreviewHTML() {
+    const preview = admin.download.preview;
+    if (!preview) return "";
+    const diff = preview.diff || {};
+    const added = diff.added || [];
+    const changed = diff.changed || [];
+    const errors = preview.errors || [];
+    const warnings = preview.warnings || [];
+    const selections = preview.selections || [];
+    const pending = admin.download.pending || {};
+    const item = pending.item || {};
+    const readOnly = !!(downloadVolumeInfo(pending.volume) && downloadVolumeInfo(pending.volume).read_only);
+    const disabled = admin.download.busy || admin.download.stale || !preview.ok || readOnly;
+    const changes = changed.map(function (entry) {
+      const fields = (entry.fields || []).map(function (field) {
+        return field.field + ": " + manifestValue(field.from) + " → " + manifestValue(field.to);
+      }).join(" · ");
+      return '<div class="admin-line"><strong>' + esc(entry.id) + "</strong><span>" +
+        esc(fields || "changed fields") + "</span></div>";
+    }).join("");
+    const selected = selections.map(function (info) {
+      if (!info.network) {
+        return '<div class="admin-line"><strong>' + esc(info.id || item.id) + '</strong><span>' +
+          esc(info.message || "no file preview") + "</span></div>";
+      }
+      return '<div class="admin-line"><strong>' + esc(info.id || item.id) + "</strong><span>" +
+        esc(info.commit ? info.commit.slice(0, 12) : "") + " · " + fmtNum(info.selected_files) +
+        " files · " + esc(info.selected_human || "0 B") + "</span></div>";
+    }).join("");
+    return '<section class="panel" id="downloadPreviewPanel"><div class="panel-head"><h2>Review the new item</h2>' +
+      '<span class="panel-note">' + (preview.ok ? "ready" : "needs fixes") + "</span></div>" +
+      '<dl class="meta-list">' +
+      "<div><dt>Volume</dt><dd>" + esc(pending.volume || "—") + "</dd></div>" +
+      "<div><dt>Item</dt><dd><code>" + esc(item.id || "—") + "</code> · " + esc(item.kind || "model") + "</dd></div>" +
+      "<div><dt>Repository</dt><dd>" + esc(item.repo || "—") + "</dd></div>" +
+      "<div><dt>Target</dt><dd><code>" + esc(item.target || "—") + "</code></dd></div>" +
+      "<div><dt>Declared size</dt><dd>" + esc(item.size_gb == null ? "—" : item.size_gb + " GB") + "</dd></div>" +
+      "<div><dt>License</dt><dd>" + esc(item.license || "not declared") + (item.gated ? " · gated" : "") + "</dd></div>" +
+      "</dl>" +
+      (added.length ? '<p class="panel-caption"><strong>Added:</strong> ' + esc(added.join(", ")) + "</p>" : "") +
+      changes + selected +
+      (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
+      (warnings.length ? '<div class="callout admin-notice"><strong>Warnings</strong><p>' + esc(warnings.join(" · ")) + "</p></div>" : "") +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-primary" type="button" data-download-action="apply-run" data-download-apply' + (disabled ? " disabled" : "") + ">Add &amp; download</button>" +
+      '<button class="btn btn-ghost" type="button" data-download-action="apply-only" data-download-apply' + (disabled ? " disabled" : "") + ">Add only</button>" +
+      '<button class="btn btn-ghost" type="button" data-download-action="reset">Cancel</button>' +
+      "</div>" +
+      (!preview.ok ? '<p class="panel-caption">Fix the errors above, then review again. Nothing was saved.</p>' : "") +
+      (readOnly ? '<p class="panel-caption">The volume is read-only: apply is disabled.</p>' : "") +
+      '<p class="panel-caption" id="downloadPreviewState">' +
+      (admin.download.stale ? "The form changed after the review: review it again before applying." :
+        "Base: " + esc((preview.base_sha256 || "").slice(0, 12)) + " · nothing has been saved yet") +
+      "</p></section>";
+  }
+
+  function downloadFormHTML() {
+    const plan = admin.download.plan || {};
+    const form = admin.download.form;
+    const volumes = Array.isArray(plan.volumes) ? plan.volumes : [];
+    const volumeOptions = volumes.map(function (volume) {
+      const disabled = volume.read_only ? " disabled" : "";
+      const selected = volume.id === (form.volume || admin.download.volume) ? " selected" : "";
+      return '<option value="' + esc(volume.id) + '"' + selected + disabled + ">" + esc(volume.id) +
+        (volume.read_only ? " (read-only)" : "") + "</option>";
+    }).join("");
+    const kindOption = function (value, label) {
+      return '<option value="' + value + '"' + (String(form.kind || "auto") === value ? " selected" : "") + ">" +
+        esc(label) + "</option>";
+    };
+    const tierOption = function (value) {
+      return '<option value="' + value + '"' + (String(form.tier || "core") === value ? " selected" : "") + ">" +
+        esc(value) + "</option>";
+    };
+    return '<form id="downloadForm" autocomplete="off">' +
+      '<div class="admin-form-grid">' +
+      '<label class="field wide"><span>Source</span>' +
+      '<input class="form-input" id="downloadSource" data-download-field="source" value="' + esc(form.source) +
+      '" spellcheck="false" placeholder="https://huggingface.co/Qwen/Qwen3-8B · org/model · https://github.com/org/repo"></label>' +
+      '<label class="field"><span>Volume</span><select class="form-input" id="downloadVolume" data-download-field="volume">' + volumeOptions + "</select></label>" +
+      '<label class="field"><span>Type</span><select class="form-input" id="downloadKind" data-download-field="kind">' +
+      kindOption("auto", "Auto-detect") + kindOption("model", "Model") + kindOption("dataset", "Dataset") + kindOption("git", "Git repository") +
+      "</select></label>" +
+      '<label class="field"><span>Item id</span><input class="form-input" id="downloadId" data-download-field="id" value="' +
+      esc(form.id) + '" spellcheck="false" placeholder="qwen3-8b"></label>' +
+      '<label class="field"><span>Revision</span><input class="form-input" id="downloadRevision" data-download-field="revision" value="' +
+      esc(form.revision) + '" placeholder="main"></label>' +
+      '<label class="field wide"><span>Repository</span><input class="form-input" id="downloadRepo" data-download-field="repo" value="' +
+      esc(form.repo) + '" spellcheck="false" placeholder="Qwen/Qwen3-8B"></label>' +
+      '<label class="field wide"><span>Target folder</span><input class="form-input" id="downloadTarget" data-download-field="target" value="' +
+      esc(form.target) + '" spellcheck="false" placeholder="01_modelli/01_llm/qwen3-8b"></label>' +
+      '<label class="field"><span>Family</span><input class="form-input" id="downloadFamily" data-download-field="family" value="' + esc(form.family) + '"></label>' +
+      '<label class="field"><span>Category</span><input class="form-input" id="downloadCategory" data-download-field="category" value="' +
+      esc(form.category) + '" placeholder="01_llm"></label>' +
+      '<label class="field"><span>Tier</span><select class="form-input" id="downloadTier" data-download-field="tier">' +
+      tierOption("core") + tierOption("extended") + tierOption("optional") + "</select></label>" +
+      '<label class="field"><span>Size (GB)</span><input class="form-input" type="number" min="0" step="0.000001" id="downloadSize" data-download-field="size_gb" value="' +
+      esc(form.size_gb) + '"></label>' +
+      '<label class="field"><span>License</span><input class="form-input" id="downloadLicense" data-download-field="license" value="' + esc(form.license) + '"></label>' +
+      '<label class="field"><span>Format</span><input class="form-input" id="downloadFormat" data-download-field="format" value="' +
+      esc(form.format) + '" placeholder="safetensors"></label>' +
+      '<div class="field wide"><span>Flags</span>' +
+      '<label class="checkline"><input type="checkbox" id="downloadGated" data-download-field="gated"' + (form.gated ? " checked" : "") + "> Gated repository</label>" +
+      '<label class="checkline"><input type="checkbox" id="downloadRedistributable" data-download-field="redistributable"' + (form.redistributable ? " checked" : "") + "> Redistributable</label></div>" +
+      "</div>" +
+      '<details class="doc-details"><summary>Advanced fields</summary><div class="admin-form-grid">' +
+      '<label class="field"><span>Role</span><input class="form-input" id="downloadRole" data-download-field="role" value="' + esc(form.role) + '"></label>' +
+      '<label class="field"><span>Tags</span><input class="form-input" id="downloadTags" data-download-field="tags" value="' + esc(form.tags) + '" placeholder="chat, italian"></label>' +
+      '<label class="field wide"><span>Notes</span><textarea class="form-input" id="downloadNotes" data-download-field="notes" rows="2">' + esc(form.notes) + "</textarea></label>" +
+      '<label class="field"><span>Allow patterns</span><textarea class="form-input" id="downloadAllow" data-download-field="allow" rows="2" spellcheck="false">' + esc(form.allow) + "</textarea></label>" +
+      '<label class="field"><span>Ignore patterns</span><textarea class="form-input" id="downloadIgnore" data-download-field="ignore" rows="2" spellcheck="false">' + esc(form.ignore) + "</textarea></label>" +
+      '<label class="field"><span>Selection pattern</span><input class="form-input" id="downloadSelectPattern" data-download-field="selectPattern" value="' +
+      esc(form.selectPattern) + '" placeholder="train-*.parquet"></label>' +
+      '<label class="field"><span>Selection count (0 = all)</span><input class="form-input" type="number" min="0" step="1" id="downloadSelectCount" data-download-field="selectCount" value="' +
+      esc(form.selectCount) + '"></label>' +
+      '<label class="field"><span>Extra selection patterns</span><input class="form-input" id="downloadSelectExtra" data-download-field="selectExtra" value="' +
+      esc(form.selectExtra) + '" placeholder="*.json, tokenizer*"></label>' +
+      '<label class="checkline"><input type="checkbox" id="downloadSelectSpread" data-download-field="selectSpread"' + (form.selectSpread ? " checked" : "") + "> Spread the matches</label>" +
+      '<label class="checkline"><input type="checkbox" id="downloadForce" data-download-field="force"' + (form.force ? " checked" : "") + "> Force a new download if the item is already complete</label>" +
+      "</div></details>" +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-primary" type="submit"' + (admin.download.busy ? " disabled" : "") + ">Review &amp; add</button>" +
+      '<button class="btn btn-ghost" type="button" data-download-action="inspect"' + (admin.download.busy ? " disabled" : "") + ">Inspect source</button>" +
+      '<button class="btn btn-ghost" type="button" data-download-action="reset"' + (admin.download.busy ? " disabled" : "") + ">Reset</button>" +
+      "</div>" +
+      '<p class="form-note">Arca fetches only the metadata first. After the review it updates the manifest with a backup and an audit line, then queues a normal download job: locks, hashes, budgets and licences stay in force.</p>' +
+      "</form>";
+  }
+
+  function adminDownloadHTML() {
+    const d = admin.download;
+    const notice = d.error
+      ? '<div class="callout admin-notice"><strong>Add &amp; download</strong><p>' + esc(d.error) + "</p></div>"
+      : d.notice
+        ? '<div class="callout admin-notice"><strong>Add &amp; download</strong><p>' + esc(d.notice) + "</p></div>"
+        : "";
+    if (!d.plan) {
+      if (d.error) {
+        return notice + '<div class="empty-files"><strong>Volumes unavailable</strong><p>Use Refresh to retry.</p>' +
+          '<button class="btn btn-ghost btn-sm" type="button" data-download-action="reload">Retry</button></div>';
+      }
+      return notice + '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    }
+    const job = d.job;
+    const jobHTML = job
+      ? '<section class="panel"><div class="panel-head"><h2>Queued download</h2><span class="panel-note">' +
+        esc(job.status || "queued") + "</span></div>" +
+        '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(job.title || job.kind || "download") +
+        '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs</button></div>' +
+        '<p class="panel-caption">The job is in the normal queue and can be paused, cancelled or inspected from Jobs.</p></section>'
+      : "";
+    const plan = d.plan;
+    const manifestItems = (plan.manifest && plan.manifest.items) || [];
+    const volume = plan.volume || {};
+    return notice + jobHTML +
+      '<div class="admin-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Add a model, dataset or repository</h2><span class="panel-note">' +
+      esc(volume.id || "") + (volume.read_only ? " · read-only" : "") + "</span></div>" +
+      '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then download. The JSON manifest box remains available under Manifest for bulk imports.</p>' +
+      downloadFormHTML() +
+      "</section>" +
+      '<section class="panel"><div class="panel-head"><h2>How it works</h2><span class="panel-note">safe by default</span></div>' +
+      '<dl class="meta-list">' +
+      "<div><dt>1 · Inspect</dt><dd>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</dd></div>" +
+      "<div><dt>2 · Review</dt><dd>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</dd></div>" +
+      "<div><dt>3 · Download</dt><dd>A normal download job is queued on the chosen volume. The manifest edit keeps its backup and audit line.</dd></div>" +
+      "</dl>" +
+      '<p class="panel-caption">Planned items: ' + fmtNum(manifestItems.length) + ". Use Manifest to edit or remove existing entries.</p></section>" +
+      "</div>" +
+      downloadInspectHTML() +
+      downloadPreviewHTML();
+  }
+
+  function sessionDetailHTML(progress) {
+    const peers = Array.isArray(progress.peer_details) ? progress.peer_details : [];
+    const endpoints = Array.isArray(progress.endpoint_details) ? progress.endpoint_details : [];
+    if (!peers.length && !endpoints.length) {
+      return '<p class="panel-caption">No peer or endpoint detail yet.</p>';
+    }
+    const peerRows = peers.map(function (peer) {
+      return '<div class="table-detail-line"><code>' + esc(peer.addr) + "</code><span>" +
+        esc(peer.state || "—") + " · " + fmtNum(peer.blocks_verified) + " blocks · quality " +
+        fmtNum(peer.quality) + (peer.peer_choking ? " · choking us" : "") + "</span></div>";
+    }).join("");
+    const endpointRows = endpoints.map(function (endpoint) {
+      return '<div class="table-detail-line"><code>' + esc(endpoint.addr) + "</code><span>" +
+        esc(endpoint.source || "—") + "</span></div>";
+    }).join("");
+    return '<details class="table-details"><summary>' + fmtNum(peers.length) + " peer detail · " +
+      fmtNum(endpoints.length) + " endpoint detail</summary>" +
+      (peerRows ? "<strong>Peers</strong>" + peerRows : "") +
+      (endpointRows ? "<strong>Known endpoints</strong>" + endpointRows : "") +
+      "</details>";
   }
 
   function sharingModeLabel(mode) {
@@ -2338,7 +3423,7 @@
     const metadata = s.metadata || {};
     const reachSessions = Array.isArray(reach.sessions) ? reach.sessions : [];
     const canStart = enabledItems.some(function (item) {
-      return !item.active && !sessionById[item.id];
+      return !item.active || !!item.paused;
     });
     const canControl = activeSessions.length > 0;
     const canMap = !!reach.enabled;
@@ -2346,7 +3431,9 @@
     const itemRows = items.map(function (item) {
       const session = sessionById[item.id];
       const progress = (session && session.progress) || {};
-      const active = !!item.active || !!session;
+      const paused = !!item.paused || !!admin.sharingPaused[item.id];
+      const live = !!item.active || !!session;
+      const active = live && !paused;
       const present = Number(progress.pieces_present) || 0;
       const missing = Number(progress.pieces_missing) || 0;
       const total = present + missing;
@@ -2358,29 +3445,37 @@
         : "";
       const status = !item.enabled
         ? '<span class="admin-badge off">off</span>'
-        : active
-          ? '<span class="admin-badge running">' + esc(progress.state || "active") + "</span>"
-          : '<span class="admin-badge ok">opted in</span>';
-      const progressCell = active
+        : paused
+          ? '<span class="admin-badge paused">paused</span>'
+          : active
+            ? '<span class="admin-badge running">' + esc(progress.state || "active") + "</span>"
+            : '<span class="admin-badge ok">opted in</span>';
+      const progressCell = live
         ? "<div>" + fmtNum(present) + " / " + fmtNum(total) + " pieces</div>" +
           '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
           '"><span data-progress="' + pct + '"></span></div>'
         : '<span class="admin-muted">—</span>';
-      const peers = active
+      const peers = live
         ? fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting"
         : "—";
       const actions = [];
-      if (item.enabled && !active) {
-        const paused = !!admin.sharingPaused[item.id];
-        actions.push(sharingLink(paused ? "resume" : "start", item.id, paused ? "Resume" : "Start"));
+      if (item.enabled && paused) {
+        actions.push(sharingLink("resume", item.id, "Resume"));
+        actions.push(sharingLink("stop", item.id, "Stop"));
+      } else if (item.enabled && !active) {
+        actions.push(sharingLink("start", item.id, "Start"));
       }
-      if (active) {
+      if (item.enabled && active) {
         actions.push(sharingLink("pause", item.id, "Pause"));
         actions.push(sharingLink("stop", item.id, "Stop"));
         actions.push(sharingLink("cancel", item.id, "Cancel", true));
       }
-      if (item.enabled) actions.push(sharingLink("disable", item.id, "Disable", true));
-      else actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
+      if (item.enabled) {
+        actions.push(sharingLink("backfill", item.id, "Backfill"));
+        actions.push(sharingLink("disable", item.id, "Disable", true));
+      } else {
+        actions.push(sharingLink("enable", item.id, "Enable", false, item.mode));
+      }
       return "<tr>" +
         "<td><strong data-no-i18n>" + esc(item.id) + "</strong>" +
         '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + policyBadge + "</div></td>" +
@@ -2407,6 +3502,7 @@
         '<div class="progress"><span data-progress="' + pct + '"></span></div></td>' +
         "<td>" + fmtNum(progress.peers_connected) + " connected · " + fmtNum(progress.peers_connecting) + " connecting</td>" +
         "<td>" + fmtNum(progress.endpoints) + "</td>" +
+        "<td>" + sessionDetailHTML(progress) + "</td>" +
         "</tr>";
     }).join("");
 
@@ -2489,6 +3585,52 @@
       "</form>" +
       '<p class="panel-caption">Auto seeds complete items and downloads incomplete ones; download needs existing lock metainfo. Sharing never starts by itself.</p></section>';
 
+    const settings = admin.sharingSettings;
+    const settingsStatus = settings && (admin.sharingSettingsError || admin.sharingSettingsNotice);
+    const settingsBody = settings
+      ? '<div class="admin-line"><strong>Path</strong><code>' + esc(settings.path || "—") + "</code></div>" +
+        '<div class="admin-line"><strong>Base hash</strong><code>' + esc(String(settings.sha256 || "").slice(0, 16)) + "</code></div>" +
+        '<textarea class="form-input sharing-config" id="sharingSettingsToml" rows="18" spellcheck="false">' +
+        esc(admin.sharingSettingsDraft) + "</textarea>" +
+        '<div class="admin-actions">' +
+        '<button class="btn btn-primary btn-sm" type="button" data-sharing-settings-save' +
+        (!admin.sharingSettingsDirty || admin.sharingSettingsBusy ? " disabled" : "") + ">Save configuration</button>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload' +
+        (admin.sharingSettingsBusy ? " disabled" : "") + ">Reload from disk</button>" +
+        "</div>" +
+        '<p class="panel-caption">Only the [sharing] table and its sub-tables are replaced: comments and every other section stay untouched. Arca validates the complete file, writes a timestamped backup and replaces the file atomically. Restart arcad to apply the change.</p>'
+      : admin.sharingSettingsError
+        ? '<p class="panel-caption">' + esc(admin.sharingSettingsError) + "</p>" +
+          '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload>Retry</button>'
+        : '<div class="sk w60"></div><div class="sk w90"></div><div class="sk w70"></div>';
+
+    const settingsPanel = '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2><span class="panel-note">' +
+      (settings ? "TOML · restart required" : "loading") + "</span></div>" +
+      (settingsStatus ? '<div class="callout admin-notice"><strong>Configuration</strong><p>' +
+        esc(admin.sharingSettingsError || admin.sharingSettingsNotice) + "</p></div>" : "") +
+      settingsBody + "</section>";
+
+    const magnetNotice = admin.sharingDownloadError
+      ? '<div class="callout admin-notice"><strong>Magnet download</strong><p>' + esc(admin.sharingDownloadError) + "</p></div>"
+      : admin.sharingDownloadNotice
+        ? '<div class="callout admin-notice"><strong>Magnet download</strong><p>' + esc(admin.sharingDownloadNotice) + "</p></div>"
+        : "";
+    const magnetPanel = '<section class="panel"><div class="panel-head"><h2>Download from a magnet</h2><span class="panel-note">ut_metadata</span></div>' +
+      magnetNotice +
+      '<form id="sharingDownloadForm" class="admin-form-grid" autocomplete="off">' +
+      '<label class="field wide"><span>Magnet link or info hash</span>' +
+      '<input class="form-input" id="sharingMagnet" value="' + esc(admin.sharingDownloadMagnet) +
+      '" spellcheck="false" placeholder="magnet:?xt=urn:btih:… or a 40-character SHA-1"></label>' +
+      '<label class="field"><span>Item id</span><input class="form-input" id="sharingDownloadId" value="' +
+      esc(admin.sharingDownloadId) + '" spellcheck="false" placeholder="new-item"></label>' +
+      '<label class="field"><span>Target folder</span><input class="form-input" id="sharingDownloadTarget" value="' +
+      esc(admin.sharingDownloadTarget) + '" spellcheck="false" placeholder="01_modelli/new-item"></label>' +
+      '<div class="admin-actions"><button class="btn btn-primary btn-sm" type="submit"' +
+      (admin.sharingDownloadBusy ? " disabled" : "") + ">" +
+      (admin.sharingDownloadBusy ? "Fetching metadata…" : "Fetch metadata and start") + "</button></div>" +
+      "</form>" +
+      '<p class="panel-caption">Arca fetches the torrent metadata, writes the lock, then starts a sharing session on the first writable volume. The metadata fetch can take up to 75 seconds. This is the same opt-in, hash and licence path used by the CLI.</p></section>';
+
     const metadataPanel = '<section class="panel"><div class="panel-head"><h2>Metadata</h2><span class="panel-note">ut_metadata</span></div>' +
       '<dl class="meta-list">' +
       "<div><dt>Fetches</dt><dd>" + fmtNum(metadata.fetches_started) + " started</dd></div>" +
@@ -2523,6 +3665,7 @@
 
     return notice +
       '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
+      settingsPanel +
       '<section class="panel"><div class="panel-head"><h2>Items</h2><span class="panel-note">' +
       fmtNum(items.length) + " total</span></div>" +
       (items.length
@@ -2533,11 +3676,11 @@
       '<section class="panel"><div class="panel-head"><h2>Active sessions</h2><span class="panel-note">' +
       fmtNum(activeSessions.length) + " live</span></div>" +
       (activeSessions.length
-        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Session</th><th>Mode</th><th>State</th><th>Progress</th><th>Peers</th><th>Endpoints</th></tr></thead><tbody>' +
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Session</th><th>Mode</th><th>State</th><th>Progress</th><th>Peers</th><th>Endpoints</th><th>Detail</th></tr></thead><tbody>' +
           sessionRows + "</tbody></table></div>"
         : '<div class="empty-files"><strong>No active sessions</strong><p>Start an opted-in item to seed or download.</p></div>') +
       "</section>" +
-      '<div class="admin-grid">' + enablePanel + metadataPanel + mappingPanel + "</div>" +
+      '<div class="admin-grid">' + enablePanel + magnetPanel + metadataPanel + mappingPanel + "</div>" +
       sessionReachPanel +
       metricsPanel;
   }
@@ -2775,7 +3918,13 @@
     item.id = value("manifestId").trim();
     item.kind = value("manifestKind") || "model";
     item.repo = value("manifestRepo").trim();
-    item.revision = value("manifestRevision").trim() || "main";
+    const parsedRepo = downloadSourceParts(item.repo, item.kind);
+    if (!parsedRepo.error && parsedRepo.repo) {
+      item.repo = parsedRepo.repo;
+      if (parsedRepo.git) item.kind = "git";
+      else if (parsedRepo.kind === "dataset" && item.kind === "model") item.kind = "dataset";
+    }
+    item.revision = value("manifestRevision").trim() || parsedRepo.revision || "main";
     item.target = value("manifestTarget").trim();
     item.family = value("manifestFamily").trim();
     item.category = value("manifestCategory").trim();
@@ -5301,6 +6450,47 @@
         const tier = { core: "base", extended: "esteso", optional: "opzionale" }[m[2]];
         return m[1] + " · " + tier;
       }],
+      [/^Planned items: ([\d.,]+)\. Use Manifest to edit or remove existing entries\.$/, function (m) {
+        return "Elementi pianificati: " + m[1] + ". Usa Manifest per modificare o rimuovere le voci esistenti.";
+      }],
+      [/^Added (.+) to the manifest on volume (.+)\.$/, function (m) {
+        return "Aggiunto " + m[1] + " al manifest sul volume " + m[2] + ".";
+      }],
+      [/^Added (.+) to the manifest and queued download job (.+)\.$/, function (m) {
+        return "Aggiunto " + m[1] + " al manifest e accodato il job di download " + m[2] + ".";
+      }],
+      [/^Added (.+) to the manifest, but the download could not be queued: ([\s\S]+)$/, function (m) {
+        return "Aggiunto " + m[1] + " al manifest, ma non è stato possibile accodare il download: " + m[2];
+      }],
+      [/^Source inspected at commit (.+)\.$/, function (m) {
+        return "Sorgente ispezionata al commit " + m[1] + ".";
+      }],
+      [/^Volume (.+) is read-only: choose a writable volume\.$/, function (m) {
+        return "Il volume " + m[1] + " è in sola lettura: scegli un volume scrivibile.";
+      }],
+      [/^Volume (.+) is read-only\.$/, function (m) {
+        return "Il volume " + m[1] + " è in sola lettura.";
+      }],
+      [/^Repository normalised to (.+)$/, function (m) {
+        return "Repository normalizzato in " + m[1];
+      }],
+      [/^Download started for (.+) → (.+) on volume (.+): (.+) metadata bytes, (.+) pieces, (.+) endpoint\(s\)\.$/, function (m) {
+        return "Download avviato per " + m[1] + " → " + m[2] + " sul volume " + m[3] + ": " + m[4] +
+          " byte di metadati, " + m[5] + " pezzi, " + m[6] + " endpoint.";
+      }],
+      [/^Sharing download started: (.+)$/, function (m) { return "Download di condivisione avviato: " + m[1]; }],
+      [/^Base: (.+) · nothing has been saved yet$/, function (m) {
+        return "Base: " + m[1] + " · non è ancora stato salvato nulla";
+      }],
+      [/^([\d.,]+) peer detail · ([\d.,]+) endpoint detail$/, function (m) {
+        return m[1] + " dettagli peer · " + m[2] + " dettagli endpoint";
+      }],
+      [/^(.+) · ([\d.,]+) blocks · quality (-?[\d.,]+)( · choking us)?$/, function (m) {
+        return m[1] + " · " + m[2] + " blocchi · qualità " + m[3] + (m[4] ? " · ci sta limitando" : "");
+      }],
+      [/^([\d.,]+) connected · ([\d.,]+) connecting$/, function (m) {
+        return m[1] + " connessi · " + m[2] + " in connessione";
+      }],
     ];
     for (let i = 0; i < rules.length; i++) {
       const match = rules[i][0].exec(text);
@@ -5332,7 +6522,7 @@
   function translatableParent(node) {
     const parent = node && node.parentElement;
     if (!parent) return null;
-    if (parent.closest("script, style, pre, code, textarea, .tag, .repo, .vol, [data-no-i18n]")) return null;
+    if (parent.closest("script, style, pre, code, textarea, .tag:not(.cat), .repo, .vol, [data-no-i18n]")) return null;
     return parent;
   }
 

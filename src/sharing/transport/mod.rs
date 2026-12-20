@@ -592,14 +592,19 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let accepted = tokio::time::timeout(Duration::from_secs(5), server_utp.accept()).await;
             let (stream, _) = accepted.unwrap().unwrap();
-            Connection::inbound_plain(Box::new(stream), &[info], hash(9), cfg.limits).await
+            let connection =
+                Connection::inbound_plain(Box::new(stream), &[info], hash(9), cfg.limits).await;
+            // The uTP dispatcher lives with the transport; keep it alive for
+            // as long as the accepted stream is in use.
+            (server_utp, connection)
         });
         let client_utp = utp::UtpTransport::bind("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
         let connector = Connector::new(cfg, Some(client_utp));
         let mut client = connector.connect(addr, info, hash(2)).await.unwrap();
-        let mut server = server_task.await.unwrap().unwrap();
+        let (_server_utp, connection) = server_task.await.unwrap();
+        let mut server = connection.unwrap();
         assert_eq!(client.state(), ConnectionState::Connected);
         client.send(&Message::Interested).await.unwrap();
         assert_eq!(server.recv().await.unwrap(), Message::Interested);

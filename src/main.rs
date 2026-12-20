@@ -1244,6 +1244,7 @@ async fn cmd_serve(
         token: Arc::new(token),
         started: Instant::now(),
         manifest_lock: Arc::new(tokio::sync::Mutex::new(())),
+        config_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     if config.server.refresh_secs > 0 {

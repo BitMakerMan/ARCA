@@ -17,7 +17,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path as FsPath, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Provider and task tests may have to wait for a cold model load. The normal
 /// chat timeout stays short; the admin test buttons get a longer budget.
@@ -49,6 +49,11 @@ pub fn router() -> Router<AppState> {
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
         .route("/sharing/status", get(sharing_status))
+        .route(
+            "/sharing/settings",
+            get(sharing_settings).put(sharing_settings_save),
+        )
+        .route("/sharing/download", post(sharing_download))
         .route("/sharing/metrics", get(sharing_metrics))
         .route("/sharing/enable", post(sharing_enable))
         .route("/sharing/disable", post(sharing_disable))
@@ -1281,6 +1286,99 @@ async fn sharing_status(State(state): State<AppState>) -> Response {
     ok(json!({ "ok": true, "sharing": state.jobs.sharing_status() }))
 }
 
+async fn sharing_settings(State(state): State<AppState>) -> Response {
+    let path = state.jobs.config_path().to_path_buf();
+    match tokio::task::spawn_blocking(move || crate::sharing::settings::load(&path)).await {
+        Ok(Ok(settings)) => ok(json!({ "ok": true, "settings": settings })),
+        Ok(Err(err)) => internal(format!("cannot load sharing settings: {err:#}")),
+        Err(err) => internal(format!("sharing settings task failed: {err}")),
+    }
+}
+
+async fn sharing_settings_save(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(text) = body
+        .get("toml")
+        .or_else(|| body.get("text"))
+        .and_then(Value::as_str)
+    else {
+        return bad("missing the [sharing] TOML block");
+    };
+    if text.len() > 256 * 1024 {
+        return bad("the [sharing] block is too large (limit 256 KiB)");
+    }
+    let Some(base) = body
+        .get("base_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing base_sha256: reload the settings before saving");
+    };
+    let text = text.to_string();
+    let base = base.to_string();
+    let path = state.jobs.config_path().to_path_buf();
+    let _guard = state.config_lock.lock().await;
+    match tokio::task::spawn_blocking(move || crate::sharing::settings::save(&path, &text, &base))
+        .await
+    {
+        Ok(Ok(saved)) => ok(json!({
+            "ok": true,
+            "restart_required": true,
+            "settings": saved,
+        })),
+        Ok(Err(err)) => {
+            if err
+                .downcast_ref::<crate::sharing::settings::SettingsConflict>()
+                .is_some()
+            {
+                return conflict(json!({ "error": format!("{err:#}") }));
+            }
+            bad(format!("{err:#}"))
+        }
+        Err(err) => internal(format!("sharing settings task failed: {err}")),
+    }
+}
+
+async fn sharing_download(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(input) = body
+        .get("magnet")
+        .or_else(|| body.get("input"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing a magnet link or info hash");
+    };
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let input = input.to_string();
+    let id = id.to_string();
+    let target = target.to_string();
+    let jobs = state.jobs.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(75),
+        jobs.sharing_download_metadata(&input, &id, &target),
+    )
+    .await;
+    match result {
+        Ok(Ok(report)) => ok(json!({
+            "ok": true,
+            "download": report,
+            "sharing": state.jobs.sharing_status(),
+        })),
+        Ok(Err(err)) => bad(format!("{err:#}")),
+        Err(_) => bad("metadata discovery timed out after 75 seconds"),
+    }
+}
+
 const SHARING_METRIC_CONTENT_TYPE: &str =
     "application/openmetrics-text; version=1.0.0; charset=utf-8";
 const SHARING_METRIC_SERIES_CAP: usize = 100;
@@ -1787,6 +1885,7 @@ mod metrics_tests {
                     enabled: true,
                     mode: "auto".to_string(),
                     active: true,
+                    paused: false,
                     license: "mit".to_string(),
                     gated: false,
                     redistributable: "allowed".to_string(),
@@ -1798,6 +1897,7 @@ mod metrics_tests {
                     enabled: false,
                     mode: "auto".to_string(),
                     active: false,
+                    paused: false,
                     license: String::new(),
                     gated: false,
                     redistributable: "unknown".to_string(),

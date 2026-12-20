@@ -53,6 +53,7 @@ pub struct ShareItemStatus {
     pub enabled: bool,
     pub mode: String,
     pub active: bool,
+    pub paused: bool,
     pub license: String,
     pub gated: bool,
     pub redistributable: String,
@@ -93,6 +94,7 @@ pub struct SessionReachabilityStatus {
 pub struct MetadataDownloadReport {
     pub id: String,
     pub target: String,
+    pub volume: String,
     pub info_hash: String,
     pub metadata_bytes: u64,
     pub pieces: u64,
@@ -108,11 +110,32 @@ pub struct SharingManager {
     runtime: Arc<SharingRuntime>,
     state: Mutex<SharingState>,
     handles: Mutex<HashMap<String, SessionHandle>>,
+    /// Fresh metadata downloads reserve their item id and target while the
+    /// bounded network fetch runs, before a session exists. Without this,
+    /// a download job or another metadata fetch could start on the same
+    /// target during the fetch window.
+    pending_downloads: Mutex<HashMap<String, String>>,
     metadata_stats: MetadataStats,
     reachability_policy: ReachabilityPolicy,
     reachability_builder: Arc<dyn MappingBuilder>,
     reachability_stats: Arc<ReachabilityStats>,
     mapping_metrics: Arc<MappingMetrics>,
+}
+
+/// Removes a metadata-download reservation on every exit path, including
+/// early errors and cancellation of the bounded fetch.
+struct PendingDownload<'a> {
+    pending: &'a Mutex<HashMap<String, String>>,
+    id: String,
+}
+
+impl Drop for PendingDownload<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.id);
+    }
 }
 
 /// Outcome of a bounded shutdown wait.
@@ -146,6 +169,7 @@ impl SharingManager {
             runtime: Arc::new(runtime),
             state: Mutex::new(state),
             handles: Mutex::new(HashMap::new()),
+            pending_downloads: Mutex::new(HashMap::new()),
             metadata_stats: MetadataStats::new(),
             reachability_policy,
             reachability_builder,
@@ -170,6 +194,7 @@ impl SharingManager {
                     runtime: Arc::new(runtime),
                     state: Mutex::new(SharingState::default()),
                     handles: Mutex::new(HashMap::new()),
+                    pending_downloads: Mutex::new(HashMap::new()),
                     metadata_stats: MetadataStats::new(),
                     reachability_policy,
                     reachability_builder: Arc::new(SystemMappingBuilder::default()),
@@ -230,6 +255,7 @@ impl SharingManager {
                     enabled: item.enabled,
                     mode: item.mode.clone(),
                     active: handles.contains_key(&item.id),
+                    paused: item.paused,
                     license: check
                         .as_ref()
                         .map(|check| check.facts.license.clone())
@@ -438,8 +464,12 @@ impl SharingManager {
     pub fn conflicting_item(&self, ids: &[String]) -> Option<String> {
         let mut handles = self.handles();
         handles.retain(|_, handle| !handle.is_finished());
+        let pending = self
+            .pending_downloads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         ids.iter()
-            .find(|id| handles.contains_key(id.as_str()))
+            .find(|id| handles.contains_key(id.as_str()) || pending.contains_key(id.as_str()))
             .cloned()
     }
 
@@ -454,9 +484,19 @@ impl SharingManager {
     }
 
     pub fn active_target_conflict(&self, target: &str) -> Option<String> {
-        self.active_item_ids()
+        if let Some(id) = self
+            .active_item_ids()
             .into_iter()
             .find(|id| self.target_for(id).as_deref() == Some(target))
+        {
+            return Some(id);
+        }
+        self.pending_downloads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .find(|(_, pending_target)| pending_target.as_str() == target)
+            .map(|(id, _)| id.clone())
     }
 
     pub async fn start(&self, requested: Option<Vec<String>>) -> Result<Vec<ShareStart>> {
@@ -531,6 +571,12 @@ impl SharingManager {
                 }
             }
         }
+        let started: Vec<String> = results
+            .iter()
+            .filter(|result| result.started)
+            .map(|result| result.id.clone())
+            .collect();
+        self.set_paused(&started, false)?;
         Ok(results)
     }
 
@@ -680,7 +726,7 @@ impl SharingManager {
             bail!("target {target} is already used by item {owner}");
         }
         if let Some(owner) = self.active_target_conflict(target) {
-            bail!("target {target} is already used by active session {owner}");
+            bail!("target {target} is already used by an active session or metadata download ({owner})");
         }
         let volume = self
             .config
@@ -692,12 +738,29 @@ impl SharingManager {
         crate::engine::safe_join(&volume.root, target)
             .with_context(|| format!("unsafe target {target:?}"))?;
 
+        // Reserve the id and target for the fetch window. `registry.register`
+        // protects the session once it starts, but the network fetch happens
+        // before that and must not race a job or another metadata download.
         {
-            let mut state = self.state();
-            state.enable(id, ItemMode::Download)?;
-            state.save(&self.state_dir)?;
+            let mut pending = self
+                .pending_downloads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if pending.contains_key(id) {
+                bail!("a metadata download for {id} is already in progress");
+            }
+            if let Some((owner, _)) = pending
+                .iter()
+                .find(|(_, pending_target)| pending_target.as_str() == target)
+            {
+                bail!("target {target} is already used by pending metadata download {owner}");
+            }
+            pending.insert(id.to_string(), target.to_string());
         }
-        self.runtime.opt_in(id);
+        let _pending = PendingDownload {
+            pending: &self.pending_downloads,
+            id: id.to_string(),
+        };
 
         let source = self.endpoints()?;
         let endpoints = source
@@ -740,45 +803,64 @@ impl SharingManager {
         };
         let pieces = item.pieces.len() as u64;
 
-        let utp = if transport.protocol.includes_utp() {
-            Some(
-                UtpTransport::bind("0.0.0.0:0".parse().expect("valid wildcard address"))
-                    .await
-                    .context("cannot bind the outbound uTP socket")?,
-            )
-        } else {
-            None
-        };
-        let connector = Connector::new(transport.clone(), utp);
-        let listener = self.bind_listener(&transport).await?;
-        let session = SessionConfig {
-            max_peers: sharing.max_connections,
-            upload_slots: sharing.upload_slots,
-            ..SessionConfig::default()
-        };
-        let request = ProvisionalSessionRequest {
-            root: volume.root.clone(),
-            state_dir: self.state_dir.clone(),
-            connector,
-            listener,
-            local_peer_id,
-            endpoints: Box::new(StaticEndpoints::new(endpoints)),
-            session,
-            read_only: volume.read_only,
-            id: id.to_string(),
-            target: target.to_string(),
-            item,
-        };
-        let handle = self.runtime.start_metadata_download(request)?;
-        let mut handles = self.handles();
-        if handles.contains_key(id) {
-            let _ = handle.stop();
-            bail!("a sharing session for {id} is already active");
+        {
+            let mut state = self.state();
+            state.enable(id, ItemMode::Download)?;
+            state.save(&self.state_dir)?;
         }
-        handles.insert(id.to_string(), handle);
+        self.runtime.opt_in(id);
+
+        // From here on the item is opted in on disk. Any failure before the
+        // session is registered must roll the opt-in back, otherwise the UI
+        // would show a paused-looking item that cannot start and has no lock.
+        let setup: Result<()> = async {
+            let utp = if transport.protocol.includes_utp() {
+                Some(
+                    UtpTransport::bind("0.0.0.0:0".parse().expect("valid wildcard address"))
+                        .await
+                        .context("cannot bind the outbound uTP socket")?,
+                )
+            } else {
+                None
+            };
+            let connector = Connector::new(transport.clone(), utp);
+            let listener = self.bind_listener(&transport).await?;
+            let session = SessionConfig {
+                max_peers: sharing.max_connections,
+                upload_slots: sharing.upload_slots,
+                ..SessionConfig::default()
+            };
+            let request = ProvisionalSessionRequest {
+                root: volume.root.clone(),
+                state_dir: self.state_dir.clone(),
+                connector,
+                listener,
+                local_peer_id,
+                endpoints: Box::new(StaticEndpoints::new(endpoints)),
+                session,
+                read_only: volume.read_only,
+                id: id.to_string(),
+                target: target.to_string(),
+                item,
+            };
+            let handle = self.runtime.start_metadata_download(request)?;
+            let mut handles = self.handles();
+            if handles.contains_key(id) {
+                let _ = handle.stop();
+                bail!("a sharing session for {id} is already active");
+            }
+            handles.insert(id.to_string(), handle);
+            Ok(())
+        }
+        .await;
+        if let Err(error) = setup {
+            let _ = self.disable(id);
+            return Err(error);
+        }
         Ok(MetadataDownloadReport {
             id: id.to_string(),
             target: target.to_string(),
+            volume: volume.id.clone(),
             info_hash: hex::encode(info_hash),
             metadata_bytes,
             pieces,
@@ -834,14 +916,19 @@ impl SharingManager {
         let utp_addr = transport.protocol.includes_utp().then_some(configured);
         match Listeners::bind(transport, tcp_addr, utp_addr).await {
             Ok(listeners) => Ok(Some(listeners)),
-            Err(error) => {
-                Err(error).with_context(|| format!("cannot bind sharing.listen {listen}"))
-            }
+            Err(error) => Err(error).with_context(|| {
+                format!(
+                    "cannot bind sharing.listen {listen}: only one live session can own a listen \
+                     address; stop the active session or run another instance on a different port"
+                )
+            }),
         }
     }
 
     pub fn stop(&self, requested: Option<Vec<String>>) -> Result<usize> {
-        self.control(requested, |handle| handle.stop())
+        let ids = self.control(requested.clone(), |handle| handle.stop())?;
+        self.clear_paused(requested.as_deref().unwrap_or(&ids))?;
+        Ok(ids.len())
     }
 
     pub async fn stop_and_wait(
@@ -874,20 +961,26 @@ impl SharingManager {
     }
 
     pub fn pause(&self, requested: Option<Vec<String>>) -> Result<usize> {
-        self.control(requested, |handle| handle.pause())
+        let ids = self.control(requested, |handle| handle.pause())?;
+        if !ids.is_empty() {
+            self.set_paused(&ids, true)?;
+        }
+        Ok(ids.len())
     }
 
     pub fn cancel(&self, requested: Option<Vec<String>>) -> Result<usize> {
-        self.control(requested, |handle| handle.cancel())
+        let ids = self.control(requested.clone(), |handle| handle.cancel())?;
+        self.clear_paused(requested.as_deref().unwrap_or(&ids))?;
+        Ok(ids.len())
     }
 
-    fn control<F>(&self, requested: Option<Vec<String>>, action: F) -> Result<usize>
+    fn control<F>(&self, requested: Option<Vec<String>>, action: F) -> Result<Vec<String>>
     where
         F: Fn(&SessionHandle) -> Result<()>,
     {
         let mut handles = self.handles();
         handles.retain(|_, handle| !handle.is_finished());
-        let mut count = 0;
+        let mut controlled = Vec::new();
         for (id, handle) in handles.iter() {
             let selected = requested
                 .as_ref()
@@ -895,10 +988,45 @@ impl SharingManager {
                 .unwrap_or(true);
             if selected {
                 action(handle)?;
-                count += 1;
+                controlled.push(id.clone());
             }
         }
-        Ok(count)
+        Ok(controlled)
+    }
+
+    fn set_paused(&self, ids: &[String], paused: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.state();
+        let mut changed = false;
+        for id in ids {
+            changed |= state.set_paused(id, paused);
+        }
+        if changed {
+            state.save(&self.state_dir)?;
+        }
+        Ok(())
+    }
+
+    fn clear_paused(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            let mut state = self.state();
+            let paused: Vec<String> = state
+                .items
+                .iter()
+                .filter(|item| item.paused)
+                .map(|item| item.id.clone())
+                .collect();
+            for id in &paused {
+                state.set_paused(id, false);
+            }
+            if !paused.is_empty() {
+                state.save(&self.state_dir)?;
+            }
+            return Ok(());
+        }
+        self.set_paused(ids, false)
     }
 
     pub async fn wait(&self, id: &str) -> Option<SessionOutcome> {
@@ -1679,6 +1807,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_metadata_downloads_reserve_the_id_and_target() {
+        let root = temp_dir("download-reservation");
+        let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        manager
+            .pending_downloads
+            .lock()
+            .unwrap()
+            .insert("demo".to_string(), "01_modelli/demo".to_string());
+        let same_id = manager
+            .download_metadata(VALID_HASH, "demo", "01_modelli/other")
+            .await
+            .unwrap_err();
+        assert!(same_id.to_string().contains("already in progress"));
+        let same_target = manager
+            .download_metadata(VALID_HASH, "other", "01_modelli/demo")
+            .await
+            .unwrap_err();
+        assert!(same_target.to_string().contains("already used"));
+        assert_eq!(
+            manager.conflicting_item(&["demo".to_string()]),
+            Some("demo".to_string())
+        );
+        assert_eq!(
+            manager.active_target_conflict("01_modelli/demo"),
+            Some("demo".to_string())
+        );
+        manager.pending_downloads.lock().unwrap().clear();
+        assert_eq!(manager.conflicting_item(&["demo".to_string()]), None);
+        assert_eq!(manager.active_target_conflict("01_modelli/demo"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn metadata_download_rejects_unsafe_input_before_writing() {
         let root = temp_dir("download-unsafe");
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
@@ -1892,6 +2053,8 @@ mod tests {
         assert!(!root.join("archive/00_meta/locks/demo.json").exists());
         assert!(!root.join("archive/01_modelli/demo").exists());
         assert_eq!(manager.status().metadata.fetches_failed, 1);
+        assert_eq!(manager.conflicting_item(&["demo".to_string()]), None);
+        assert_eq!(manager.active_target_conflict("01_modelli/demo"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

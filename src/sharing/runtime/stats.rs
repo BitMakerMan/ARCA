@@ -226,6 +226,23 @@ pub struct RuntimeStatsSnapshot {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub struct PeerDetail {
+    pub addr: String,
+    pub state: String,
+    pub quality: i64,
+    pub blocks_verified: u64,
+    pub timeouts: u64,
+    pub am_choking: bool,
+    pub peer_choking: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EndpointDetail {
+    pub addr: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SessionProgressSnapshot {
     pub state: String,
     pub pieces_present: u64,
@@ -238,6 +255,10 @@ pub struct SessionProgressSnapshot {
     pub peers_requesting: u64,
     pub peers_banned: u64,
     pub endpoints: u64,
+    /// Bounded details for the admin console: counts stay complete, lists are
+    /// capped so a hostile swarm cannot inflate status responses.
+    pub peer_details: Vec<PeerDetail>,
+    pub endpoint_details: Vec<EndpointDetail>,
 }
 
 #[derive(Debug, Default)]

@@ -6,7 +6,9 @@ use crate::hf::{FileProgress, ProgressFn};
 use crate::import::{self, ImportMode, ImportOptions};
 use crate::index::{build, human_bytes, write_cache, ArchiveIndex};
 use crate::scan;
-use crate::sharing::manager::{BackfillSummary, ShareStart, SharingManager, SharingStatus};
+use crate::sharing::manager::{
+    BackfillSummary, MetadataDownloadReport, ShareStart, SharingManager, SharingStatus,
+};
 use crate::sharing::state::ItemMode;
 use anyhow::{anyhow, Context, Result};
 use chrono::Local;
@@ -244,6 +246,20 @@ impl JobManager {
         self.sharing.status()
     }
 
+    /// Path of the configuration file this process was started with.
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    pub async fn sharing_download_metadata(
+        &self,
+        input: &str,
+        id: &str,
+        target: &str,
+    ) -> Result<MetadataDownloadReport> {
+        self.sharing.download_metadata(input, id, target).await
+    }
+
     pub async fn sharing_start(&self, requested: Option<Vec<String>>) -> Result<Vec<ShareStart>> {
         let ids = match requested.clone() {
             Some(ids) if !ids.is_empty() => ids,
@@ -369,13 +385,13 @@ impl JobManager {
             }
             if let Some(active) = self.sharing.conflicting_item(&ids) {
                 return Err(anyhow!(
-                    "a sharing session for {active} is active; stop it before queueing this job"
+                    "an active sharing session or metadata download for {active} blocks this job; stop it before queueing"
                 ));
             }
             if let Some(target) = params.get("target").and_then(Value::as_str) {
                 if let Some(active) = self.sharing.active_target_conflict(target) {
                     return Err(anyhow!(
-                        "a sharing session for {active} already uses target {target}"
+                        "a sharing session or metadata download for {active} already uses target {target}"
                     ));
                 }
             }

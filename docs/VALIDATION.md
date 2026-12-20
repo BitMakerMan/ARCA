@@ -5,6 +5,118 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.3.0 — 2026-12-20
+
+- **Date:** 2026-12-20
+- **Code:** `feature/0.3.0-sharing-complete`, validated before merge
+- **Version:** `0.3.0`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Chrome headless, local Ollama
+- **CI:** the pull-request checks on the release head
+- **Documentation:** user-facing notes are in
+  [RELEASE-NOTES.md](RELEASE-NOTES.md)
+
+### Result summary
+
+| Target | What ran | Result |
+|---|---|---|
+| Windows 11 x86_64 | Format, clippy, 529 tests per test binary, web syntax, release build | Pass |
+| Add & download | Real Hugging Face inspect, manifest preview/apply, 7-file download, hash verification | Pass |
+| Bilingual docs | Ollama generation, English and Italian proposals, per-language approval, API fallback | Pass |
+| Git and import | Local git clone, two-file folder import, hashes and catalog | Pass |
+| Sharing settings | Load, save, backup, conflict, invalid value, restart | Pass |
+| Sharing actions | Backfill, opt-in, start, pause, restart persistence, resume, stop | Pass |
+| Magnet download | Metadata exchange, swarm transfer, lock, catalog, listener reuse | Pass |
+| Browser UI | English/Italian switch, wizard, docs, sharing, mobile layout, console | Pass |
+| Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
+
+The Raspberry Pi row stays red. Packaging is supported; physical hardware
+validation is still an open release gate and is not claimed here.
+
+### Windows checks
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | Pass |
+| Lints | `cargo clippy --locked --all-targets -- -D warnings` | Pass |
+| Tests | `cargo test --locked --all-targets` | 529 passed per test binary, 0 failed |
+| Web syntax | `node --check src/web/app.js` | Pass |
+| Release build | `cargo build --locked --release` | `arcad 0.3.0` |
+
+### Isolated end-to-end run
+
+The E2E run used the release binary on three loopback instances with separate
+configuration, state and archive directories created for the test. It did not
+touch `D:\ARCA_SERVER`, the production archive, existing models or the live
+`arcad.exe`. The instances used admin tokens scoped to the test and a local
+Ollama endpoint.
+
+| Phase | Evidence | Result |
+|---|---|---|
+| Hugging Face | `hf-internal-testing/tiny-random-bert`, commit `f171d7baecaf37b5da5a3616d8833b9969753535`, 7 files, 539539 bytes | Inspect, preview, apply, backup, audit, download, verify |
+| Manifest conflict | Apply with a stale `base_sha256` | `409`, no write |
+| Docs | English and Italian proposals from `gemma3:4b`, separately approved | `docs.json`, `docs.md`, `docs.it.json`, `docs.it.md` |
+| Docs API | `?lang=it`, default request, `?lang=fr` | Italian served, English default, English fallback |
+| Git | Local fixture at `e1ca8d837f0014666063fb3305997975d3d02e39` | Clone, `repo_type=git`, commit in lock |
+| Import | Two files, 300072 bytes, copy mode | Both SHA-256 values match, catalog complete |
+| Sharing settings | `max_sessions` 4 to 3, new comment | Backup written, server section and volumes preserved, value loaded after restart |
+| Sharing settings errors | Old hash and invalid mode | `409` and `400`; configuration unchanged |
+| Sharing actions | Backfill, opt-in with acknowledgement, start, pause | Piece hashes derived, licence ack stored, session live, pause persisted |
+| Pause restart | Restart while paused | `paused=true` survives; sessions do not resume automatically |
+| Resume and stop | Resume, then stop | Pause cleared, session starts, stop clears the session |
+| Magnet | Info hash `09cbcac3c740cc1a916f3c86c6ba777e4e1b408f`, 139 metadata bytes, 1 piece, 1 peer | 135024 bytes transferred, both file hashes match, lock and catalog complete |
+
+The magnet run exposed a real lifecycle defect: after a session stopped, its uTP
+dispatcher kept the UDP port bound, so a following session failed with
+`os error 10048`. The fix cancels the dispatcher when the last transport handle
+is dropped and awaits the aborted accept task before the session reports
+stopped. A regression test drops a transport and rebinds the same UDP port; the
+E2E run then stopped a session and started another on the same address without
+restarting `arcad`.
+
+### Browser checks
+
+Playwright with headless Chrome loaded the real server, not the mock harness:
+
+- four catalog items rendered, including the downloaded swarm item;
+- the English/Italian switch changed the admin and public copy, and the choice
+  survived a reload;
+- the Download wizard normalized a real Hugging Face URL and showed commit
+  `f171d7baecaf37b5da5a3616d8833b9969753535` and the licence from the live
+  inspection;
+- the Documentation tab opened the Italian variant and showed the Italian
+  language badge;
+- the Sharing tab loaded the saved `[sharing]` block, the magnet panel and the
+  test items;
+- a 390-pixel viewport had no horizontal overflow in the admin console;
+- no unexpected console errors were recorded.
+
+The earlier mock-server suite also exercised the wizard conflict path, the
+sharing settings save path, the magnet form, the language switch and a 15-section
+translation scan with no leftover dictionary keys in the tested screens.
+
+### Compatibility checks
+
+- An English document without a `lang` field is served as English.
+- An archive with only `docs.json` / `docs.md` remains readable.
+- The public response is additive; existing fields are unchanged.
+- `state/sharing.json` without `paused` loads with the default `false`.
+- Manifest, lock and wire contracts are unchanged from 0.2.6.
+
+### Not verified
+
+- Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
+  backup restore and a 72-hour soak.
+- An external security audit and cryptographic signing of tags or assets.
+- Docker/GHCR publication; there is no Dockerfile and the repository is private.
+- Cloud LLM providers and very small models for documentation generation.
+- Safari, Firefox and physical mobile devices.
+- The GLM download and import; the operator will import it through Arca.
+- Concurrent sharing sessions on one `sharing.listen` address. The listener is a
+  single socket; sequential sessions work, but a second live session on the same
+  address returns a bind error. Use another address or another instance.
+
+## 0.2.6 record (2026-12-19)
+
 - **Date:** 2026-12-19
 - **Code:** `v0.2.6` release tree, validated on the pull-request head before merge
 - **Version:** `0.2.6`
