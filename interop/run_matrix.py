@@ -321,6 +321,11 @@ class ArcaProcess:
             self.peers,
         )
         run_cmd(
+            [self.arcad, "--config", self.config, "share", "on"],
+            30,
+            log=self.log,
+        )
+        run_cmd(
             [self.arcad, "--config", self.config, "share", "enable", "demo", "--mode", "seed"],
             30,
             log=self.log,
@@ -1023,6 +1028,30 @@ class Runner:
         arca_image = self.manifest["arca"]["base_image"]
         version = None
         try:
+            docker(
+                [
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "-u",
+                    "%d:%d" % (os.getuid(), os.getgid()),
+                    "-v",
+                    "%s:/usr/local/bin/arcad:ro" % self.arcad,
+                    "-v",
+                    "%s:%s" % (base, base),
+                    "-w",
+                    str(base),
+                    "--entrypoint",
+                    "/usr/local/bin/arcad",
+                    arca_image,
+                    "--config",
+                    str(config),
+                    "share",
+                    "on",
+                ],
+                log=log,
+            )
             docker(
                 [
                     "run",
