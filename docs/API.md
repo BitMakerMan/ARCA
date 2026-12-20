@@ -67,7 +67,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -268,7 +268,7 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. Git and manual sources return `network: false`. |
 | `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
 | `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. A replacing upsert returns `409 replace_required` unless `confirm_replace` is true. |
-| `GET` | `/volumes` | Configured volumes, the configuration `sha256`, and per-volume availability, manifest, archive name, item counts and free space. |
+| `GET` | `/volumes` | Configured volumes, the configuration `sha256`, and per-volume availability, manifest, archive name, item counts, free space and index aggregates (`archive_bytes`, `planned_bytes`, `kinds`). |
 | `POST` | `/volumes/check` | Read-only dry run for a new or adopted volume; body `{"id":"cold","root":"E:\\arca-cold","mode":"new|adopt","create":true,"read_only":false}`. |
 | `POST` | `/volumes` | Append one validated `[[volumes]]` block after a backup and base-hash check. Requires `base_sha256`; returns `restart_required: true`. |
 | `PATCH` | `/volumes/{id}` | Set `read_only` on one volume; body `{"read_only":true,"base_sha256":"..."}`. Edits only that block and returns `restart_required: true`. |
@@ -540,7 +540,13 @@ much more expensive SHA-256 preview.
 `GET /volumes` returns the configured volumes and the SHA-256 of the complete
 configuration file. Each volume carries `id`, `root`, `read_only`,
 `available`, `manifest`, `archive_name`, `items`, `complete`, `free_bytes`,
-`total_bytes` and an `error` string when the root is missing.
+`total_bytes` and an `error` string when the root is missing. It also includes
+the index aggregates used by the volume charts: `archive_bytes` is the logical
+size of complete items, `planned_bytes` is the size of incomplete items, and
+`kinds` is a list of `{kind, items, complete, bytes, planned_bytes}` ordered by
+kind. Sizes are logical and come from the same index that serves the catalog;
+`free_bytes` and `total_bytes` always describe one filesystem, so volumes that
+share a disk report the same capacity rather than being summed.
 
 `POST /volumes/check` is a read-only dry run. The body is
 `{"id":"cold","root":"E:\\arca-cold","mode":"new","create":true,"read_only":false}`.

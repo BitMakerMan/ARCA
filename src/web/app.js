@@ -60,6 +60,8 @@
   const headerP2P = $("#headerP2P");
   const confirmDialog = $("#confirmDialog");
   const volumeDialog = $("#volumeDialog");
+  const volumeDetailDialog = $("#volumeDetailDialog");
+  const volumeDetailBody = $("#volumeDetailBody");
 
   let token = readToken();
   let adminToken = readAdminToken();
@@ -150,6 +152,8 @@
     volumeNotice: "",
     volumeRestartPending: false,
     volumeCheck: null,
+    volumeDetailId: "",
+    jobFilter: "all",
     volumeForm: {
       mode: "new",
       id: "",
@@ -222,6 +226,7 @@
     kinds: new Set(),
     tiers: new Set(),
     category: "",
+    volume: "",
     status: "",
     sort: "default",
     view: "",
@@ -611,34 +616,60 @@
     });
 
     const select = $("#categorySelect");
-    if (!select) return;
-    const current = state.category;
-    const counts = new Map();
-    state.items.forEach(function (item) {
-      if (!item.category) return;
-      counts.set(item.category, (counts.get(item.category) || 0) + 1);
-    });
-    const entries = Array.from(counts.entries())
-      .map(function (entry) {
-        return { code: entry[0], count: entry[1], label: categoryLabel(entry[0]) };
-      })
-      .sort(function (a, b) {
-        return a.label.localeCompare(b.label, "en");
+    if (select) {
+      const current = state.category;
+      const counts = new Map();
+      state.items.forEach(function (item) {
+        if (!item.category) return;
+        counts.set(item.category, (counts.get(item.category) || 0) + 1);
       });
-
-    select.innerHTML =
-      '<option value="">All categories</option>' +
-      entries
+      const entries = Array.from(counts.entries())
         .map(function (entry) {
-          return '<option value="' + esc(entry.code) + '">' + esc(entry.label) + " (" + entry.count + ")</option>";
+          return { code: entry[0], count: entry[1], label: categoryLabel(entry[0]) };
+        })
+        .sort(function (a, b) {
+          return a.label.localeCompare(b.label, "en");
+        });
+
+      select.innerHTML =
+        '<option value="">All categories</option>' +
+        entries
+          .map(function (entry) {
+            return '<option value="' + esc(entry.code) + '">' + esc(entry.label) + " (" + entry.count + ")</option>";
+          })
+          .join("");
+
+      if (current && counts.has(current)) {
+        select.value = current;
+      } else {
+        select.value = "";
+        state.category = "";
+      }
+    }
+
+    const volumeSelect = $("#volumeSelect");
+    if (!volumeSelect) return;
+    const volumeCounts = new Map();
+    state.items.forEach(function (item) {
+      if (!item.volume) return;
+      volumeCounts.set(item.volume, (volumeCounts.get(item.volume) || 0) + 1);
+    });
+    const volumeIds = state.volumes.length
+      ? state.volumes.map(function (volume) { return volume.id; })
+      : Array.from(volumeCounts.keys());
+    volumeSelect.innerHTML =
+      '<option value="">All volumes</option>' +
+      volumeIds
+        .sort(function (a, b) { return String(a).localeCompare(String(b), "en"); })
+        .map(function (id) {
+          return '<option value="' + esc(id) + '">' + esc(id) + " (" + (volumeCounts.get(id) || 0) + ")</option>";
         })
         .join("");
-
-    if (current && counts.has(current)) {
-      select.value = current;
+    if (state.volume && volumeIds.indexOf(state.volume) !== -1) {
+      volumeSelect.value = state.volume;
     } else {
-      select.value = "";
-      state.category = "";
+      volumeSelect.value = "";
+      state.volume = "";
     }
   }
 
@@ -687,6 +718,7 @@
       if (state.kinds.size && !state.kinds.has(item.kind)) return false;
       if (state.tiers.size && !state.tiers.has(item.tier)) return false;
       if (state.category && item.category !== state.category) return false;
+      if (state.volume && item.volume !== state.volume) return false;
       if (state.status === "complete" && !item.complete) return false;
       if (state.status === "planned" && item.complete) return false;
 
@@ -719,6 +751,7 @@
       (state.kinds.size ? 1 : 0) +
       (state.tiers.size ? 1 : 0) +
       (state.category ? 1 : 0) +
+      (state.volume ? 1 : 0) +
       (state.status ? 1 : 0)
     );
   }
@@ -728,6 +761,7 @@
     state.kinds.clear();
     state.tiers.clear();
     state.category = "";
+    state.volume = "";
     state.status = "";
     state.sort = "default";
 
@@ -735,6 +769,8 @@
     if (search) search.value = "";
     const category = $("#categorySelect");
     if (category) category.value = "";
+    const volume = $("#volumeSelect");
+    if (volume) volume.value = "";
     const sort = $("#sortSelect");
     if (sort) sort.value = "default";
 
@@ -869,7 +905,7 @@
           "<p>No model, dataset or repository is in the catalog yet. Import what you already have on disk or plan what to download from Hugging Face or a git repository.</p>" +
           '<div class="empty-actions">' +
           '<button class="btn btn-primary" type="button" data-admin-entry="import">Import from your disks</button>' +
-          '<button class="btn btn-ghost" type="button" data-admin-entry="plan">Plan models and datasets</button>' +
+          '<button class="btn btn-ghost" type="button" data-admin-entry="operations">Plan models and datasets</button>' +
           "</div>";
       } else {
         empty.dataset.mode = "filtered";
@@ -1332,6 +1368,21 @@
     }
   }
 
+  function goToCatalogVolume(volumeId) {
+    state.volume = volumeId || "";
+    const select = $("#volumeSelect");
+    if (select) select.value = state.volume;
+    renderCatalog();
+    if (window.location.hash !== "#catalog") window.location.hash = "catalog";
+    else setView("catalog");
+    const section = $("#catalog-grid") || $("#view-catalog");
+    if (section) {
+      window.setTimeout(function () {
+        section.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "start" });
+      }, 40);
+    }
+  }
+
   /* ------------------------------------------------------------------------
      Events
      ------------------------------------------------------------------------ */
@@ -1353,6 +1404,14 @@
     if (category) {
       category.addEventListener("change", function () {
         state.category = category.value;
+        renderCatalog();
+      });
+    }
+
+    const volume = $("#volumeSelect");
+    if (volume) {
+      volume.addEventListener("change", function () {
+        state.volume = volume.value;
         renderCatalog();
       });
     }
@@ -1470,6 +1529,14 @@
     });
 
     document.addEventListener("click", onAdminClick);
+    if (volumeDetailDialog) {
+      volumeDetailDialog.addEventListener("click", function (event) {
+        if (event.target === volumeDetailDialog) closeVolumeDetail();
+      });
+      volumeDetailDialog.addEventListener("close", function () {
+        admin.volumeDetailId = "";
+      });
+    }
     document.addEventListener("submit", onAdminSubmit);
     document.addEventListener("input", onAdminInput);
     document.addEventListener("change", onAdminChange);
@@ -1485,7 +1552,9 @@
     const entry = event.target.closest("[data-admin-entry]");
     if (!entry) return;
     event.preventDefault();
-    admin.tab = entry.dataset.adminEntry;
+    const tab = entry.dataset.adminEntry === "sources" ? "volumes" : entry.dataset.adminEntry;
+    if (admin.ready) switchAdminTab(tab);
+    else admin.tab = tab;
     if (window.location.hash === "#admin") {
       setView("admin");
     } else {
@@ -1505,12 +1574,20 @@
     if (goto) {
       event.preventDefault();
       const volumeId = goto.dataset.volumeDownload || "";
+      if (volumeDetailDialog && volumeDetailDialog.open) closeVolumeDetail();
       switchAdminTab(goto.dataset.adminGoto);
       if (volumeId) {
         admin.download.volume = volumeId;
         admin.download.form.volume = volumeId;
         loadDownloadPlan(volumeId);
       }
+      return;
+    }
+    const jobFilter = target.closest("[data-job-filter]");
+    if (jobFilter) {
+      event.preventDefault();
+      admin.jobFilter = jobFilter.dataset.jobFilter || "all";
+      renderAdmin();
       return;
     }
     if (target.closest("[data-ops-preview]")) {
@@ -1694,6 +1771,44 @@
     if (volumeToggle) {
       event.preventDefault();
       toggleVolumeReadOnly(volumeToggle.dataset.volumeToggle, volumeToggle.dataset.volumeReadOnly === "true");
+      return;
+    }
+    const volumeDetails = target.closest("[data-volume-details]");
+    if (volumeDetails) {
+      event.preventDefault();
+      openVolumeDetail(volumeDetails.dataset.volumeDetails);
+      return;
+    }
+    if (target.closest("[data-volume-detail-close]")) {
+      event.preventDefault();
+      closeVolumeDetail();
+      return;
+    }
+    const volumeCatalog = target.closest("[data-volume-catalog]");
+    if (volumeCatalog) {
+      event.preventDefault();
+      closeVolumeDetail();
+      goToCatalogVolume(volumeCatalog.dataset.volumeCatalog);
+      return;
+    }
+    const volumePlan = target.closest("[data-volume-plan]");
+    if (volumePlan) {
+      event.preventDefault();
+      const planVolume = volumePlan.dataset.volumePlan || "";
+      closeVolumeDetail();
+      admin.ops.volume = planVolume;
+      admin.ops.plan = null;
+      admin.ops.stale = false;
+      switchAdminTab("operations");
+      return;
+    }
+    if (target.closest("[data-scan-focus]")) {
+      event.preventDefault();
+      const scan = $("#scanPath");
+      if (scan) {
+        scan.focus();
+        scan.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "center" });
+      }
       return;
     }
     if (target.closest("[data-import-browse]")) {
@@ -2126,10 +2241,10 @@
     adminRefreshTimer = window.setInterval(function () {
       if (state.view !== "admin" || !admin.ready) return;
       if (document.hidden) return;
-      const monitorScan = admin.tab === "sources" && !!admin.scanJobId;
+      const monitorScan = admin.tab === "import" && !!admin.scanJobId;
       const monitorSharing = admin.tab === "sharing";
       if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan && !monitorSharing) return;
-      if (admin.tab === "import" && !admin.importJobId) return;
+      if (admin.tab === "import" && !admin.importJobId && !admin.scanJobId) return;
       if (monitorSharing && (admin.sharingBusy || admin.sharingSettingsBusy ||
           admin.sharingSettingsDirty || admin.sharingDownloadBusy)) return;
       const active = document.activeElement;
@@ -2175,11 +2290,11 @@
         throw err;
       }));
     }
-    if (admin.tab === "engines" || admin.tab === "sources") {
+    if (admin.tab === "engines" || admin.tab === "import") {
       calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
-    if (admin.tab === "sources" && !admin.volumeBusy) {
+    if ((admin.tab === "volumes" || admin.tab === "import") && !admin.volumeBusy) {
       calls.push(loadVolumeData(true, true));
     }
     if (admin.tab === "plan") {
@@ -2257,14 +2372,18 @@
       }
     }
     admin.lastRefresh = new Date().toISOString();
-    if (admin.tab === "sources" && admin.scanJobId) {
+    if (admin.tab === "import" && admin.scanJobId) {
       // Keep the form stable while the scan runs; the next poll renders the result.
       return;
     }
     renderAdmin();
+    if (admin.volumeDetailId && volumeDetailDialog && volumeDetailDialog.open) {
+      renderVolumeDetail();
+    }
   }
 
   function switchAdminTab(tab) {
+    if (tab === "sources") tab = "volumes";
     if (admin.tab === tab) return;
     admin.tab = tab;
     admin.sharingError = "";
@@ -2304,7 +2423,7 @@
     else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
     else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
     else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
-    else if (admin.tab === "sources") content.innerHTML = adminSourcesHTML();
+    else if (admin.tab === "volumes" || admin.tab === "sources") content.innerHTML = adminVolumesHTML();
     updateDownloadSelection();
     updateScanSelectionUI();
     filterDownloadRows();
@@ -2355,11 +2474,13 @@
       " · Pending proposals: " + fmtNum(s.proposals_pending) + " · Documents: " + fmtNum(s.docs) + "</p></section>" +
       '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
       '<div class="admin-actions">' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">Rebuild index</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">Plan &amp; operations</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">New download</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">Generate documentation</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sources">Scan source</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="volumes">' + esc(t("Manage volumes")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download">' + esc(t("Add an item")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="import">' + esc(t("Scan a folder")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">' + esc(t("Plan & operations")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">' + esc(t("Open jobs")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">' + esc(t("Generate documentation")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">' + esc(t("Rebuild index")) + "</button>" +
       "</div>" +
       '<p class="panel-caption">Plan changes always require a preview and approval.</p></section>' +
       "</div>";
@@ -5148,6 +5269,10 @@
 
   function adminJobsHTML() {
     const jobs = admin.jobs || [];
+    const filter = admin.jobFilter || "all";
+    const filteredJobs = filter === "all"
+      ? jobs
+      : jobs.filter(function (job) { return job.status === filter; });
     const active = jobs.filter(isJobActive);
     const running = active.filter(function (job) { return job.status === "running"; });
     const queued = active.filter(function (job) { return job.status === "queued"; });
@@ -5157,14 +5282,17 @@
       : '<div class="empty-files"><strong>Queue empty</strong><p>Downloads, imports, verifications and documentation appear here while they run.</p></div>';
     const planned = (state.items || []).filter(function (item) { return !item.complete; });
     const selected = admin.selectedDownloads || new Set();
-    const rows = jobs.length
-      ? jobs.map(function (job) {
+    const rows = filteredJobs.length
+      ? filteredJobs.map(function (job) {
           return '<tr><td><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span></td>" +
             "<td><strong>" + esc(job.title || job.kind) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
             "<td>" + jobProgressHTML(job) + "</td>" +
             "<td>" + jobActionsHTML(job) + "</td></tr>";
         }).join("")
-      : '<tr><td colspan="4"><div class="empty-files"><strong>No jobs</strong><p>Queue a download, an import or a scan.</p></div></td></tr>';
+      : '<tr><td colspan="4"><div class="empty-files"><strong>' +
+        (jobs.length ? "No jobs match this status" : "No jobs") + "</strong><p>" +
+        (jobs.length ? "Choose another status or queue new work." : "Queue a download, an import or a scan.") +
+        "</p></div></td></tr>";
     const downloadRows = planned.length
       ? planned.map(function (item) {
           const checked = selected.has(item.id) ? " checked" : "";
@@ -5186,9 +5314,39 @@
       '<div class="download-list">' + downloadRows + "</div>" +
       '<div class="admin-inline spread"><span class="panel-caption" id="downloadSelected">0 selected</span>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-job-verify-all>Verify all complete</button></div></section>' +
-      '<section class="panel admin-jobs-panel"><div class="panel-head"><h2>All jobs</h2><span class="panel-note">' + fmtNum(jobs.length) + " jobs</span></div>" +
+      '<section class="panel admin-jobs-panel"><div class="panel-head"><h2>All jobs</h2><span class="panel-note">' +
+      (filter === "all" ? jobCountText(jobs.length) : fmtNum(filteredJobs.length) + " of " + jobCountText(jobs.length)) +
+      "</span></div>" +
+      jobFilterHTML(jobs) +
       '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Status</th><th>Job</th><th>Progress</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
       "</div>";
+  }
+
+  function jobCountText(count) {
+    return fmtNum(count) + (count === 1 ? " job" : " jobs");
+  }
+
+  function jobFilterHTML(jobs) {
+    const labels = {
+      all: "All",
+      running: "Running",
+      queued: "Queued",
+      paused: "Paused",
+      done: "Done",
+      failed: "Failed",
+      cancelled: "Cancelled",
+    };
+    const statuses = ["all", "running", "queued", "paused", "done", "failed", "cancelled"];
+    const filter = admin.jobFilter || "all";
+    return '<div class="admin-job-filters" role="group" aria-label="Filter jobs by status">' +
+      statuses.map(function (status) {
+        const count = status === "all"
+          ? jobs.length
+          : jobs.filter(function (job) { return job.status === status; }).length;
+        return '<button class="admin-job-filter' + (filter === status ? " is-active" : "") +
+          '" type="button" data-job-filter="' + status + '" aria-pressed="' + (filter === status ? "true" : "false") + '">' +
+          esc(t(labels[status])) + ' <span class="chip-count">' + fmtNum(count) + "</span></button>";
+      }).join("") + "</div>";
   }
 
   function isJobActive(job) {
@@ -5717,10 +5875,10 @@
       (readOnly ? '<p class="panel-caption"><span class="admin-badge error">read-only</span> the selected volume does not accept writes: choose another volume or enable writing in the configuration.</p>' : "") +
       '<div class="admin-actions"><button class="btn btn-ghost btn-sm" type="button" data-import-preview' + (busy ? " disabled" : "") + '>Preview</button>' +
       '<button class="btn btn-primary btn-sm" type="button" data-import-apply' + (busy ? " disabled" : "") + '>Import now</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sources">Scan a folder</button></div>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-scan-focus>Scan a folder</button></div>' +
       '<p class="panel-caption">The lock is written last, only after verification. Duplicates are skipped; <strong>force</strong> quarantines mismatched files as <code>.bad-*</code>.</p></section>' +
       '<section class="panel"><div class="panel-head"><h2>Result</h2><button class="link-btn" type="button" data-import-refresh>Refresh</button></div>' + resultHTML + "</section>" +
-      "</div>";
+      "</div>" + sourcesAndScanHTML();
   }
 
   function rememberImportField(element) {
@@ -6333,34 +6491,216 @@
     return badges.join(" ");
   }
 
-  function volumeCardHTML(volume, index) {
-    const free = Number(volume.free_bytes) || 0;
+  const VOLUME_KIND_LABEL = {
+    model: "Models",
+    dataset: "Datasets",
+    git: "Software",
+    manual: "Manual",
+  };
+
+  function volumeKindLabel(kind) {
+    return t(VOLUME_KIND_LABEL[kind] || (kind ? kind : "Other"));
+  }
+
+  function volumeKindClass(kind) {
+    return Object.prototype.hasOwnProperty.call(VOLUME_KIND_LABEL, kind) ? kind : "other";
+  }
+
+  function volumeKindOrder(kind) {
+    const order = { model: 0, dataset: 1, git: 2, manual: 3 };
+    return order[kind] == null ? 4 : order[kind];
+  }
+
+  function volumeCapacity(volume) {
     const total = Number(volume.total_bytes) || 0;
-    const hasSpace = total > 0;
-    const space = hasSpace
-      ? t(fmtBytes(free) + " free of " + fmtBytes(total))
-      : t(volume.available === false ? "disk not mounted" : "space unavailable");
+    const free = Math.min(Number(volume.free_bytes) || 0, total);
+    const archive = Number(volume.archive_bytes) || 0;
+    const used = Math.max(0, total - free);
+    const archiveUsed = Math.min(archive, used);
+    const otherUsed = Math.max(0, used - archiveUsed);
+    const freeShown = Math.max(0, total - archiveUsed - otherUsed);
+    return {
+      total: total,
+      free: freeShown,
+      archive: archive,
+      archiveUsed: archiveUsed,
+      otherUsed: otherUsed,
+      hasSpace: total > 0,
+    };
+  }
+
+  function capacityBarHTML(volume) {
+    const capacity = volumeCapacity(volume);
+    if (!capacity.hasSpace) {
+      return '<div class="capacity-bar is-unknown" role="img" aria-label="' +
+        esc(t(volume.available === false ? "disk not mounted" : "space unavailable")) + '"></div>';
+    }
+    const pct = function (value) { return (value / capacity.total * 100).toFixed(3); };
+    const archivePct = pct(capacity.archiveUsed);
+    const otherPct = pct(capacity.otherUsed);
+    const freePct = pct(capacity.free);
+    return '<div class="capacity-bar" role="img" aria-label="' +
+      esc(t("Archive") + " " + fmtBytes(capacity.archiveUsed) + ", " + t("Other data") + " " + fmtBytes(capacity.otherUsed) + ", " + t("Free") + " " + fmtBytes(capacity.free)) + '">' +
+      '<span class="capacity-seg capacity-archive" data-progress="' + archivePct + '" title="' + esc(t("Archive")) + " " + esc(fmtBytes(capacity.archiveUsed)) + '"></span>' +
+      '<span class="capacity-seg capacity-other" data-progress="' + otherPct + '" title="' + esc(t("Other data")) + " " + esc(fmtBytes(capacity.otherUsed)) + '"></span>' +
+      '<span class="capacity-seg capacity-free" data-progress="' + freePct + '" title="' + esc(t("Free")) + " " + esc(fmtBytes(capacity.free)) + '"></span>' +
+      "</div>";
+  }
+
+  function capacityLegendHTML(volume) {
+    const capacity = volumeCapacity(volume);
+    if (!capacity.hasSpace) {
+      return '<p class="panel-caption">' + esc(t(volume.available === false ? "disk not mounted" : "space unavailable")) + "</p>";
+    }
+    return '<div class="capacity-legend">' +
+      '<span><i class="legend-dot capacity-archive"></i>' + esc(t("Archive")) + " " + esc(fmtBytes(capacity.archiveUsed)) + "</span>" +
+      '<span><i class="legend-dot capacity-other"></i>' + esc(t("Other data")) + " " + esc(fmtBytes(capacity.otherUsed)) + "</span>" +
+      '<span><i class="legend-dot capacity-free"></i>' + esc(t("Free")) + " " + esc(fmtBytes(capacity.free)) + " / " + esc(fmtBytes(capacity.total)) + "</span>" +
+      "</div>";
+  }
+
+  function donutChartHTML(segments, options) {
+    const opts = options || {};
+    const list = (segments || []).filter(function (segment) { return Number(segment.value) > 0; });
+    const total = list.reduce(function (sum, segment) { return sum + Number(segment.value); }, 0);
+    const size = Number(opts.size) || 118;
+    if (!total) {
+      return '<div class="donut-chart is-empty" data-donut-size="' + size + '">' +
+        '<svg viewBox="0 0 100 100" aria-hidden="true"><circle class="donut-track" cx="50" cy="50" r="42"></circle></svg>' +
+        '<div class="donut-center"><strong>-</strong><span>' + esc(t("No complete items")) + "</span></div></div>";
+    }
+    let offset = 0;
+    const rings = list.map(function (segment) {
+      const value = Number(segment.value);
+      const part = value / total * 100;
+      const title = (segment.label || segment.kind || "") + ": " + fmtBytes(value);
+      const ring = '<circle class="donut-seg kind-' + esc(volumeKindClass(segment.kind)) +
+        '" cx="50" cy="50" r="42" pathLength="100" stroke-dasharray="' + part.toFixed(3) + " " + (100 - part).toFixed(3) +
+        '" stroke-dashoffset="' + (-offset).toFixed(3) + '"><title>' + esc(title) + "</title></circle>";
+      offset += part;
+      return ring;
+    }).join("");
+    return '<div class="donut-chart" data-donut-size="' + size + '">' +
+      '<svg viewBox="0 0 100 100" role="img" aria-label="' + esc(opts.label || t("Archive composition")) + '">' +
+      '<circle class="donut-track" cx="50" cy="50" r="42"></circle>' + rings + "</svg>" +
+      '<div class="donut-center"><strong>' + esc(opts.centerTop || fmtBytes(total)) + "</strong>" +
+      (opts.centerBottom ? "<span>" + esc(opts.centerBottom) + "</span>" : "") + "</div></div>";
+  }
+
+  function kindLegendHTML(kinds, options) {
+    const opts = options || {};
+    const list = (kinds || []).filter(function (kind) { return Number(kind.bytes) > 0; });
+    if (!list.length) {
+      return '<p class="panel-caption">' + esc(t("No complete items")) + "</p>";
+    }
+    return '<div class="kind-legend">' + list.map(function (kind) {
+      return '<div class="kind-legend-row"><span class="kind-name"><i class="legend-dot kind-' +
+        esc(volumeKindClass(kind.kind)) + '"></i>' + esc(volumeKindLabel(kind.kind)) + "</span>" +
+        "<span><strong>" + esc(fmtBytes(kind.bytes)) + "</strong>" +
+        (opts.showCount === false ? "" : ' <span class="admin-muted">' + fmtNum(kind.complete || 0) + "</span>") +
+        "</span></div>";
+    }).join("") + "</div>";
+  }
+
+  function kindSegments(kinds) {
+    return (kinds || []).map(function (kind) {
+      return { kind: kind.kind, label: volumeKindLabel(kind.kind), value: Number(kind.bytes) || 0 };
+    });
+  }
+
+  function volumeCompositionHTML(volume) {
+    return '<div class="volume-composition">' +
+      donutChartHTML(kindSegments(volume.kinds), {
+        size: 86,
+        label: t("Archive composition") + " " + volume.id,
+        centerTop: fmtNum(volume.complete || 0),
+        centerBottom: t("ready"),
+      }) +
+      kindLegendHTML(volume.kinds || [], { showCount: true }) +
+      "</div>";
+  }
+
+  function archiveTotals(volumes) {
+    const totals = { volumes: volumes.length, items: 0, complete: 0, archive: 0, planned: 0, kinds: new Map() };
+    volumes.forEach(function (volume) {
+      totals.items += Number(volume.items) || 0;
+      totals.complete += Number(volume.complete) || 0;
+      totals.archive += Number(volume.archive_bytes) || 0;
+      totals.planned += Number(volume.planned_bytes) || 0;
+      (volume.kinds || []).forEach(function (kind) {
+        const current = totals.kinds.get(kind.kind) ||
+          { kind: kind.kind, items: 0, complete: 0, bytes: 0, planned_bytes: 0 };
+        current.items += Number(kind.items) || 0;
+        current.complete += Number(kind.complete) || 0;
+        current.bytes += Number(kind.bytes) || 0;
+        current.planned_bytes += Number(kind.planned_bytes) || 0;
+        totals.kinds.set(kind.kind, current);
+      });
+    });
+    totals.kindList = Array.from(totals.kinds.values()).sort(function (left, right) {
+      return volumeKindOrder(left.kind) - volumeKindOrder(right.kind) || left.kind.localeCompare(right.kind, "en");
+    });
+    return totals;
+  }
+
+  function storageOverviewHTML(volumes) {
+    const totals = archiveTotals(volumes);
+    const segments = kindSegments(totals.kindList);
+    return '<section class="panel admin-storage-overview"><div class="panel-head"><h2>Storage overview</h2>' +
+      '<span class="panel-note">' + esc(t("Logical sizes from the index")) + "</span></div>" +
+      '<div class="storage-overview-grid"><div class="storage-kpis">' +
+      '<div class="storage-kpi"><span>' + esc(t("Volumes")) + "</span><strong>" + fmtNum(totals.volumes) + "</strong></div>" +
+      '<div class="storage-kpi"><span>' + esc(t("Items")) + "</span><strong>" + fmtNum(totals.complete) + " / " + fmtNum(totals.items) + "</strong><small>" + esc(t("ready")) + "</small></div>" +
+      '<div class="storage-kpi"><span>' + esc(t("Archive size")) + "</span><strong>" + esc(fmtBytes(totals.archive)) + "</strong></div>" +
+      '<div class="storage-kpi"><span>' + esc(t("Planned")) + "</span><strong>" + esc(fmtBytes(totals.planned)) + "</strong></div>" +
+      "</div><div class=\"storage-composition\">" +
+      '<div class="storage-composition-head"><h3>' + esc(t("Archive composition")) + '</h3><span class="panel-note">' + esc(t("By type")) + "</span></div>" +
+      '<div class="storage-composition-body">' +
+      donutChartHTML(segments, {
+        size: 132,
+        label: t("Archive composition"),
+        centerTop: fmtBytes(totals.archive),
+        centerBottom: t("archive"),
+      }) +
+      kindLegendHTML(totals.kindList, { showCount: true }) +
+      "</div></div></div>" +
+      '<p class="panel-caption">' + esc(t("Archive sizes are logical sizes of complete items from the index. A volume reports the capacity of its filesystem; volumes that share a disk report the same capacity.")) + "</p></section>";
+  }
+
+  function volumeCardHTML(volume, index) {
+    const capacity = volumeCapacity(volume);
+    const analytics = volume.archive_bytes != null && Array.isArray(volume.kinds);
     const nextReadOnly = !volume.read_only;
+    const space = capacity.hasSpace
+      ? fmtBytes(capacity.free) + " " + t("free of") + " " + fmtBytes(capacity.total)
+      : t(volume.available === false ? "disk not mounted" : "space unavailable");
     return '<article class="volume-card admin-volume-card" data-volume-card="' + esc(volume.id) + '">' +
       '<div class="volume-head"><span class="volume-icon" aria-hidden="true">' +
       '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
       '<path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>' +
-      "</span><div><h3>" + esc(volume.id) + (index === 0 ? ' <span class="admin-badge">primary</span>' : "") + "</h3>" +
-      '<code title="' + esc(volume.root) + '">' + esc(volume.root) + "</code></div></div>" +
+      "</span><div class=\"volume-head-copy\"><h3>" + esc(volume.id) + (index === 0 ? ' <span class="admin-badge">primary</span>' : "") + "</h3>" +
+      '<code title="' + esc(volume.root) + '">' + esc(volume.root) + "</code>" +
       '<div class="volume-stats">' + volumeBadges(volume) +
-      (volume.archive_name ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>" : "") + "</div>" +
+      (volume.archive_name ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>" : "") + "</div></div></div>" +
       '<div class="volume-metrics">' +
-      "<span><strong>" + fmtNum(volume.items || 0) + "</strong> items</span>" +
-      "<span><strong>" + fmtNum(volume.complete || 0) + "</strong> ready</span>" +
+      "<span><strong>" + fmtNum(volume.items || 0) + "</strong> " + esc(t("items")) + "</span>" +
+      "<span><strong>" + fmtNum(volume.complete || 0) + "</strong> " + esc(t("ready")) + "</span>" +
+      "<span><strong>" + esc(analytics ? fmtBytes(volume.archive_bytes || 0) : "—") + "</strong> " + esc(t("archive")) + "</span>" +
       "<span>" + esc(space) + "</span>" +
       "</div>" +
+      (analytics ? '<div class="volume-capacity">' + capacityBarHTML(volume) + capacityLegendHTML(volume) + "</div>" + volumeCompositionHTML(volume) : "") +
+      (analytics && Number(volume.planned_bytes) > 0
+        ? '<p class="panel-caption volume-planned">' + esc(t("Planned")) + ": " + esc(fmtBytes(volume.planned_bytes)) + "</p>"
+        : "") +
       (volume.error ? '<p class="form-error">' + esc(volume.error) + "</p>" : "") +
       '<div class="admin-volume-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-details="' + esc(volume.id) + '">' + esc(t("Details")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-catalog="' + esc(volume.id) + '">' + esc(t("Browse items")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download" data-volume-download="' +
+      esc(volume.id) + '"' + (volume.read_only || volume.available === false ? " disabled" : "") + ">" + esc(t("Add an item")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-volume-toggle="' + esc(volume.id) +
       '" data-volume-read-only="' + (nextReadOnly ? "true" : "false") + '"' + (admin.volumeBusy ? " disabled" : "") + ">" +
-      (volume.read_only ? "Allow writes" : "Make read-only") + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download" data-volume-download="' +
-      esc(volume.id) + '"' + (volume.read_only || volume.available === false ? " disabled" : "") + ">Add an item</button>" +
+      esc(t(volume.read_only ? "Allow writes" : "Make read-only")) + "</button>" +
       "</div></article>";
   }
 
@@ -6638,17 +6978,98 @@
         '<button class="btn btn-ghost btn-sm" type="button" data-volume-reload>Reload page</button></div>'
       : "";
     const cards = volumes.length
-      ? '<div class="volumes-grid">' + volumes.map(volumeCardHTML).join("") + "</div>"
+      ? '<div class="volumes-grid admin-volumes-grid">' + volumes.map(volumeCardHTML).join("") + "</div>"
       : '<div class="empty-files"><strong>No volumes yet</strong><p>Add the first volume to create an archive, or adopt an existing Arca folder. Downloads need a writable volume.</p>' +
         '<button class="btn btn-primary btn-sm" type="button" data-volume-add>Add the first volume</button></div>';
-    return '<section class="panel"><div class="panel-head"><h2>Volumes</h2>' +
+    const analytics = !!(admin.volumeData && Array.isArray(admin.volumeData.volumes));
+    return (volumes.length && analytics ? storageOverviewHTML(volumes) : "") +
+      '<section class="panel admin-volume-list"><div class="panel-head"><h2>Capacity by volume</h2>' +
       '<div class="panel-head-actions"><span class="panel-note">' + fmtNum(volumes.length) + (volumes.length === 1 ? " volume" : " volumes") + "</span>" +
       '<button class="btn btn-primary btn-sm" type="button" data-volume-add>Add volume</button></div></div>' +
       notice + restart + cards +
       '<p class="panel-caption">A volume is an independent archive with its own manifest, locks and checksums. An item lives entirely on one volume. Adding or changing a volume edits <code>arca.toml</code> with a backup and requires an arcad restart.</p></section>';
   }
 
-  function adminSourcesHTML() {
+  function adminVolumesHTML() {
+    return volumePanelHTML();
+  }
+
+  function currentVolume(id) {
+    const volumes = (admin.volumeData && admin.volumeData.volumes) || state.volumes || [];
+    return volumes.find(function (volume) { return volume.id === id; }) || null;
+  }
+
+  function openVolumeDetail(id) {
+    admin.volumeDetailId = id || "";
+    renderVolumeDetail();
+    if (volumeDetailDialog && typeof volumeDetailDialog.showModal === "function" && !volumeDetailDialog.open) {
+      volumeDetailDialog.showModal();
+    }
+  }
+
+  function closeVolumeDetail() {
+    admin.volumeDetailId = "";
+    if (volumeDetailDialog && volumeDetailDialog.open) volumeDetailDialog.close();
+  }
+
+  function renderVolumeDetail() {
+    if (!volumeDetailBody) return;
+    const volume = currentVolume(admin.volumeDetailId);
+    if (!volume) {
+      volumeDetailBody.innerHTML = '<div class="empty-files"><strong>Volume unavailable</strong><p>Reload the volume list and try again.</p></div>';
+      return;
+    }
+    const title = $("#volumeDetailTitle");
+    if (title) title.textContent = t("Volume details") + ": " + volume.id;
+    const subtitle = $("#volumeDetailSubtitle");
+    if (subtitle) subtitle.textContent = volume.root;
+    const capacity = volumeCapacity(volume);
+    const related = (state.items || []).filter(function (item) { return item.volume === volume.id; });
+    const largest = related.slice().sort(function (left, right) {
+      return (Number(right.size_bytes) || 0) - (Number(left.size_bytes) || 0);
+    }).slice(0, 10);
+    const rows = largest.length
+      ? largest.map(function (item) {
+          return '<tr><td><strong>' + esc(item.id) + "</strong>" +
+            (item.repo ? '<div class="admin-muted">' + esc(item.repo) + "</div>" : "") + "</td>" +
+            "<td>" + esc(volumeKindLabel(item.kind)) + "</td>" +
+            "<td>" + esc(fmtBytes(item.size_bytes || 0)) + "</td>" +
+            '<td><span class="admin-badge ' + (item.complete ? "ok" : "warn") + '">' +
+            esc(t(item.complete ? "ready" : "planned")) + "</span></td></tr>";
+        }).join("")
+      : '<tr><td colspan="4"><div class="empty-files"><strong>No items on this volume</strong><p>Use Add an item or Import to populate it.</p></div></td></tr>';
+    const nextReadOnly = !volume.read_only;
+    volumeDetailBody.innerHTML =
+      '<div class="volume-detail-meta">' + volumeBadges(volume) +
+      (volume.archive_name ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>" : "") +
+      '<span class="admin-muted">' + esc(volume.root) + "</span></div>" +
+      '<div class="admin-grid two volume-detail-grid">' +
+      '<section class="volume-detail-card"><h3>' + esc(t("Capacity")) + "</h3>" +
+      '<div class="volume-detail-capacity"><strong>' + esc(capacity.hasSpace ? fmtBytes(capacity.free) : t("space unavailable")) + "</strong>" +
+      (capacity.hasSpace ? "<span>" + esc(t("free of")) + " " + esc(fmtBytes(capacity.total)) + "</span>" : "") + "</div>" +
+      capacityBarHTML(volume) + capacityLegendHTML(volume) + "</section>" +
+      '<section class="volume-detail-card"><h3>' + esc(t("Archive composition")) + "</h3>" +
+      '<div class="volume-detail-composition">' + donutChartHTML(kindSegments(volume.kinds), {
+        size: 118,
+        label: t("Archive composition") + " " + volume.id,
+        centerTop: fmtBytes(volume.archive_bytes || 0),
+        centerBottom: t("archive"),
+      }) + kindLegendHTML(volume.kinds || [], { showCount: true }) + "</div></section></div>" +
+      '<section class="volume-detail-card"><div class="panel-head"><h3>' + esc(t("Largest items")) + "</h3>" +
+      '<span class="panel-note">' + fmtNum(related.length) + " " + esc(t("items")) + "</span></div>" +
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>ID</th><th>' + esc(t("Type")) +
+      "</th><th>" + esc(t("Size")) + "</th><th>" + esc(t("Status")) + "</th></tr></thead><tbody>" + rows + "</tbody></table></div></section>" +
+      '<div class="admin-actions volume-detail-actions">' +
+      '<button class="btn btn-primary btn-sm" type="button" data-volume-catalog="' + esc(volume.id) + '">' + esc(t("Browse items")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-plan="' + esc(volume.id) + '">' + esc(t("Plan for this volume")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download" data-volume-download="' +
+      esc(volume.id) + '"' + (volume.read_only || volume.available === false ? " disabled" : "") + ">" + esc(t("Add an item")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-toggle="' + esc(volume.id) +
+      '" data-volume-read-only="' + (nextReadOnly ? "true" : "false") + '"' + (admin.volumeBusy ? " disabled" : "") + ">" +
+      esc(t(volume.read_only ? "Allow writes" : "Make read-only")) + "</button></div>";
+  }
+
+  function sourcesAndScanHTML() {
     const control = admin.control || {};
     const sources = Array.isArray(control.sources) ? control.sources : [];
     const volumeList = admin.volumeData && Array.isArray(admin.volumeData.volumes)
@@ -6678,7 +7099,9 @@
         archiveHTML +
         scanBatchHTML(result, archiveItems, candidates)
       : '<p class="panel-caption">' + (admin.scanJobId ? "Scanning… the result appears here when the job finishes." : "The scan is read-only and queues a job. The result appears here when it finishes.") + "</p>";
-    return volumePanelHTML() +
+    return '<div class="admin-sources-head"><h2>' + esc(t("Discover local material")) + "</h2>" +
+      '<p class="panel-caption">' + esc(t("Sources and scans feed Import: they read disks and propose items without copying anything.")) + "</p></div>" +
+      '<div class="admin-grid two admin-sources-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Sources</h2><span class="panel-note">' + fmtNum(sources.length) + "</span></div>" + sourcesHTML +
       '<form id="sourceForm" class="admin-form-grid" autocomplete="off">' +
       '<label class="field"><span>ID</span><input class="form-input" id="sourceId" placeholder="external-hdd"></label>' +
@@ -6695,7 +7118,7 @@
       '<button class="btn btn-ghost btn-sm" type="button" data-scan-browse>Browse</button>' +
       '<label class="field inline"><span>Depth</span><input class="form-input small" type="number" min="1" max="12" id="scanDepth" value="12"></label>' +
       '<button class="btn btn-primary btn-sm" type="submit">Scan</button></form>' +
-      '<div class="scan-result">' + scanHTML + "</div></section>";
+      '<div class="scan-result">' + scanHTML + "</div></section></div>";
   }
 
   async function addSource(event) {
@@ -7192,6 +7615,7 @@
         return m[1] + " selezionati" + (m[2] ? " · " + m[2] : "");
       }],
       [/^([\d.,]+) jobs?$/, function (m) { return m[1] + " job"; }],
+      [/^([\d.,]+) of ([\d.,]+) jobs?$/, function (m) { return m[1] + " di " + m[2] + " job"; }],
       [/^([\d.,]+) pieces?$/, function (m) { return m[1] + " " + items(m[1], "pezzo", "pezzi"); }],
       [/^([\d.,]+) live$/, function (m) { return m[1] + " attive"; }],
       [/^([\d.,]+) in parallel$/, function (m) { return m[1] + " in parallelo"; }],
@@ -7557,6 +7981,17 @@
       const pct = Math.max(0, Math.min(100, Number(el.getAttribute("data-progress")) || 0));
       el.style.width = pct + "%";
       el.removeAttribute("data-progress");
+    });
+    const donuts = [];
+    if (root && root.nodeType === 1 && root.matches("[data-donut-size]")) donuts.push(root);
+    const foundDonuts = scope.querySelectorAll("[data-donut-size]");
+    for (let i = 0; i < foundDonuts.length; i++) donuts.push(foundDonuts[i]);
+    donuts.forEach(function (el) {
+      const size = Math.max(0, Number(el.getAttribute("data-donut-size")) || 0);
+      if (!size) return;
+      el.style.width = size + "px";
+      el.style.height = size + "px";
+      el.removeAttribute("data-donut-size");
     });
   }
 

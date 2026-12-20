@@ -5,6 +5,97 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.5.0 — 2026-12-20
+
+- **Date:** 2026-12-20
+- **Code:** `feature/0.5.0-admin-navigation-volumes`, validated before merge
+- **Version:** `0.5.0`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Chrome 159.0.8154.58
+  headless (Playwright), isolated loopback server
+- **CI:** the pull-request checks on the release head
+- **Documentation:** user-facing notes are in
+  [RELEASE-NOTES.md](RELEASE-NOTES.md)
+
+### Result summary
+
+| Target | What ran | Result |
+|---|---|---|
+| Windows 11 x86_64 | Format, clippy, 538 tests per test binary, web syntax, debug build | Pass |
+| Admin workflow | 43 Playwright checks: tab order, Volumes analytics, detail dialog, catalog filter, Jobs filter, Import, Italian pass | Pass |
+| Volume actions | 17 Playwright checks: plan/add actions, read-only confirmation, restart prompt and banner, Italian pass | Pass |
+| Restart and read-only | 9 Playwright checks after a real restart: banner cleared, read-only badge, writes refused, Italian labels | Pass |
+| Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
+
+The Raspberry Pi row stays red. Packaging is supported; physical hardware
+validation is still an open release gate and is not claimed here.
+
+### Windows checks
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | Pass |
+| Lints | `cargo clippy --locked --all-targets -- -D warnings` | Pass; Cargo still warns that `package.homepage` duplicates `package.repository` |
+| Tests | `cargo test --locked --all-targets` | 538 passed per test binary, 0 failed |
+| Web syntax | `node --check src/web/app.js` and `node --check src/web/i18n.js` | Pass |
+| Version | `arcad --version` | `arcad 0.5.0` |
+
+The new `volumes::tests::aggregates_complete_and_planned_bytes_by_kind` test is
+part of the 538. It checks complete and planned bytes, item counts and per-kind
+totals against a fixed index.
+
+### Isolated browser run
+
+The browser run used a separate configuration, state directory and archive under
+`%TEMP%\arca-ui-050`, served by the debug binary on `127.0.0.1:8099`. It did not
+touch `D:\ARCA_SERVER`, the production archive, existing models or the live
+`arcad.exe`. The instance mounted two volumes with seven items and a separate
+read-only toggle.
+
+Playwright with headless Chrome ran 69 checks in three passes:
+
+- **Workflow and analytics (43 checks).** The tab order is Overview → Volumes →
+  Add & download → Import → Plan & operations → Jobs → Sharing → Engines →
+  Manifest editor → Docs & proposals. The old combined tab is gone. The Volumes
+  tab rendered two cards, four storage KPIs, three doughnuts, one arc per
+  complete kind, two stacked capacity bars and the planned sizes. The global
+  doughnut showed 370.0 GB with the Models/Datasets/Software split; each volume
+  doughnut showed its own ready count. The detail dialog showed capacity,
+  composition, the largest items table and the action buttons.
+- **Catalog and jobs (part of the 43 checks).** Browse items opened the catalog
+  filtered to `archivio`, the option list carried per-volume counts, and reset
+  restored all seven items. The Jobs filter exposed seven statuses with counts,
+  a Done job, a filtered empty state for Cancelled, and the unfiltered list on
+  All. Import contained the source form and the local scan.
+- **Volume actions (17 checks).** Plan for this volume opened Plan & operations
+  with that volume selected. Add an item opened Add & download on the same
+  volume. Toggling a writable volume asked for confirmation, then showed the
+  styled **Restart arcad** prompt with Later/Restart now. Later kept the pending
+  restart banner, and the Italian pass translated the banner and the prompt.
+- **After restart (9 checks).** The server was stopped and started again. The
+  banner cleared, the cold volume showed **read-only**, Add an item was disabled,
+  the detail dialog carried the read-only badge and its doughnut, and the Italian
+  labels for Allow writes and Add an item were correct.
+- No page errors or CSP violations were recorded. Dynamic chart and capacity
+  sizes are applied through CSSOM after rendering, so the nonce-based
+  `style-src` policy stays in force.
+
+The isolated API reported `archive_bytes` 130.0 GB and `planned_bytes` 130.0 GB
+for `archivio`, and 240.0 GB and 30.0 GB for `cold`. The global totals were
+370.0 GB complete and 160.0 GB planned, matching the index and the rendered KPIs.
+
+### Not verified
+
+- Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
+  backup restore and a 72-hour soak.
+- A live UNC or NAS mount. UNC and verbatim Windows paths are handled in the
+  code, but no network share was mounted for this run.
+- An external security audit and cryptographic signing of tags or assets.
+- Safari, Firefox and physical mobile devices; the browser evidence is headless
+  Chrome only.
+- Hugging Face, git-clone, magnet-transfer and local-LLM documentation runs.
+  The manifest, lock and public wire contracts are unchanged from 0.3.0, so the
+  0.3.0 records below remain the evidence for those flows.
+
 ## 0.4.0 — 2026-12-20
 
 - **Date:** 2026-12-20

@@ -96,18 +96,19 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The version for this release is **0.4.0**. It delivers the approved admin
-experience: volume check/create/adopt and read-only management, a persisted
-global sharing switch with a fail-closed schema upgrade, the review-first
-**Add & download** flow, and consistent confirmation and toast feedback. The
+The version for this release is **0.5.0**. It delivers the approved admin
+workflow: volumes with capacity and composition analytics, sources and scans
+folded into Import, a job status filter and a catalog volume filter, with
+volume management actions kept on the same restart and hash-guard rules. The
 target was selected on 2026-12-20. The crate version in `Cargo.toml` and
 `Cargo.lock` and the release tag must match; the release workflow checks this
 and refuses a tag that does not.
 
 Linux and Raspberry Pi support became official in 0.2.6; that tag and its
 assets are final and do not move. The manifest, lock and public wire contracts
-do not change in 0.4.0. `state/sharing.json` moves to schema 2 and upgrades with
-the master switch off, so sharing must be turned on explicitly after an upgrade.
+do not change in 0.5.0. The 0.4.0 line remains the release that introduced
+volume management, the global sharing switch and the review-first
+**Add & download** flow; its sharing schema 2 upgrade stays in place.
 
 The number and the public timing are product decisions, not packaging details.
 Both maintainers must agree before the release issue is opened. Do not tag a
