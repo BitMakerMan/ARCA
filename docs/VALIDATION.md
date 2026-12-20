@@ -11,8 +11,9 @@ a claim can be checked. The release gates themselves are in
 - **Code:** `feature/0.6.0-settings-ui` head `e9f5cc7`, merged to `main` as
   `d53e827`, tagged `v0.6.0`
 - **Version:** `0.6.0`
-- **Environment:** Windows 11 x86_64, Rust 1.100.1, Edge 159.0.4402.72 headless
-  (Playwright), isolated loopback server
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, headless Edge
+  159.0.4402.72, Firefox 162.0.1 and Playwright WebKit 27.2, isolated loopback
+  server
 - **CI:** CI #76 (pull request), CI #77 (`main`), Crash recovery #34, Interop
   matrix #34, Soak #27, Release #5
 - **Documentation:** user-facing notes are in
@@ -24,7 +25,7 @@ a claim can be checked. The release gates themselves are in
 |---|---|---|
 | Windows 11 x86_64 | Format, `cargo check --all-targets`, 549 library tests, web syntax, debug version | Pass |
 | Linux and Windows CI | Format, clippy, all-target tests, release builds, supply-chain, five fuzz targets, aarch64 build and native smoke | Pass |
-| Settings browser run | Seven sub-pages, save/reload, token guard, Advanced TOML, structured sharing, Overview checklist | Pass |
+| Settings browser run | Seven sub-pages, save/reload, token guard, Advanced TOML, structured sharing, checklist in Edge, Firefox and WebKit | Pass; WebKit logs a CSP warning |
 | Release assets | Nine assets downloaded and verified against `SHA256SUMS` and sidecars | Pass |
 | Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
 
@@ -59,7 +60,11 @@ The run used a separate configuration, state directory and archive under
 `127.0.0.1:18099`. It did not touch `D:\ARCA_SERVER`, the production archive,
 existing models or the live `arcad.exe`.
 
-Playwright with headless Edge verified:
+Playwright with headless Edge 159 and Firefox 162 ran the same checks and passed
+with no page or console errors. Playwright WebKit 27.2 passed the functional
+checks but logged one or two CSP console warnings about a refused stylesheet;
+the page kept the nonce stylesheet (673 rules) and the computed layout, so the
+warning did not break rendering. Safari was not tested.
 
 - The Settings tab exposes seven sub-pages and marks the active one:
   Access & security, Hugging Face, Download engine, AI providers, Sharing,
@@ -74,7 +79,32 @@ Playwright with headless Edge verified:
   the browser.
 - Overview renders the five checklist steps: volume, Hugging Face, engine,
   sharing and first import.
-- No page errors or console errors were recorded.
+- Edge and Firefox recorded no page or console errors; WebKit recorded the CSP
+  console warning above and no page errors.
+
+### Post-publication checks
+
+These ran on 2026-12-20 after publication, against the same 0.6.0 binary. The
+checks used temporary configuration, state and archive directories;
+`D:\ARCA_SERVER` was not touched.
+
+- **Live Hugging Face endpoint.** `POST /api/admin/settings/hf/test` with
+  `https://huggingface.co`, no token, returned `ok: true`,
+  `authenticated: false`, `token_verified: false`, `sample_repo: "gpt2"` and
+  revision `607a30d783dfa663caf39e06633721c8d4cfcd7e`. The anonymous public-repo
+  resolve works; `whoami` with a real token was not exercised.
+- **Access token after restart.** `PUT /api/admin/settings/access` saved a
+  runner token, wrote a timestamped backup and reported a restart. After
+  stopping and starting `arcad` with the same configuration,
+  `GET /api/admin/settings` returned 401 without a token and 200 with
+  `Authorization: Bearer ...`; the access view reported `runner_token_set: true`
+  and `runner_token_source: configuration`. `GET /health` stayed at 200. The
+  admin UI loaded Settings and listed the seven sub-pages with the saved token
+  in `sessionStorage`.
+- **Published Windows archive.** The
+  `arcad-0.6.0-x86_64-pc-windows-msvc.zip` asset was downloaded through the
+  release API, its SHA-256 matched, the archive extracted to `arcad.exe`, and
+  `arcad.exe --version` printed `arcad 0.6.0`.
 
 ### Release and assets
 
@@ -104,17 +134,11 @@ immediately after publication, and `private=true` was confirmed.
 
 - Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
   backup restore and a 72-hour soak.
-- The Settings Hugging Face test against a live `huggingface.co` endpoint or a
-  mirror. The page, save and reload were exercised; the network test button and
-  the source badge were not asserted.
-- A restart after saving a new access token to confirm the new token gate
-  end-to-end. The save path, conflict rejection, backup and token-source logic
-  are covered by the Rust tests.
-- The Windows executable extracted from the published zip. Its archive checksum
-  matched, and CI built and tested the same commit on `windows-latest`.
+- A live Hugging Face endpoint with a real token. The anonymous test resolved
+  `gpt2`; the `whoami` path and a real download were not exercised.
 - An external security audit and cryptographic signing of tags or assets.
-- Safari, Firefox and physical mobile devices; the browser evidence is headless
-  Edge only.
+- Safari and physical mobile devices. Firefox and Playwright WebKit were tested;
+  WebKit is not Safari.
 - Live sharing sessions and discovery; sharing remains outside the Phase 1
   support promise.
 
