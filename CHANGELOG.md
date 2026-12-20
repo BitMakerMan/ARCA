@@ -3,6 +3,48 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.5.0 - 2026-12-20
+
+The admin console now follows the archive workflow. **Volumes** becomes a
+capacity and composition view with management actions, sources and scans move
+into **Import**, and **Jobs** gains a status filter. The manifest, lock and
+public wire contracts do not change.
+
+### Added
+
+- **Workflow navigation**: the admin tabs are ordered as Overview → Volumes →
+  Add & download → Import → Plan & operations → Jobs, then Sharing, Engines and
+  Manifest editor, with Docs & proposals as the reference section. The old
+  `sources` tab is folded into **Import**, so local material is discovered and
+  imported in one place.
+- **Volume analytics**: every volume reports the logical size of complete items,
+  the planned size of incomplete items, and a per-kind split. The UI renders
+  storage totals from the index, a global composition doughnut, a stacked
+  capacity bar and a per-volume doughnut with a legend. Volumes that share a
+  filesystem report their own capacity instead of being summed.
+- **Volume management**: detail dialog with capacity, composition and largest
+  items, plus actions to browse the volume in the public catalog, plan for it,
+  add an item, or switch between writable and read-only. Every configuration
+  change still asks for confirmation and a restart.
+- **Catalog volume filter**: the public catalog can be filtered by volume, and
+  each volume card opens the matching items.
+- **Job status filter**: All, Running, Queued, Paused, Done, Failed and
+  Cancelled, each with a live count and a dedicated empty state.
+
+### Changed
+
+- Sources, source management and the read-only local scan now live in
+  **Import**, linked from the import preview and the overview shortcuts.
+- The admin overview exposes the workflow directly and links to every new
+  surface.
+- English and Italian strings cover the new navigation, charts, dialogs and
+  filters.
+
+### Tests
+
+- New unit test for volume aggregates: complete and planned bytes, items and
+  per-kind totals.
+
 ## 0.4.0 - 2026-12-20
 
 A safer admin experience: a global sharing switch, volume management from the

@@ -15,10 +15,20 @@ use anyhow::{bail, Context, Result};
 use chrono::Local;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VolumeKindView {
+    pub kind: String,
+    pub items: usize,
+    pub complete: usize,
+    pub bytes: u64,
+    pub planned_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VolumeView {
@@ -30,6 +40,9 @@ pub struct VolumeView {
     pub archive_name: String,
     pub items: usize,
     pub complete: usize,
+    pub archive_bytes: u64,
+    pub planned_bytes: u64,
+    pub kinds: Vec<VolumeKindView>,
     pub free_bytes: u64,
     pub total_bytes: u64,
     pub error: String,
@@ -102,6 +115,7 @@ fn view(volume: &crate::config::VolumeConfig, index: &ArchiveIndex) -> VolumeVie
         format!("root is not available: {}", root.display())
     };
     let summary = index.volumes.iter().find(|entry| entry.id == volume.id);
+    let (archive_bytes, planned_bytes, kinds) = aggregate(index, &volume.id);
     let (free_bytes, total_bytes) = if available {
         (
             fs2::available_space(root).unwrap_or(0),
@@ -125,9 +139,61 @@ fn view(volume: &crate::config::VolumeConfig, index: &ArchiveIndex) -> VolumeVie
             .unwrap_or_default(),
         items: summary.map(|value| value.items).unwrap_or(0),
         complete: summary.map(|value| value.complete).unwrap_or(0),
+        archive_bytes,
+        planned_bytes,
+        kinds,
         free_bytes,
         total_bytes,
         error,
+    }
+}
+
+/// Logical size of the complete items, the planned size of incomplete ones and
+/// the per-kind split. The index already applies curation and volume ownership,
+/// so this stays consistent with the catalog and with `arcad plan`.
+fn aggregate(index: &ArchiveIndex, volume_id: &str) -> (u64, u64, Vec<VolumeKindView>) {
+    let mut kinds: BTreeMap<String, VolumeKindView> = BTreeMap::new();
+    let mut archive_bytes = 0u64;
+    let mut planned_bytes = 0u64;
+    for item in index.items.iter().filter(|item| item.volume == volume_id) {
+        let kind = if item.kind.trim().is_empty() {
+            "manual".to_string()
+        } else {
+            item.kind.trim().to_ascii_lowercase()
+        };
+        let entry = kinds.entry(kind.clone()).or_insert_with(|| VolumeKindView {
+            kind,
+            items: 0,
+            complete: 0,
+            bytes: 0,
+            planned_bytes: 0,
+        });
+        entry.items += 1;
+        if item.complete {
+            entry.complete += 1;
+            entry.bytes = entry.bytes.saturating_add(item.size_bytes);
+            archive_bytes = archive_bytes.saturating_add(item.size_bytes);
+        } else {
+            entry.planned_bytes = entry.planned_bytes.saturating_add(item.size_bytes);
+            planned_bytes = planned_bytes.saturating_add(item.size_bytes);
+        }
+    }
+    let mut kinds: Vec<VolumeKindView> = kinds.into_values().collect();
+    kinds.sort_by(|left, right| {
+        kind_rank(&left.kind)
+            .cmp(&kind_rank(&right.kind))
+            .then_with(|| left.kind.cmp(&right.kind))
+    });
+    (archive_bytes, planned_bytes, kinds)
+}
+
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "model" => 0,
+        "dataset" => 1,
+        "git" => 2,
+        "manual" => 3,
+        _ => 4,
     }
 }
 
@@ -624,6 +690,34 @@ mod tests {
         )
         .unwrap();
         config
+    }
+
+    #[test]
+    fn aggregates_complete_and_planned_bytes_by_kind() {
+        use serde_json::json;
+        let index: ArchiveIndex = serde_json::from_value(json!({
+            "schema": 1,
+            "generated_at": "",
+            "volumes": [],
+            "items": [
+                {"id": "m1", "kind": "model", "repo": "r", "revision": "main", "volume": "main", "target": "m1", "size_bytes": 100, "complete": true},
+                {"id": "m2", "kind": "model", "repo": "r", "revision": "main", "volume": "main", "target": "m2", "size_bytes": 50, "complete": false},
+                {"id": "d1", "kind": "dataset", "repo": "r", "revision": "main", "volume": "main", "target": "d1", "size_bytes": 25, "complete": true},
+                {"id": "g1", "kind": "git", "repo": "r", "revision": "main", "volume": "other", "target": "g1", "size_bytes": 999, "complete": true}
+            ]
+        }))
+        .unwrap();
+        let (archive_bytes, planned_bytes, kinds) = aggregate(&index, "main");
+        assert_eq!(archive_bytes, 125);
+        assert_eq!(planned_bytes, 50);
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds[0].kind, "model");
+        assert_eq!(kinds[0].items, 2);
+        assert_eq!(kinds[0].complete, 1);
+        assert_eq!(kinds[0].bytes, 100);
+        assert_eq!(kinds[0].planned_bytes, 50);
+        assert_eq!(kinds[1].kind, "dataset");
+        assert_eq!(kinds[1].bytes, 25);
     }
 
     #[test]

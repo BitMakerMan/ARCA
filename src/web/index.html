@@ -169,6 +169,13 @@
           </div>
 
           <div class="filter-group">
+            <label class="filter-label" for="volumeSelect">Volume</label>
+            <select id="volumeSelect">
+              <option value="">All volumes</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
             <label class="filter-label" for="sortSelect">Sort</label>
             <select id="sortSelect">
               <option value="default">Recommended</option>
@@ -369,7 +376,7 @@ snapshot_download(
       <div class="page-head admin-head">
         <p class="eyebrow">Admin console</p>
         <h1 id="admin-title">Administration.</h1>
-        <p class="lede">Engines, jobs, documentation, sources and LAN sharing. Runners keep seeing a read-only store; here you prepare what Arca should become.</p>
+        <p class="lede">Prepare the ark: volumes, downloads, imports, plans, jobs and documentation. Runners keep seeing a read-only store; here you decide what Arca should become.</p>
       </div>
 
       <div id="adminNotice" class="callout admin-notice" hidden></div>
@@ -391,14 +398,16 @@ snapshot_download(
         <div class="admin-toolbar">
           <div class="admin-tabs" id="adminTabs" role="tablist" aria-label="Administration sections">
             <button class="admin-tab is-active" type="button" data-admin-tab="overview" role="tab" aria-selected="true">Overview</button>
+            <button class="admin-tab" type="button" data-admin-tab="volumes" role="tab" aria-selected="false">Volumes</button>
             <button class="admin-tab" type="button" data-admin-tab="download" role="tab" aria-selected="false">Add &amp; download</button>
-            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest editor</button>
-            <button class="admin-tab" type="button" data-admin-tab="operations" role="tab" aria-selected="false">Plan &amp; operations</button>
-            <button class="admin-tab" type="button" data-admin-tab="sharing" role="tab" aria-selected="false">Sharing</button>
             <button class="admin-tab" type="button" data-admin-tab="import" role="tab" aria-selected="false">Import</button>
-            <button class="admin-tab" type="button" data-admin-tab="sources" role="tab" aria-selected="false">Volumes &amp; sources</button>
-            <button class="admin-tab" type="button" data-admin-tab="engines" role="tab" aria-selected="false">Engines</button>
+            <button class="admin-tab" type="button" data-admin-tab="operations" role="tab" aria-selected="false">Plan &amp; operations</button>
             <button class="admin-tab" type="button" data-admin-tab="jobs" role="tab" aria-selected="false">Jobs</button>
+            <span class="admin-tab-sep" aria-hidden="true"></span>
+            <button class="admin-tab" type="button" data-admin-tab="sharing" role="tab" aria-selected="false">Sharing</button>
+            <button class="admin-tab" type="button" data-admin-tab="engines" role="tab" aria-selected="false">Engines</button>
+            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest editor</button>
+            <span class="admin-tab-sep" aria-hidden="true"></span>
             <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Docs &amp; proposals</button>
           </div>
           <div class="admin-toolbar-actions">
@@ -481,6 +490,21 @@ snapshot_download(
         <button class="btn btn-primary" type="submit" value="ok" id="confirmOk">Continue</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="volumeDetailDialog" class="volume-dialog volume-detail-dialog" aria-labelledby="volumeDetailTitle">
+    <div class="volume-shell">
+      <header class="volume-head">
+        <div>
+          <h2 id="volumeDetailTitle">Volume details</h2>
+          <p class="panel-caption" id="volumeDetailSubtitle">Capacity, composition and largest items.</p>
+        </div>
+        <button class="detail-close" type="button" data-volume-detail-close aria-label="Close the volume details">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div id="volumeDetailBody"></div>
+    </div>
   </dialog>
 
   <dialog id="volumeDialog" class="volume-dialog" aria-labelledby="volumeDialogTitle">

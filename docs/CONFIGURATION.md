@@ -488,7 +488,7 @@ nothing in the adopted root. Restart to load it. Set `read_only = false` (or use
 
 ### Add another volume
 
-From the console, use **Admin → Volumes & sources → Add volume**:
+From the console, use **Admin → Volumes → Add volume**:
 
 1. Choose **New volume** for an empty disk or folder, or **Adopt existing
    archive** for a folder that already has `manifest.json`.
