@@ -3,6 +3,22 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## Unreleased
+
+### Fixed
+
+- **Documentation fallback**: when the selected provider fails, docs generation
+  tries the task fallback list, then every other enabled provider; context
+  length errors retry with smaller fact packs first. The Docs tab now tracks the
+  latest job and shows queued, running, paused, completed and failed states.
+- **Ollama context**: the effective `serving_context_length` reported by
+  `ollama show` is used instead of the architectural maximum.
+- **Licence evidence for sharing**: downloads keep the model-card licence,
+  gated flag and archived README/licence/notice files in the lock. The sharing
+  policy falls back to those facts when the manifest has no licence, cannot be
+  un-gated by the manifest, and blocks wide-mode seeding when no documentation
+  is archived. The catalog and Sharing table show the licence source and files.
+
 ## 0.6.0 - 2026-12-20
 
 Configuration moves into one **Settings** area in the admin console. Secrets are

@@ -55,6 +55,7 @@ impl ProvisionalItem {
             total_bytes: self.total_bytes,
             files,
             selection: None,
+            repo_meta: None,
             piece_size: Some(self.piece_size),
             pieces: Some(self.pieces.clone()),
             piece_protocol: Some(PROTOCOL_V1.to_string()),

@@ -55,6 +55,8 @@ pub struct ShareItemStatus {
     pub active: bool,
     pub paused: bool,
     pub license: String,
+    pub license_source: String,
+    pub license_files: Vec<String>,
     pub gated: bool,
     pub redistributable: String,
     pub license_ack: bool,
@@ -294,6 +296,14 @@ impl SharingManager {
                         .as_ref()
                         .map(|check| check.facts.license.clone())
                         .unwrap_or_default(),
+                    license_source: check
+                        .as_ref()
+                        .map(|check| check.facts.license_source.clone())
+                        .unwrap_or_default(),
+                    license_files: check
+                        .as_ref()
+                        .map(|check| check.facts.license_files.clone())
+                        .unwrap_or_default(),
                     gated: check.as_ref().is_some_and(|check| check.facts.gated),
                     redistributable: check
                         .as_ref()
@@ -460,6 +470,7 @@ impl SharingManager {
             .as_ref()
             .map(|(_, lock)| lock.files.as_slice())
             .unwrap_or(&[]);
+        let repo_meta = found.as_ref().and_then(|(_, lock)| lock.repo_meta.as_ref());
         let mut item = found
             .as_ref()
             .and_then(|(volume, _)| self.manifest_item_cached(volume, id, manifests));
@@ -472,7 +483,7 @@ impl SharingManager {
             }
         }
         let ack = state.item(id).and_then(|item| item.license_ack.as_ref());
-        policy::evaluate(item.as_ref(), files, self.wide(), ack)
+        policy::evaluate(item.as_ref(), repo_meta, files, self.wide(), ack)
     }
 
     fn manifest_item_cached(
@@ -1498,6 +1509,7 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(b"abc")),
             }],
             selection: None,
+            repo_meta: None,
             piece_size: Some(262_144),
             pieces: Some(vec!["a9993e364706816aba3e25717850c26c9cd0d89d".to_string()]),
             piece_protocol: Some("v1".to_string()),
@@ -1625,6 +1637,7 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(b"abc")),
             }],
             selection: None,
+            repo_meta: None,
             piece_size: Some(262_144),
             pieces: Some(vec!["a9993e364706816aba3e25717850c26c9cd0d89d".to_string()]),
             piece_protocol: Some("v1".to_string()),
@@ -2045,9 +2058,17 @@ mod tests {
             .unwrap(),
         );
         manifest.save(&archive).unwrap();
-        write_lock_for(&archive, "demo", "01_modelli/demo");
+        let mut lock = write_lock_for(&archive, "demo", "01_modelli/demo");
+        lock.repo_meta = Some(crate::archive::RepoMetadata {
+            license: "mit".to_string(),
+            license_source: "huggingface-card".to_string(),
+            documentation: vec!["README.md".to_string()],
+            ..Default::default()
+        });
+        lock.write_lock_only(&archive).unwrap();
         std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
         std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        std::fs::write(archive.join("01_modelli/demo/README.md"), b"demo").unwrap();
         manager.enable("demo", ItemMode::Seed, true).unwrap();
         master_on(&manager);
 

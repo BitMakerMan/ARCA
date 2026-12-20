@@ -47,6 +47,12 @@ pub struct Item {
     pub format: String,
     #[serde(default)]
     pub license: String,
+    /// `manifest` or `repository`: where the effective licence came from.
+    #[serde(default)]
+    pub license_source: String,
+    /// README, licence and notice files archived with the item.
+    #[serde(default)]
+    pub license_files: Vec<String>,
     #[serde(default = "default_false")]
     pub gated: Value,
     #[serde(default = "default_true")]
@@ -307,6 +313,28 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
     let files: Vec<FileEntry> = l
         .map(|x| x.files.iter().map(normalize_entry).collect())
         .unwrap_or_default();
+    let repo_meta = l.and_then(|x| x.repo_meta.as_ref());
+    let manifest_license = m.license.trim().to_string();
+    let repository_license = repo_meta
+        .map(|meta| meta.license.trim().to_string())
+        .unwrap_or_default();
+    let (license, license_source) = if archive::is_declared_license(&manifest_license) {
+        (m.license.clone(), "manifest".to_string())
+    } else if archive::is_declared_license(&repository_license) {
+        (repository_license, "repository".to_string())
+    } else if !manifest_license.is_empty() {
+        (m.license.clone(), String::new())
+    } else {
+        (repository_license, String::new())
+    };
+    let gated = if archive::gated_flag(&m.gated) {
+        m.gated.clone()
+    } else {
+        repo_meta
+            .map(|meta| meta.gated.clone())
+            .unwrap_or_else(|| m.gated.clone())
+    };
+    let license_files = documentation_files(repo_meta, &files);
     Item {
         id: m.id,
         kind: m.kind,
@@ -328,8 +356,10 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
         tier: m.tier,
         category: m.category,
         format: m.format,
-        license: m.license,
-        gated: m.gated,
+        license,
+        license_source,
+        license_files,
+        gated,
         redistributable: m.redistributable,
         family: m.family,
         role: m.role,
@@ -349,6 +379,7 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
 fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
     let files: Vec<FileEntry> = lock.files.iter().map(normalize_entry).collect();
     let size_bytes = lock.source_bytes();
+    let repo_meta = lock.repo_meta.clone();
     Item {
         id: lock.id,
         kind: if lock.repo_type.is_empty() {
@@ -364,9 +395,21 @@ fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
         tier: String::new(),
         category: String::new(),
         format: String::new(),
-        license: String::new(),
-        gated: Value::Bool(false),
-        redistributable: Value::Bool(true),
+        license: repo_meta
+            .as_ref()
+            .map(|meta| meta.license.clone())
+            .unwrap_or_default(),
+        license_source: repo_meta
+            .as_ref()
+            .filter(|meta| archive::is_declared_license(&meta.license))
+            .map(|_| "repository".to_string())
+            .unwrap_or_default(),
+        license_files: documentation_files(repo_meta.as_ref(), &files),
+        gated: repo_meta
+            .as_ref()
+            .map(|meta| meta.gated.clone())
+            .unwrap_or(Value::Bool(false)),
+        redistributable: Value::String("unknown".to_string()),
         family: String::new(),
         role: String::new(),
         notes: String::new(),
@@ -380,6 +423,25 @@ fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
         files,
         order,
     }
+}
+
+/// Lock metadata is the primary source; locks written before it existed fall
+/// back to the archived file list so the UI still shows the evidence.
+fn documentation_files(
+    repo_meta: Option<&archive::RepoMetadata>,
+    files: &[FileEntry],
+) -> Vec<String> {
+    let from_meta = repo_meta
+        .map(|meta| meta.documentation.clone())
+        .unwrap_or_default();
+    if !from_meta.is_empty() {
+        return from_meta;
+    }
+    files
+        .iter()
+        .filter(|file| archive::is_documentation_path(&file.path))
+        .map(|file| file.path.clone())
+        .collect()
 }
 
 fn normalize_entry(f: &FileEntry) -> FileEntry {
@@ -413,5 +475,72 @@ fn tier_rank(tier: &str) -> u8 {
         "extended" => 1,
         "optional" => 2,
         _ => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str) -> FileEntry {
+        FileEntry {
+            path: path.to_string(),
+            size: 1,
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn documentation_files_falls_back_to_locked_files() {
+        let files = [file("README.md"), file("weights.safetensors")];
+        assert_eq!(
+            documentation_files(None, &files),
+            vec!["README.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn documentation_files_prefers_captured_metadata() {
+        let meta = archive::RepoMetadata {
+            documentation: vec!["cards/model-card.md".to_string()],
+            ..Default::default()
+        };
+        let files = [file("README.md"), file("weights.safetensors")];
+        assert_eq!(
+            documentation_files(Some(&meta), &files),
+            vec!["cards/model-card.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn repository_license_replaces_a_placeholder_manifest_value() {
+        let item: ManifestItem = serde_json::from_value(serde_json::json!({
+            "id": "demo",
+            "kind": "model",
+            "repo": "demo/repo",
+            "target": "01_modelli/demo",
+            "license": "unknown",
+            "redistributable": true
+        }))
+        .unwrap();
+        let lock: Lock = serde_json::from_value(serde_json::json!({
+            "id": "demo",
+            "repo": "demo/repo",
+            "repo_type": "model",
+            "commit": "abc",
+            "target": "01_modelli/demo",
+            "total_bytes": 3,
+            "files": [{"path": "README.md", "size": 3, "sha256": "ABC"}],
+            "repo_meta": {
+                "license": "apache-2.0",
+                "license_source": "huggingface-card",
+                "documentation": ["README.md"]
+            }
+        }))
+        .unwrap();
+        let indexed = from_manifest("main", item, Some(lock), 0);
+        assert_eq!(indexed.license, "apache-2.0");
+        assert_eq!(indexed.license_source, "repository");
+        assert_eq!(indexed.license_files, vec!["README.md".to_string()]);
     }
 }

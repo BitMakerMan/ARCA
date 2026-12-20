@@ -398,6 +398,16 @@ fn apply_ollama_details(model: &mut ModelInfo, details: &Value) {
 }
 
 fn apply_ollama_show(model: &mut ModelInfo, value: &Value) {
+    // Ollama reports the model's maximum in `model_info`, but the server may
+    // serve it with a smaller context. Prefer the effective window so the
+    // console shows what a request can actually use.
+    if let Some(serving) = value
+        .get("serving_context_length")
+        .and_then(value_u64)
+        .filter(|tokens| *tokens > 0)
+    {
+        model.context_length = Some(serving);
+    }
     if let Some(capabilities) = value.get("capabilities").and_then(Value::as_array) {
         for capability in capabilities.iter().filter_map(Value::as_str) {
             add_capability(&mut model.capabilities, capability);
@@ -813,6 +823,22 @@ mod discovery_tests {
         assert_eq!(model.capabilities, vec!["text", "tools", "reasoning"]);
         assert_eq!(model.input_modalities, vec!["text"]);
         assert_eq!(model.output_modalities, vec!["text"]);
+    }
+
+    #[test]
+    fn ollama_show_prefers_the_serving_context() {
+        let mut model = ModelInfo {
+            id: "gemma4:12b".to_string(),
+            ..ModelInfo::default()
+        };
+        let show = json!({
+            "serving_context_length": 16384,
+            "model_info": {
+                "gemma4.context_length": 262144
+            }
+        });
+        apply_ollama_show(&mut model, &show);
+        assert_eq!(model.context_length, Some(16_384));
     }
 
     #[test]

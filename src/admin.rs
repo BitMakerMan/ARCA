@@ -638,48 +638,49 @@ async fn task_test(State(state): State<AppState>, Json(body): Json<Value>) -> Re
     let Some(task) = control.task(name) else {
         return bad(format!("unknown task {name}"));
     };
-    let Some(provider) = control.provider(&task.provider) else {
-        return bad(format!("provider {} not found", task.provider));
+    let candidates = match docs::task_candidates(&control, task, None) {
+        Ok(candidates) => candidates,
+        Err(err) => return bad(format!("{err:#}")),
     };
-    let model = if task.model.is_empty() {
-        provider.models.first().cloned().unwrap_or_default()
-    } else {
-        task.model.clone()
-    };
-    if model.is_empty() {
-        return bad("missing model for the task");
-    }
-    let key = control.key_for(provider);
     let started = Instant::now();
-    let request = ChatRequest {
-        model: model.clone(),
-        system: "Reply ONLY with a valid JSON object.".to_string(),
-        user: "Return exactly {\"ok\":true,\"task\":\"test\"} with no other text.".to_string(),
-        max_tokens: task.max_tokens.clamp(128, 512),
-        temperature: 0.0,
-    };
-    match llm::chat_with_timeout(provider, key.as_deref(), &request, TEST_TIMEOUT_SECS).await {
-        Ok(reply) => {
-            let parsed = llm::extract_json(&reply);
-            let json_valid = parsed.is_ok();
-            let error = parsed.err().map(|e| e.to_string()).unwrap_or_default();
-            let error = if error.is_empty() && reply.trim().is_empty() {
-                "the model returned no text; the tokens may have gone to reasoning".to_string()
-            } else {
-                error
-            };
-            ok(json!({
-                "ok": json_valid,
-                "provider": provider.id,
-                "model": model,
-                "latency_ms": started.elapsed().as_millis(),
-                "json_valid": json_valid,
-                "reply": llm::truncate(&reply, 400),
-                "error": error,
-            }))
+    let mut errors = Vec::new();
+    let mut attempts = 0usize;
+    for (provider, model, key) in candidates {
+        attempts += 1;
+        let request = ChatRequest {
+            model: model.clone(),
+            system: "Reply ONLY with a valid JSON object.".to_string(),
+            user: "Return exactly {\"ok\":true,\"task\":\"test\"} with no other text.".to_string(),
+            max_tokens: task.max_tokens.clamp(128, 512),
+            temperature: 0.0,
+        };
+        match llm::chat_with_timeout(&provider, key.as_deref(), &request, TEST_TIMEOUT_SECS).await {
+            Ok(reply) => {
+                let parsed = llm::extract_json(&reply);
+                let json_valid = parsed.is_ok();
+                let error = parsed.err().map(|e| e.to_string()).unwrap_or_default();
+                let error = if error.is_empty() && reply.trim().is_empty() {
+                    "the model returned no text; the tokens may have gone to reasoning".to_string()
+                } else {
+                    error
+                };
+                return ok(json!({
+                    "ok": json_valid,
+                    "provider": provider.id,
+                    "model": model,
+                    "attempts": attempts,
+                    "fallback_used": attempts > 1,
+                    "latency_ms": started.elapsed().as_millis(),
+                    "json_valid": json_valid,
+                    "reply": llm::truncate(&reply, 400),
+                    "error": error,
+                    "previous_errors": errors,
+                }));
+            }
+            Err(err) => errors.push(format!("{}: {err:#}", provider.id)),
         }
-        Err(err) => bad(format!("{err:#}")),
     }
+    bad(format!("all providers failed: {}", errors.join(" | ")))
 }
 
 async fn jobs_list(State(state): State<AppState>) -> Response {
@@ -2049,6 +2050,8 @@ async fn sharing_enable(State(state): State<AppState>, Json(body): Json<Value>) 
                     "item": {
                         "id": id,
                         "license": &ack.facts.license,
+                        "license_source": &ack.facts.license_source,
+                        "license_files": &ack.facts.license_files,
                         "gated": ack.facts.gated,
                         "redistributable": ack.facts.redistribution,
                         "fingerprint": &ack.facts.fingerprint,
@@ -2063,6 +2066,8 @@ async fn sharing_enable(State(state): State<AppState>, Json(body): Json<Value>) 
                     "item": {
                         "id": id,
                         "license": &block.facts.license,
+                        "license_source": &block.facts.license_source,
+                        "license_files": &block.facts.license_files,
                         "gated": block.facts.gated,
                         "redistributable": block.facts.redistribution,
                         "fingerprint": &block.facts.fingerprint,
@@ -2249,6 +2254,8 @@ mod metrics_tests {
                     active: true,
                     paused: false,
                     license: "mit".to_string(),
+                    license_source: "manifest".to_string(),
+                    license_files: vec!["README.md".to_string()],
                     gated: false,
                     redistributable: "allowed".to_string(),
                     license_ack: true,
@@ -2261,6 +2268,8 @@ mod metrics_tests {
                     active: false,
                     paused: false,
                     license: String::new(),
+                    license_source: String::new(),
+                    license_files: Vec::new(),
                     gated: false,
                     redistributable: "unknown".to_string(),
                     license_ack: false,

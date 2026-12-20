@@ -125,48 +125,38 @@ pub async fn generate(
             "docs task disabled: configure a provider and model in the Engines section"
         ));
     }
-    let (provider, model, key) = resolve_task(control, &task, item)?;
-    let facts = fact_pack(config, control, archive, item);
-    let system = system_prompt();
-    let user = user_prompt(&facts, lang);
-    let mut last_error = String::new();
+    let candidates = task_candidates(control, &task, Some(item))?;
+    let mut errors = Vec::new();
+    let mut result = None;
 
-    let mut doc = None;
-    for attempt in 0..2 {
-        let request = ChatRequest {
-            model: model.clone(),
-            system: system.clone(),
-            user: if attempt == 0 {
-                user.clone()
-            } else {
-                format!(
-                    "{user}\n\nWARNING: the previous attempt was invalid: {last_error}\nReturn ONLY the JSON again, with no extra text."
-                )
-            },
-            max_tokens: task.max_tokens,
-            temperature: if attempt == 0 {
-                task.temperature
-            } else {
-                (task.temperature * 0.5).max(0.0)
-            },
-        };
-        let raw = llm::chat(&provider, key.as_deref(), &request).await?;
-        match llm::extract_json(&raw) {
-            Ok(value) => match serde_json::from_value::<LlmDoc>(value) {
-                Ok(mut parsed) => {
-                    let validation = validate_doc(&mut parsed, &facts, archive);
-                    doc = Some((parsed, validation));
-                    break;
-                }
-                Err(err) => last_error = format!("invalid JSON schema: {err}"),
-            },
-            Err(err) => last_error = err.to_string(),
+    for (provider, model, key) in candidates {
+        match generate_with_provider(
+            control,
+            config,
+            archive,
+            item,
+            lang,
+            &task,
+            &provider,
+            &model,
+            key.as_deref(),
+        )
+        .await
+        {
+            Ok((doc, validation, facts)) => {
+                result = Some((doc, validation, facts, provider, model));
+                break;
+            }
+            Err(err) => errors.push(format!("provider {}: {err:#}", provider.id)),
         }
     }
 
-    let (doc, validation) = doc.ok_or_else(|| {
-        anyhow!("model did not produce a valid doc after 2 attempts: {last_error}")
-    })?;
+    let Some((doc, validation, facts, provider, model)) = result else {
+        return Err(anyhow!(
+            "documentation failed for {item_id} [{lang}]: {}",
+            errors.join(" | ")
+        ));
+    };
     let markdown = render_markdown(item, &doc, lang);
     let created = Local::now();
     let id = format!(
@@ -205,43 +195,225 @@ pub async fn generate(
     Ok(proposal)
 }
 
-fn resolve_task(
+/// Providers to try, in order. The primary task provider comes first, then
+/// explicit fallbacks. When no fallback is configured, every other enabled
+/// provider is appended so two configured providers cover each other.
+pub(crate) fn task_candidates(
     control: &Control,
     task: &Task,
-    item: &Item,
-) -> Result<(Provider, String, Option<String>)> {
+    item: Option<&Item>,
+) -> Result<Vec<(Provider, String, Option<String>)>> {
     let mut chain = Vec::new();
-    if !task.provider.is_empty() {
-        chain.push(task.provider.clone());
+    if !task.provider.trim().is_empty() {
+        chain.push(task.provider.trim().to_string());
     }
-    chain.extend(task.fallback.iter().cloned());
-    if chain.is_empty() {
-        return Err(anyhow!("no provider configured for the task"));
+    for fallback in &task.fallback {
+        if !fallback.trim().is_empty() {
+            chain.push(fallback.trim().to_string());
+        }
     }
+    if task.fallback.iter().all(|value| value.trim().is_empty()) {
+        chain.extend(control.providers.iter().map(|provider| provider.id.clone()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    chain.retain(|id| seen.insert(id.clone()));
+
+    let mut candidates = Vec::new();
+    let mut rejected = Vec::new();
     for id in chain {
         let Some(provider) = control.provider(&id) else {
+            rejected.push(format!("{id}: provider not found"));
             continue;
         };
         if !provider.enabled {
+            rejected.push(format!("{id}: disabled"));
             continue;
         }
-        if is_gated(item) && !provider.allow_private {
-            continue;
+        if let Some(item) = item {
+            if is_gated(item) && !provider.allow_private {
+                rejected.push(format!("{id}: private items not allowed"));
+                continue;
+            }
         }
-        let model = if task.model.is_empty() {
+        let model = if task.model.trim().is_empty() {
             provider.models.first().cloned().unwrap_or_default()
         } else {
-            task.model.clone()
+            task.model.trim().to_string()
         };
         if model.is_empty() {
+            rejected.push(format!("{id}: no model"));
             continue;
         }
-        let key = control.key_for(provider);
-        return Ok((provider.clone(), model, key));
+        candidates.push((provider.clone(), model, control.key_for(provider)));
     }
-    Err(anyhow!(
-        "no usable provider for this item (privacy, model, or provider status)"
-    ))
+    if candidates.is_empty() {
+        let detail = if rejected.is_empty() {
+            "no providers configured".to_string()
+        } else {
+            rejected.join("; ")
+        };
+        return Err(anyhow!(
+            "no usable provider (privacy, model, or status: {detail})"
+        ));
+    }
+    Ok(candidates)
+}
+
+async fn generate_with_provider(
+    control: &Control,
+    config: &Config,
+    archive: &ArchiveIndex,
+    item: &Item,
+    lang: &str,
+    task: &Task,
+    provider: &Provider,
+    model: &str,
+    key: Option<&str>,
+) -> Result<(LlmDoc, Value, Value)> {
+    let context = provider
+        .model_catalog
+        .iter()
+        .find(|entry| entry.id == model)
+        .and_then(|entry| entry.context_length);
+    let mut level = FactLimits::level_for_context(context);
+    let mut limits = FactLimits::at_level(control, level);
+    let mut facts = fact_pack_with(config, control, archive, item, limits);
+    let mut user = user_prompt(&facts, lang);
+    let mut correction = String::new();
+    let mut json_attempts = 0;
+    let system = system_prompt();
+
+    loop {
+        let request = ChatRequest {
+            model: model.to_string(),
+            system: system.clone(),
+            user: if correction.is_empty() {
+                user.clone()
+            } else {
+                format!(
+                    "{user}\n\nWARNING: the previous attempt was invalid: {correction}\nReturn ONLY the JSON again, with no extra text."
+                )
+            },
+            max_tokens: task.max_tokens,
+            temperature: if correction.is_empty() {
+                task.temperature
+            } else {
+                (task.temperature * 0.5).max(0.0)
+            },
+        };
+        match llm::chat(provider, key, &request).await {
+            Ok(raw) => match parse_doc(&raw, &facts, archive) {
+                Ok((doc, validation)) => return Ok((doc, validation, facts)),
+                Err(err) => {
+                    json_attempts += 1;
+                    correction = format!("{err:#}");
+                    if json_attempts >= 2 {
+                        return Err(anyhow!(
+                            "model did not produce a valid doc after 2 attempts: {correction}"
+                        ));
+                    }
+                }
+            },
+            Err(err) => {
+                let message = format!("{err:#}");
+                if is_context_error(&message) && level < FactLimits::COMPACT_LEVELS {
+                    level += 1;
+                    limits = FactLimits::at_level(control, level);
+                    facts = fact_pack_with(config, control, archive, item, limits);
+                    user = user_prompt(&facts, lang);
+                    correction.clear();
+                    json_attempts = 0;
+                    continue;
+                }
+                return Err(anyhow!("{message}"));
+            }
+        }
+    }
+}
+
+fn parse_doc(raw: &str, facts: &Value, archive: &ArchiveIndex) -> Result<(LlmDoc, Value)> {
+    let value = llm::extract_json(raw)?;
+    let mut parsed: LlmDoc =
+        serde_json::from_value(value).map_err(|err| anyhow!("invalid JSON schema: {err}"))?;
+    let validation = validate_doc(&mut parsed, facts, archive);
+    Ok((parsed, validation))
+}
+
+fn is_context_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "context length",
+        "context window",
+        "maximum context",
+        "prompt is longer",
+        "too many tokens",
+        "exceeds the context",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FactLimits {
+    readme_bytes: usize,
+    files: usize,
+    hashes: bool,
+    tag_sample: usize,
+    model_config: bool,
+}
+
+impl FactLimits {
+    /// Initial level 0 is the configured full fact pack; levels 1-3 shrink it
+    /// after the provider reports that the prompt does not fit its context.
+    const COMPACT_LEVELS: u8 = 3;
+
+    fn level_for_context(context: Option<u64>) -> u8 {
+        match context {
+            Some(tokens) if tokens <= 8_192 => 2,
+            Some(tokens) if tokens <= 32_768 => 1,
+            _ => 0,
+        }
+    }
+
+    fn at_level(control: &Control, level: u8) -> Self {
+        if level == 0 {
+            Self {
+                readme_bytes: control.docs.max_readme_bytes,
+                files: 120,
+                hashes: true,
+                tag_sample: 80,
+                model_config: true,
+            }
+        } else {
+            Self::compact(control, level)
+        }
+    }
+
+    fn compact(control: &Control, level: u8) -> Self {
+        match level {
+            1 => Self {
+                readme_bytes: control.docs.max_readme_bytes.min(6_000),
+                files: 40,
+                hashes: false,
+                tag_sample: 30,
+                model_config: true,
+            },
+            2 => Self {
+                readme_bytes: control.docs.max_readme_bytes.min(2_000),
+                files: 15,
+                hashes: false,
+                tag_sample: 15,
+                model_config: true,
+            },
+            _ => Self {
+                readme_bytes: 0,
+                files: 5,
+                hashes: false,
+                tag_sample: 8,
+                model_config: false,
+            },
+        }
+    }
 }
 
 fn is_gated(item: &Item) -> bool {
@@ -297,7 +469,13 @@ Return a single JSON object.",
     )
 }
 
-pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, item: &Item) -> Value {
+fn fact_pack_with(
+    config: &Config,
+    control: &Control,
+    archive: &ArchiveIndex,
+    item: &Item,
+    limits: FactLimits,
+) -> Value {
     let extensions = file_extensions(item);
     let known_categories: BTreeSet<String> = archive
         .items
@@ -334,11 +512,18 @@ pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, ite
         "size_gb": item.size_gb,
         "file_count": item.file_count,
         "complete": item.complete,
-        "files_sample": item.files.iter().take(120).map(|f| json!({
-            "path": f.path,
-            "size": f.size,
-            "sha256": f.sha256
-        })).collect::<Vec<_>>(),
+        "files_sample": item.files.iter().take(limits.files).map(|f| {
+            let mut entry = json!({
+                "path": f.path,
+                "size": f.size
+            });
+            if limits.hashes {
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert("sha256".to_string(), json!(f.sha256));
+                }
+            }
+            entry
+        }).collect::<Vec<_>>(),
         "file_extensions": extensions,
     });
 
@@ -346,7 +531,7 @@ pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, ite
     let mut model_config = Value::Null;
     if let Some(volume) = config.volume(&item.volume) {
         let base = volume.root.join(&item.target);
-        if control.docs.include_readme {
+        if control.docs.include_readme && limits.readme_bytes > 0 {
             readme = read_first_text(
                 &volume.root,
                 &base,
@@ -357,10 +542,12 @@ pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, ite
                     "model_card.md",
                     "MODEL_CARD.md",
                 ],
-                control.docs.max_readme_bytes,
+                limits.readme_bytes,
             );
         }
-        model_config = read_model_config(&volume.root, &base);
+        if limits.model_config {
+            model_config = read_model_config(&volume.root, &base);
+        }
     }
     if !readme.is_empty() {
         facts["readme_excerpt"] = json!(readme);
@@ -371,7 +558,10 @@ pub fn fact_pack(config: &Config, control: &Control, archive: &ArchiveIndex, ite
     let all_tags: BTreeSet<String> = item.tags.iter().cloned().collect();
     facts["existing_tags"] = json!(all_tags);
     facts["known_categories"] = json!(known_categories);
-    facts["tag_vocabulary_sample"] = json!(tag_vocabulary.into_iter().take(80).collect::<Vec<_>>());
+    facts["tag_vocabulary_sample"] = json!(tag_vocabulary
+        .into_iter()
+        .take(limits.tag_sample)
+        .collect::<Vec<_>>());
     facts
 }
 
@@ -1265,11 +1455,127 @@ mod tests {
             "items": [sample_item()],
         }))
         .unwrap();
-        let first = fact_pack(&config, &control, &archive, &item);
-        let second = fact_pack(&config, &control, &archive, &item);
+        let limits = FactLimits::at_level(&control, 0);
+        let first = fact_pack_with(&config, &control, &archive, &item, limits);
+        let second = fact_pack_with(&config, &control, &archive, &item, limits);
         assert_eq!(first, second);
         assert!(first.get("curation_date").is_none());
         cleanup(&config);
+    }
+
+    #[test]
+    fn fallback_chain_uses_other_enabled_providers() {
+        let control: Control = serde_json::from_value(json!({
+            "providers": [
+                { "id": "local", "base_url": "http://127.0.0.1:11434/v1", "enabled": true },
+                { "id": "remote", "base_url": "http://192.168.1.213:11434/v1", "enabled": true },
+                { "id": "off", "base_url": "http://127.0.0.1:9999/v1", "enabled": false }
+            ],
+            "tasks": {
+                "docs": {
+                    "enabled": true,
+                    "provider": "local",
+                    "model": "gemma4:12b"
+                }
+            }
+        }))
+        .unwrap();
+        let item = sample_item();
+        let candidates = task_candidates(&control, &control.tasks.docs, Some(&item)).unwrap();
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(|(provider, _, _)| provider.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["local", "remote"]);
+    }
+
+    #[test]
+    fn explicit_fallbacks_replace_the_automatic_chain() {
+        let control: Control = serde_json::from_value(json!({
+            "providers": [
+                { "id": "local", "base_url": "http://127.0.0.1:11434/v1", "enabled": true },
+                { "id": "remote", "base_url": "http://192.168.1.213:11434/v1", "enabled": true },
+                { "id": "extra", "base_url": "http://127.0.0.1:9999/v1", "enabled": true }
+            ],
+            "tasks": {
+                "docs": {
+                    "enabled": true,
+                    "provider": "local",
+                    "model": "gemma4:12b",
+                    "fallback": ["remote"]
+                }
+            }
+        }))
+        .unwrap();
+        let item = sample_item();
+        let candidates = task_candidates(&control, &control.tasks.docs, Some(&item)).unwrap();
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(|(provider, _, _)| provider.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["local", "remote"]);
+    }
+
+    #[test]
+    fn gated_items_skip_providers_without_private_access() {
+        let control: Control = serde_json::from_value(json!({
+            "providers": [
+                {
+                    "id": "local",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "enabled": true,
+                    "allow_private": false
+                },
+                {
+                    "id": "private",
+                    "base_url": "http://192.168.1.213:11434/v1",
+                    "enabled": true,
+                    "allow_private": true
+                }
+            ],
+            "tasks": {
+                "docs": {
+                    "enabled": true,
+                    "provider": "local",
+                    "model": "gemma4:12b"
+                }
+            }
+        }))
+        .unwrap();
+        let mut item = sample_item();
+        item.gated = json!(true);
+        let candidates = task_candidates(&control, &control.tasks.docs, Some(&item)).unwrap();
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(|(provider, _, _)| provider.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["private"]);
+    }
+
+    #[test]
+    fn compact_levels_shrink_the_prompt_inputs() {
+        let control: Control =
+            serde_json::from_value(json!({ "docs": { "max_readme_bytes": 24000 } })).unwrap();
+        let full = FactLimits::at_level(&control, 0);
+        let small = FactLimits::at_level(&control, 1);
+        let tiny = FactLimits::at_level(&control, 3);
+        assert_eq!(full.files, 120);
+        assert!(full.hashes);
+        assert_eq!(small.files, 40);
+        assert!(!small.hashes);
+        assert_eq!(small.readme_bytes, 6000);
+        assert_eq!(tiny.files, 5);
+        assert_eq!(tiny.readme_bytes, 0);
+        assert!(!tiny.model_config);
+    }
+
+    #[test]
+    fn context_errors_are_detected() {
+        assert!(is_context_error(
+            "provider olocal: HTTP 400 - the prompt is longer than the context length currently available"
+        ));
+        assert!(is_context_error("maximum context window exceeded"));
+        assert!(!is_context_error("connection refused"));
     }
 
     #[test]

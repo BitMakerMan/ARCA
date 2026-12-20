@@ -205,6 +205,87 @@ fn default_true_bool() -> bool {
     true
 }
 
+/// Repository-level facts captured when the item is downloaded. They stay in
+/// the lock so a later P2P policy check does not depend on the live source or
+/// on a manually edited manifest field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RepoMetadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub license: String,
+    /// Where `license` came from, for example `huggingface-card`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub license_source: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub gated: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_modified: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub used_storage: u64,
+    /// README, licence, notice and other documentation files archived with
+    /// the item. These are the evidence used by the redistribution policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documentation: Vec<String>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Interpret the manifest/source `gated` flag, which may be a boolean, a
+/// string or a structured object depending on the source.
+pub fn gated_flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::String(value) => {
+            let value = value.trim();
+            !value.is_empty()
+                && !value.eq_ignore_ascii_case("false")
+                && !value.eq_ignore_ascii_case("no")
+        }
+        Value::Number(value) => value.as_f64().is_some_and(|number| number != 0.0),
+        Value::Null => false,
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// A licence value that names a real licence. Placeholders such as `unknown`
+/// or `n/a` are not a declaration and must not override source metadata.
+pub fn is_declared_license(license: &str) -> bool {
+    let value = license.trim().to_ascii_lowercase();
+    !value.is_empty()
+        && !matches!(
+            value.as_str(),
+            "unknown" | "unspecified" | "noassertion" | "n/a" | "none" | "other"
+        )
+}
+
+/// True when a path looks like licence or model-card evidence. Used for
+/// advisory warnings on old locks that predate `RepoMetadata`.
+pub fn is_documentation_path(path: &str) -> bool {
+    if path
+        .split(['/', '\\'])
+        .any(|component| component.eq_ignore_ascii_case(".cache"))
+    {
+        return false;
+    }
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_uppercase();
+    [
+        "README",
+        "LICENSE",
+        "LICENCE",
+        "COPYING",
+        "NOTICE",
+        "AUTHORS",
+        "THIRD_PARTY",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lock {
     pub id: String,
@@ -226,6 +307,10 @@ pub struct Lock {
     pub files: Vec<FileEntry>,
     #[serde(default)]
     pub selection: Option<Value>,
+    /// Source facts captured during the download: declared licence, gated
+    /// flag, source timestamps and the archived documentation files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_meta: Option<RepoMetadata>,
     /// Reserved for future torrent support: pieces and piece hashes. Current
     /// locks do not have them and remain valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,7 +599,7 @@ impl Lock {
             )?;
         }
 
-        let provenance = serde_json::json!({
+        let mut provenance = serde_json::json!({
             "ts": self.downloaded_at,
             "id": self.id,
             "repo": self.repo,
@@ -524,6 +609,20 @@ impl Lock {
             "total_bytes": self.total_bytes,
             "files": self.files.len(),
         });
+        if let Some(meta) = &self.repo_meta {
+            if let Some(object) = provenance.as_object_mut() {
+                object.insert("license".to_string(), serde_json::json!(meta.license));
+                object.insert(
+                    "license_source".to_string(),
+                    serde_json::json!(meta.license_source),
+                );
+                object.insert("gated".to_string(), meta.gated.clone());
+                object.insert(
+                    "documentation".to_string(),
+                    serde_json::json!(meta.documentation),
+                );
+            }
+        }
         let mut line = serde_json::to_string(&provenance).context("serializing provenance")?;
         line.push('\n');
         use std::io::Write as _;
@@ -679,6 +778,65 @@ mod tests {
     }
 
     #[test]
+    fn old_locks_without_repository_metadata_still_parse() {
+        let raw = r#"{
+            "id": "x",
+            "repo": "a/b",
+            "repo_type": "model",
+            "commit": "abc",
+            "target": "01_modelli/x",
+            "total_bytes": 3,
+            "files": [{"path": "model.safetensors", "size": 3, "sha256": "ABC"}]
+        }"#;
+        let lock: Lock = serde_json::from_str(raw).unwrap();
+        assert!(lock.repo_meta.is_none());
+    }
+
+    #[test]
+    fn repository_metadata_roundtrips_in_the_lock() {
+        let root = temp_root("lock-meta");
+        let mut lock = Lock {
+            id: "demo".to_string(),
+            repo: "demo/repo".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc123".to_string(),
+            revision_requested: "main".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            target: "01_modelli/demo".to_string(),
+            total_bytes: 3,
+            files: vec![FileEntry {
+                path: "README.md".to_string(),
+                size: 3,
+                sha256: "ABC".to_string(),
+            }],
+            selection: None,
+            repo_meta: Some(RepoMetadata {
+                license: "apache-2.0".to_string(),
+                license_source: "huggingface-card".to_string(),
+                gated: serde_json::json!("auto"),
+                last_modified: "2026-01-02T03:04:05Z".to_string(),
+                used_storage: 42,
+                documentation: vec!["README.md".to_string()],
+            }),
+            piece_size: None,
+            pieces: None,
+            piece_protocol: None,
+            info_dict: None,
+        };
+        lock.write(&root).unwrap();
+        let loaded = Lock::load(&root, "demo").unwrap().unwrap();
+        let meta = loaded.repo_meta.expect("repository metadata");
+        assert_eq!(meta.license, "apache-2.0");
+        assert_eq!(meta.license_source, "huggingface-card");
+        assert_eq!(meta.gated, serde_json::json!("auto"));
+        assert_eq!(meta.used_storage, 42);
+        assert_eq!(meta.documentation, vec!["README.md"]);
+        let provenance = std::fs::read_to_string(root.join("00_meta/provenance.jsonl")).unwrap();
+        assert!(provenance.contains("\"license\":\"apache-2.0\""));
+        assert!(provenance.contains("\"license_source\":\"huggingface-card\""));
+    }
+
+    #[test]
     fn writes_lock_and_checksums() {
         let root = temp_root("lock");
         let mut lock = Lock {
@@ -696,6 +854,7 @@ mod tests {
                 sha256: "ABC".to_string(),
             }],
             selection: None,
+            repo_meta: None,
             piece_size: None,
             pieces: None,
             piece_protocol: None,

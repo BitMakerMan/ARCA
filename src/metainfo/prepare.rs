@@ -317,6 +317,7 @@ mod tests {
             total_bytes: files.iter().map(|file| file.size).sum(),
             files,
             selection: None,
+            repo_meta: None,
             piece_size: None,
             pieces: None,
             piece_protocol: None,

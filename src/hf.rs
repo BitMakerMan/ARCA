@@ -103,10 +103,6 @@ impl HfClient {
         Ok(Self { base, token, http })
     }
 
-    pub async fn repo_info(&self, repo_type: &str, repo: &str, revision: &str) -> Result<String> {
-        Ok(self.repo_meta(repo_type, repo, revision).await?.sha)
-    }
-
     /// Repository metadata used by planning: immutable commit, license declared
     /// in the model card, and total space reported by HF.
     pub async fn repo_meta(&self, repo_type: &str, repo: &str, revision: &str) -> Result<RepoMeta> {

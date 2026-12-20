@@ -182,6 +182,7 @@ mod tests {
             total_bytes: entries.iter().map(|file| file.size).sum(),
             files: entries,
             selection: None,
+            repo_meta: None,
             piece_size: None,
             pieces: None,
             piece_protocol: None,

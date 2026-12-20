@@ -178,9 +178,11 @@ any pre-existing archive.
 `manifest.json` is the plan: IDs, kinds, tiers, targets, revisions, licenses,
 file-selection rules, and the archive budget. `00_meta/locks/<id>.json` is the
 completion record: the resolved commit, file list, sizes, SHA-256 values, and
-download metadata. Locks are written last, using an atomic replace. An item is
-complete when it has a lock; `verify` checks that the recorded files are still
-present and intact.
+download metadata. The lock also keeps repository facts captured at download
+time, including the licence declared in the model card, the gated flag and the
+archived README/licence files. Locks are written last, using an atomic replace.
+An item is complete when it has a lock; `verify` checks that the recorded files
+are still present and intact.
 
 ### Volumes
 
@@ -231,6 +233,10 @@ Arca has a native Hugging Face client. It resolves a repository revision to an
 immutable commit, reads the recursive tree, applies `allow` / `ignore` /
 `select` rules, downloads with Range and resume, verifies `Content-Range`,
 computes SHA-256 while writing, and writes the lock only after all files pass.
+Root-level README, LICENSE, COPYING and NOTICE files are always kept even when
+the rules select only weights; `docs` in the manifest adds explicit card paths.
+The lock stores the licence and gated flag reported by the source so the P2P
+policy does not depend on a live lookup or a hand-edited manifest field.
 
 ```powershell
 # Show what the core tier would download
@@ -369,7 +375,9 @@ section adds:
   reasoning, JSON, embeddings, parameter size, quantization) is cached in
   `state\control.json`. Task model rows are dropdowns with capability badges,
   and **Refresh models** updates the cache on demand. Connecting or testing a
-  provider saves its form first.
+  provider saves its form first. A task tries its selected provider, then the
+  configured fallback list; when that list is empty, the other enabled
+  providers are tried as a last resort.
 - **Settings**: a single configuration area with Access & security (bind,
   runner and admin tokens), Hugging Face (endpoint and token), Download engine,
   AI providers, Sharing, Documentation and Advanced. Tokens are write-only and
@@ -383,7 +391,9 @@ section adds:
   index, documentation, and import jobs, plus a status filter with counts and
   pause, resume, cancel, retry, and logs.
 - **Docs & proposals**: per-item documentation status and generation beside the
-  staged proposals; approve or reject each language separately.
+  staged proposals; approve or reject each language separately. The tab shows
+  the latest documentation job, its progress and any provider error, so a
+  failed generation is visible without opening Jobs.
 - **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
   opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
   metainfo, download a fresh item from a magnet link or info hash, and inspect
@@ -427,9 +437,11 @@ The compatible routes and their exact behavior are documented in
   Internet without a TLS-terminating reverse proxy and authentication.
 - **Licenses still apply.** Model licenses, dataset terms, and gated-repository
   rules remain in force on a LAN. Arca does not bypass gating. Sharing blocks
-  items marked non-redistributable, blocks gated/conditional/undeclared items in
-  wide mode, and requires an explicit per-item acknowledgement before seeding
-  them on a LAN. See [docs/SHARING.md](docs/SHARING.md).
+  items marked non-redistributable, blocks gated/conditional/undeclared items
+  and items without an archived README or licence file in wide mode, and
+  requires an explicit per-item acknowledgement before seeding unverified terms
+  on a LAN. The policy reads manifest fields first, then the source metadata
+  stored in the lock. See [docs/SHARING.md](docs/SHARING.md).
 - **Query-string tokens are a convenience.** They can leak through browser
   history and copied links; scripts should use the `Authorization` header.
 - **The LLM cannot write the archive.** It produces proposals; code validates

@@ -114,8 +114,11 @@ An item has these fields:
 | `revision_requested` | Revision requested in the manifest. |
 | `downloaded_at` | Lock timestamp when complete. |
 | `tier` | `core`, `extended`, or `optional`. |
-| `category`, `format`, `license`, `family`, `role`, `notes`, `tags` | Manifest metadata. |
-| `gated`, `redistributable` | Manifest flags; may be booleans or strings. |
+| `category`, `format`, `family`, `role`, `notes`, `tags` | Manifest metadata. |
+| `license` | Effective licence: the manifest value, or the licence captured from the source when the manifest has none. |
+| `license_source` | `manifest`, `repository`, or empty when no declaration is known. |
+| `license_files` | Archived README, licence and notice files used as redistribution evidence. |
+| `gated`, `redistributable` | Manifest/source flags; may be booleans or strings. A lock-only item reports `redistributable` as `"unknown"`. |
 | `volume` | Volume ID that owns the item. |
 | `target` | Path relative to the volume root. |
 | `size_bytes`, `size_gb`, `file_count` | Known or declared size information. |
@@ -596,10 +599,15 @@ refused.
 `mode` defaults to `auto`: seed when the files are present, download when the
 item has a lock with piece metainfo and needs pieces. `seed` requires complete
 verified files; `download` requires a writable volume and existing metainfo.
-`enable` also evaluates the manifest licence policy. A gated, conditional,
-undeclared or otherwise unverified item needs `"accept_license_risk": true` on
-a LAN and is refused in wide mode; an item marked `redistributable = false` is
-always refused. The policy gate applies only when the opt-in may seed:
+`enable` also evaluates the licence policy from the manifest fields and, when a
+field is missing, from the repository metadata stored in the lock. A gated,
+conditional, undeclared or otherwise unverified item needs
+`"accept_license_risk": true` on a LAN and is refused in wide mode. An item
+without an archived README or licence file is allowed with a warning on a LAN
+and refused in wide mode. An item marked `redistributable = false` is always
+refused. The status and the `409` item object report `license_source`
+(`manifest` or `repository`) and `license_files`. The policy gate applies only
+when the opt-in may seed:
 `"mode":"download"` is never refused, and `"mode":"auto"` is treated as seed
 only when a lock with complete files already exists. A missing acknowledgement returns `409` with
 `{"error":"license_ack_required","item":{...}}`; a hard block returns `409` with

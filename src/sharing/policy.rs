@@ -1,4 +1,6 @@
-use crate::archive::{FileEntry, ManifestItem};
+use crate::archive::{
+    gated_flag, is_declared_license, is_documentation_path, FileEntry, ManifestItem, RepoMetadata,
+};
 use crate::sharing::state::LicenseAck;
 use serde::Serialize;
 use serde_json::Value;
@@ -6,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 /// Bump when the decision rules or the fingerprint inputs change. A stored
 /// acknowledgement from an older policy no longer satisfies the current one.
-pub const POLICY_VERSION: u32 = 1;
+pub const POLICY_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,9 +40,13 @@ pub enum Decision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PolicyFacts {
-    /// License as declared in the manifest, empty when there is no declaration.
+    /// License as declared in the manifest or captured from the source.
     pub license: String,
     pub license_declared: bool,
+    /// `manifest`, `repository`, or empty when no declaration was found.
+    pub license_source: String,
+    /// Documentation files archived with the item (README, LICENSE, NOTICE).
+    pub license_files: Vec<String>,
     pub gated: bool,
     pub redistribution: Redistribution,
     /// Stable digest of the inputs that a licence acknowledgement covers.
@@ -116,11 +122,12 @@ impl std::error::Error for SharingBlocked {}
 /// `wide`; a wide scope never accepts gated or unverified licence terms.
 pub fn evaluate(
     item: Option<&ManifestItem>,
+    repo_meta: Option<&RepoMetadata>,
     files: &[FileEntry],
     wide: bool,
     ack: Option<&LicenseAck>,
 ) -> PolicyCheck {
-    let facts = facts(item);
+    let facts = facts(item, repo_meta, files);
     let mut warnings = Vec::new();
 
     if let Some(warning) = pickle_warning(files) {
@@ -139,6 +146,12 @@ pub fn evaluate(
     } else if facts.redistribution == Redistribution::Unknown {
         warnings.push(
             "Redistribution status could not be verified: treat the item as not redistributable until checked."
+                .to_string(),
+        );
+    }
+    if facts.license_declared && facts.license_files.is_empty() {
+        warnings.push(
+            "No README or licence file is archived: the declaration comes from metadata only."
                 .to_string(),
         );
     }
@@ -162,6 +175,13 @@ pub fn evaluate(
     if wide && !facts.license_declared {
         return blocked(
             "items without a declared license cannot be shared in wide mode",
+            facts,
+            warnings,
+        );
+    }
+    if wide && facts.license_files.is_empty() {
+        return blocked(
+            "items without an archived README or licence file cannot be shared in wide mode",
             facts,
             warnings,
         );
@@ -226,39 +246,75 @@ fn blocked(reason: &str, facts: PolicyFacts, warnings: Vec<String>) -> PolicyChe
     }
 }
 
-fn facts(item: Option<&ManifestItem>) -> PolicyFacts {
-    let Some(item) = item else {
-        return PolicyFacts {
-            license: String::new(),
-            license_declared: false,
-            gated: false,
-            redistribution: Redistribution::Unknown,
-            fingerprint: fingerprint(false, "", false, Redistribution::Unknown),
-        };
+fn facts(
+    item: Option<&ManifestItem>,
+    repo_meta: Option<&RepoMetadata>,
+    files: &[FileEntry],
+) -> PolicyFacts {
+    let manifest_license = item
+        .map(|item| item.license.trim().to_string())
+        .unwrap_or_default();
+    let source_license = repo_meta
+        .map(|meta| meta.license.trim().to_string())
+        .unwrap_or_default();
+    let (license, license_source) = if is_declared_license(&manifest_license) {
+        (manifest_license, "manifest".to_string())
+    } else if is_declared_license(&source_license) {
+        (source_license, "repository".to_string())
+    } else if !manifest_license.is_empty() {
+        (manifest_license, String::new())
+    } else {
+        (source_license, String::new())
     };
-    let license = item.license.trim().to_string();
     let license_declared = is_declared_license(&license);
-    let gated = is_gated(&item.gated);
-    let redistribution = parse_redistribution(&item.redistributable);
+    let gated = item.map(|item| is_gated(&item.gated)).unwrap_or(false)
+        || repo_meta.map(|meta| is_gated(&meta.gated)).unwrap_or(false);
+    let redistribution = item
+        .map(|item| parse_redistribution(&item.redistributable))
+        .unwrap_or(Redistribution::Unknown);
+    let mut license_files: Vec<String> = repo_meta
+        .map(|meta| meta.documentation.clone())
+        .unwrap_or_default();
+    if license_files.is_empty() {
+        license_files = files
+            .iter()
+            .filter(|file| is_documentation_path(&file.path))
+            .map(|file| file.path.clone())
+            .collect();
+    }
+    license_files.sort();
+    license_files.dedup();
+    let present = item.is_some() || repo_meta.is_some();
     PolicyFacts {
         license: license.clone(),
         license_declared,
+        license_source: license_source.clone(),
+        fingerprint: fingerprint(
+            present,
+            &license,
+            &license_source,
+            gated,
+            redistribution,
+            !license_files.is_empty(),
+        ),
+        license_files,
         gated,
         redistribution,
-        fingerprint: fingerprint(true, &license, gated, redistribution),
     }
 }
 
 fn fingerprint(
     present: bool,
     license: &str,
+    license_source: &str,
     gated: bool,
     redistribution: Redistribution,
+    license_file_present: bool,
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(
         format!(
-            "arca-sharing-policy-v{POLICY_VERSION}|present={present}|license={license}|gated={gated}|redistribution={}",
+            "arca-sharing-policy-v{POLICY_VERSION}|present={present}|license={license}|source={license_source}|gated={gated}|redistribution={}|license_file={license_file_present}",
             redistribution.as_str()
         )
         .as_bytes(),
@@ -266,28 +322,8 @@ fn fingerprint(
     format!("v{POLICY_VERSION}:{}", hex::encode(hasher.finalize()))
 }
 
-fn is_declared_license(license: &str) -> bool {
-    let value = license.trim().to_ascii_lowercase();
-    !value.is_empty()
-        && !matches!(
-            value.as_str(),
-            "unknown" | "unspecified" | "noassertion" | "n/a" | "none" | "other"
-        )
-}
-
 fn is_gated(value: &Value) -> bool {
-    match value {
-        Value::Bool(value) => *value,
-        Value::String(value) => {
-            let value = value.trim();
-            !value.is_empty()
-                && !value.eq_ignore_ascii_case("false")
-                && !value.eq_ignore_ascii_case("no")
-        }
-        Value::Number(value) => value.as_f64().is_some_and(|number| number != 0.0),
-        Value::Null => false,
-        Value::Array(_) | Value::Object(_) => true,
-    }
+    gated_flag(value)
 }
 
 fn parse_redistribution(value: &Value) -> Redistribution {
@@ -374,7 +410,7 @@ mod tests {
 
     #[test]
     fn clear_license_allows_lan_without_ack() {
-        let check = evaluate(Some(&allowed()), &[], false, None);
+        let check = evaluate(Some(&allowed()), None, &[], false, None);
         assert_eq!(check.decision, Decision::Allow);
         assert!(!check.facts.gated);
         assert_eq!(check.facts.redistribution, Redistribution::Allowed);
@@ -383,9 +419,9 @@ mod tests {
     #[test]
     fn non_redistributable_is_blocked_even_with_ack() {
         let item = manifest_item("mit", json!(false), json!(false));
-        let check = evaluate(Some(&item), &[], false, None);
+        let check = evaluate(Some(&item), None, &[], false, None);
         let ack = acknowledgement(&check.facts, false);
-        let check = evaluate(Some(&item), &[], false, Some(&ack));
+        let check = evaluate(Some(&item), None, &[], false, Some(&ack));
         assert_eq!(check.decision, Decision::Block);
         assert!(check.facts.license_declared);
     }
@@ -393,10 +429,10 @@ mod tests {
     #[test]
     fn gated_lan_requires_ack_and_accepts_matching_one() {
         let item = manifest_item("mit", json!("auto"), json!(true));
-        let check = evaluate(Some(&item), &[], false, None);
+        let check = evaluate(Some(&item), None, &[], false, None);
         assert_eq!(check.decision, Decision::AckRequired);
         let ack = acknowledgement(&check.facts, false);
-        let check = evaluate(Some(&item), &[], false, Some(&ack));
+        let check = evaluate(Some(&item), None, &[], false, Some(&ack));
         assert_eq!(check.decision, Decision::Allow);
     }
 
@@ -407,7 +443,7 @@ mod tests {
             manifest_item("", json!(false), json!(true)),
             manifest_item("unknown", json!(false), json!(true)),
         ] {
-            let check = evaluate(Some(&item), &[], false, None);
+            let check = evaluate(Some(&item), None, &[], false, None);
             assert_eq!(check.decision, Decision::AckRequired);
         }
     }
@@ -415,10 +451,10 @@ mod tests {
     #[test]
     fn stale_ack_does_not_cover_changed_metadata() {
         let item = manifest_item("mit", json!(false), json!(true));
-        let check = evaluate(Some(&item), &[], false, None);
+        let check = evaluate(Some(&item), None, &[], false, None);
         let ack = acknowledgement(&check.facts, false);
         let changed = manifest_item("cc-by-nc-4.0", json!(false), json!("conditional"));
-        let check = evaluate(Some(&changed), &[], false, Some(&ack));
+        let check = evaluate(Some(&changed), None, &[], false, Some(&ack));
         assert_eq!(check.facts.license, "cc-by-nc-4.0");
         assert_ne!(ack.fingerprint, check.facts.fingerprint);
         assert_eq!(check.decision, Decision::AckRequired);
@@ -431,38 +467,90 @@ mod tests {
             manifest_item("", json!(false), json!(true)),
             manifest_item("cc-by-4.0", json!(false), json!("conditional")),
         ] {
-            let check = evaluate(Some(&item), &[], true, None);
+            let check = evaluate(Some(&item), None, &[], true, None);
             assert_eq!(check.decision, Decision::Block);
         }
-        let check = evaluate(Some(&allowed()), &[], true, None);
+        let check = evaluate(Some(&allowed()), None, &[file("README.md")], true, None);
+        assert_eq!(check.decision, Decision::Allow);
+        let no_docs = evaluate(
+            Some(&allowed()),
+            None,
+            &[file("weights.safetensors")],
+            true,
+            None,
+        );
+        assert_eq!(no_docs.decision, Decision::Block);
+    }
+
+    #[test]
+    fn repository_metadata_fills_an_empty_manifest_license() {
+        let item = manifest_item("", json!(false), json!(true));
+        let meta = RepoMetadata {
+            license: "apache-2.0".to_string(),
+            license_source: "huggingface-card".to_string(),
+            gated: json!(false),
+            documentation: vec!["README.md".to_string()],
+            ..Default::default()
+        };
+        let check = evaluate(Some(&item), Some(&meta), &[file("README.md")], false, None);
+        assert_eq!(check.facts.license, "apache-2.0");
+        assert_eq!(check.facts.license_source, "repository");
+        assert_eq!(check.facts.license_files, vec!["README.md"]);
         assert_eq!(check.decision, Decision::Allow);
     }
 
     #[test]
+    fn repository_gated_flag_cannot_be_hidden_by_the_manifest() {
+        let item = manifest_item("mit", json!(false), json!(true));
+        let meta = RepoMetadata {
+            license: "mit".to_string(),
+            license_source: "huggingface-card".to_string(),
+            gated: json!("auto"),
+            documentation: vec!["README.md".to_string()],
+            ..Default::default()
+        };
+        let check = evaluate(Some(&item), Some(&meta), &[file("README.md")], false, None);
+        assert!(check.facts.gated);
+        assert_eq!(check.decision, Decision::AckRequired);
+    }
+
+    #[test]
     fn missing_manifest_entry_is_unknown_and_needs_ack_on_lan() {
-        let check = evaluate(None, &[], false, None);
+        let check = evaluate(None, None, &[], false, None);
         assert_eq!(check.decision, Decision::AckRequired);
         assert_eq!(check.facts.redistribution, Redistribution::Unknown);
         assert!(!check.facts.license_declared);
         let ack = acknowledgement(&check.facts, false);
         assert_eq!(
-            evaluate(None, &[], false, Some(&ack)).decision,
+            evaluate(None, None, &[], false, Some(&ack)).decision,
             Decision::Allow
         );
-        assert_eq!(evaluate(None, &[], true, None).decision, Decision::Block);
+        assert_eq!(
+            evaluate(None, None, &[], true, None).decision,
+            Decision::Block
+        );
     }
 
     #[test]
     fn pickle_formats_are_warned_about_but_not_blocked() {
-        let files = [file("model.pytorch_model.bin"), file("weights.safetensors")];
-        let check = evaluate(Some(&allowed()), &files, false, None);
+        let files = [
+            file("README.md"),
+            file("model.pytorch_model.bin"),
+            file("weights.safetensors"),
+        ];
+        let check = evaluate(Some(&allowed()), None, &files, false, None);
         assert_eq!(check.decision, Decision::Allow);
         assert_eq!(check.warnings.len(), 1);
         assert!(check.warnings[0].contains("pickle"), "{:?}", check.warnings);
 
         let clean = evaluate(
             Some(&allowed()),
-            &[file("weights.safetensors"), file("config.json")],
+            None,
+            &[
+                file("README.md"),
+                file("weights.safetensors"),
+                file("config.json"),
+            ],
             false,
             None,
         );

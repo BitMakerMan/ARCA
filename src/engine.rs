@@ -661,15 +661,32 @@ async fn download_hf_item(
     } else {
         item.revision().to_string()
     };
-    let commit = if use_lock {
-        existing
+    let (commit, mut repo_meta) = if use_lock {
+        let commit = existing
             .map(|lock| lock.commit.clone())
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| revision_requested.clone())
+            .unwrap_or_else(|| revision_requested.clone());
+        let meta = existing.and_then(|lock| lock.repo_meta.clone());
+        (commit, meta)
     } else {
-        client
-            .repo_info(item.repo_type(), &item.repo, &revision_requested)
-            .await?
+        let meta = client
+            .repo_meta(item.repo_type(), &item.repo, &revision_requested)
+            .await?;
+        let license = meta.license.unwrap_or_default();
+        let license_source = if license.trim().is_empty() {
+            String::new()
+        } else {
+            "huggingface-card".to_string()
+        };
+        let captured = archive::RepoMetadata {
+            license,
+            license_source,
+            gated: meta.gated,
+            last_modified: meta.last_modified.unwrap_or_default(),
+            used_storage: meta.used_storage.unwrap_or_default(),
+            documentation: Vec::new(),
+        };
+        (meta.sha, Some(captured))
     };
     if commit.trim().is_empty() {
         bail!("empty commit for {}", item.id);
@@ -781,6 +798,16 @@ async fn download_hf_item(
         return Err(err);
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
+    if let Some(meta) = repo_meta.as_mut() {
+        meta.documentation = entries
+            .iter()
+            .filter(|entry| {
+                archive::is_documentation_path(&entry.path)
+                    || item_documentation_match(item, &entry.path)
+            })
+            .map(|entry| entry.path.clone())
+            .collect();
+    }
     let mut lock = Lock {
         id: item.id.clone(),
         repo: item.repo.clone(),
@@ -797,6 +824,7 @@ async fn download_hf_item(
             .map(serde_json::to_value)
             .transpose()
             .context("serializing selection")?,
+        repo_meta,
         piece_size: None,
         pieces: None,
         piece_protocol: None,
@@ -948,6 +976,7 @@ async fn download_git(
         total_bytes,
         files: Vec::new(),
         selection: None,
+        repo_meta: None,
         piece_size: None,
         pieces: None,
         piece_protocol: None,
@@ -1027,21 +1056,89 @@ pub fn resolve_files(
     if files.is_empty() {
         bail!("no files found for {}", item.id);
     }
-    if let Some(select) = &item.select {
-        return resolve_select(item, select, files);
-    }
-    let (allow, ignore) = item.patterns(defaults);
-    let allow = build_globset(&allow)?;
-    let ignore = build_globset(&ignore)?;
-    let mut out: Vec<RepoFile> = files
-        .into_iter()
-        .filter(|file| allow.is_match(&file.path) && !ignore.is_match(&file.path))
-        .collect();
-    if out.is_empty() {
+    let mut selected: BTreeMap<String, RepoFile> = if let Some(select) = &item.select {
+        resolve_select(item, select, files.clone())?
+            .into_iter()
+            .map(|file| (file.path.clone(), file))
+            .collect()
+    } else {
+        let (allow, ignore) = item.patterns(defaults);
+        let allow = build_globset(&allow)?;
+        let ignore = build_globset(&ignore)?;
+        files
+            .iter()
+            .filter(|file| allow.is_match(&file.path) && !ignore.is_match(&file.path))
+            .cloned()
+            .map(|file| (file.path.clone(), file))
+            .collect()
+    };
+    if selected.is_empty() {
         bail!("allow/ignore select no files for {}", item.id);
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    add_documentation(item, &files, &mut selected)?;
+    Ok(selected.into_values().collect())
+}
+
+/// Licence and model-card files are part of the archival contract: always keep
+/// them even when `allow` / `ignore` / `select` target only weights. `docs`
+/// adds explicit paths or globs on top of the root-level defaults.
+fn add_documentation(
+    item: &ManifestItem,
+    files: &[RepoFile],
+    selected: &mut BTreeMap<String, RepoFile>,
+) -> Result<()> {
+    let patterns: Vec<_> = item
+        .docs
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            build_glob(value)
+                .map(|glob| glob.compile_matcher())
+                .with_context(|| format!("invalid docs pattern in {}: {value}", item.id))
+        })
+        .collect::<Result<_>>()?;
+    for file in files {
+        if selected.contains_key(&file.path) {
+            continue;
+        }
+        if is_root_documentation(&file.path)
+            || patterns.iter().any(|matcher| matcher.is_match(&file.path))
+        {
+            selected.insert(file.path.clone(), file.clone());
+        }
+    }
+    Ok(())
+}
+
+fn is_root_documentation(path: &str) -> bool {
+    if path.contains('/') || path.contains('\\') {
+        return false;
+    }
+    let name = path.to_ascii_uppercase();
+    [
+        "README",
+        "LICENSE",
+        "LICENCE",
+        "COPYING",
+        "NOTICE",
+        "AUTHORS",
+        "THIRD_PARTY",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn item_documentation_match(item: &ManifestItem, path: &str) -> bool {
+    item.docs
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .any(|value| {
+            build_glob(value)
+                .map(|glob| glob.compile_matcher().is_match(path))
+                .unwrap_or(false)
+        })
 }
 
 fn resolve_select(
@@ -1239,6 +1336,41 @@ mod tests {
     }
 
     #[test]
+    fn weights_only_selection_keeps_readme_and_licence() {
+        let mut entry = item("a", "model", "core", 1.0);
+        entry.allow = Some(vec!["*.safetensors".to_string()]);
+        let files = vec![
+            repo_file("model.safetensors"),
+            repo_file("README.md"),
+            repo_file("LICENSE"),
+            repo_file("NOTICE.txt"),
+            repo_file("sub/README.md"),
+        ];
+        let selected = resolve_files(&entry, &Defaults::default(), files).unwrap();
+        let paths: Vec<&str> = selected.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["LICENSE", "NOTICE.txt", "README.md", "model.safetensors"]
+        );
+    }
+
+    #[test]
+    fn docs_field_adds_explicit_card_files() {
+        let mut entry = item("a", "model", "core", 1.0);
+        entry.allow = Some(vec!["*.safetensors".to_string()]);
+        entry.ignore = Some(vec!["*.md".to_string()]);
+        entry.docs = vec!["cards/*.md".to_string()];
+        let files = vec![
+            repo_file("model.safetensors"),
+            repo_file("cards/model-card.md"),
+            repo_file("other.md"),
+        ];
+        let selected = resolve_files(&entry, &Defaults::default(), files).unwrap();
+        let paths: Vec<&str> = selected.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["cards/model-card.md", "model.safetensors"]);
+    }
+
+    #[test]
     fn explicit_allow_drops_default_ignore() {
         let mut entry = item("a", "model", "core", 1.0);
         entry.allow = Some(vec!["*.gguf".to_string()]);
@@ -1334,6 +1466,7 @@ mod tests {
                 sha256: String::new(),
             }],
             selection: None,
+            repo_meta: None,
             piece_size: None,
             pieces: None,
             piece_protocol: None,
@@ -1572,6 +1705,7 @@ mod tests {
             total_bytes: 0,
             files: Vec::new(),
             selection: None,
+            repo_meta: None,
             piece_size: None,
             pieces: None,
             piece_protocol: None,

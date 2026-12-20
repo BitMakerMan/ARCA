@@ -120,34 +120,51 @@ POST /api/admin/sharing/download    {"magnet":"...","id":"demo","target":"01_mod
 ### License and redistribution policy
 
 Opting in is not redistribution permission. Before an item is written to
-`state/sharing.json`, Arca evaluates the manifest fields `license`, `gated` and
-`redistributable`:
+`state/sharing.json`, Arca evaluates `license`, `gated` and `redistributable`
+from the manifest, then falls back to the repository facts stored in the lock:
 
-| Manifest state | LAN (`mode = "lan"`) | Wide (`mode = "wide"`) |
+- `license`: the manifest value wins when it is a declared licence; otherwise
+  the licence read from the model card at download time is used. The status
+  reports `license_source` as `manifest` or `repository`.
+- `gated`: the flag is gated when either the manifest or the lock says so, so a
+  hand-edited manifest cannot hide gating.
+- `license_files`: README, LICENSE, LICENCE, COPYING, NOTICE, AUTHORS and
+  THIRD_PARTY files archived with the item. Root-level files are always kept
+  during download even when `allow`/`ignore` select only weights; `docs` adds
+  explicit paths or globs. The list comes from the lock, or from the file list
+  when the lock predates this field.
+- `redistributable`: manifest-only. A lock without a manifest entry is treated
+  as unknown, so it needs an acknowledgement on a LAN and is blocked in wide
+  mode.
+
+| State | LAN (`mode = "lan"`) | Wide (`mode = "wide"`) |
 |---|---|---|
 | `redistributable = false` | blocked, no override | blocked |
 | gated, conditional, unknown or undeclared licence | requires a recorded acknowledgement | blocked |
-| non-gated, declared licence, `redistributable = true` | allowed | allowed |
+| no archived README or licence file | allowed with a warning | blocked |
+| non-gated, declared licence, `redistributable = true`, documentation present | allowed | allowed |
 
 ```console
 arcad share enable demo --mode seed --accept-license-risk
 ```
 
 The acknowledgement is stored per item in `state/sharing.json` with a
-fingerprint of the evaluated facts. If the licence, gated flag, redistributable
-value or policy version changes, the acknowledgement no longer matches and the
-next start refuses to seed until it is accepted again. `redistributable =
-false` is never overridable. An item without a manifest entry (for example one
-received with `share download`) is treated as unknown: receiving is allowed,
-seeding requires the acknowledgement on a LAN and is blocked in wide mode.
+fingerprint of the evaluated facts. If the licence, its source, the gated flag,
+the redistributable value, the presence of archived documentation or the policy
+version changes, the acknowledgement no longer matches and the next start
+refuses to seed until it is accepted again. `redistributable = false` is never
+overridable. An item without a manifest entry (for example one received with
+`share download`) is treated as unknown: receiving is allowed, seeding requires
+the acknowledgement on a LAN and is blocked in wide mode.
 
 The admin equivalent is `{"id":"demo","mode":"seed",
 "accept_license_risk":true}`. Without the flag the route answers `409` with
 `{"error":"license_ack_required","item":{...}}`; a policy block answers `409`
 with `{"error":"sharing_blocked","item":{...}}`. The item object carries the
-licence, gated flag, redistribution classification and advisory warnings. The
-web console shows a confirmation dialog and retries with the flag only after the
-operator accepts.
+licence, `license_source`, `license_files`, gated flag, redistribution
+classification and advisory warnings. The web console shows the licence origin
+and archived documentation in the sharing table and in the confirmation dialog,
+and retries with the flag only after the operator accepts.
 
 The start path re-evaluates the policy, so editing the manifest after opt-in
 takes effect at the next start. The gate applies only to seeding; receiving an

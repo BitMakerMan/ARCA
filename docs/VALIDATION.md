@@ -5,6 +5,59 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## Unreleased 0.6.x maintenance — 2026-12-21
+
+Local checks for the provider-fallback and licence-metadata changes on the
+0.6.0 line. This section is not a published release: the version stays `0.6.0`
+and no tag or asset was produced.
+
+- **Code:** working tree on `main` after `95d0789`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, headless Edge through
+  `playwright-core` 1.66.1, isolated loopback server on port 18099
+- **CI:** not run; all six workflows remain disabled while the repository is
+  private
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | Pass |
+| Build check | `cargo check --all-targets` | Pass |
+| Library tests | `cargo test --lib` | 564 passed, 0 failed |
+| Web syntax | `node --check src/web/app.js` and `node --check src/web/i18n.js` | Pass |
+| Debug build | `cargo build` | Pass |
+| Browser smoke | Catalog detail and Sharing table in headless Edge | Pass |
+
+### What the local checks covered
+
+- Documentation generation tries the task provider, then explicit fallbacks,
+  then every other enabled provider when the fallback list is empty; a context
+  length error retries with smaller fact packs before switching provider. Unit
+  tests cover the fallback order, gated items, compaction levels and context
+  errors.
+- Ollama context discovery prefers `serving_context_length` from `ollama show`
+  over the model's architectural maximum.
+- A repository download captures the model-card licence, gated flag, source
+  timestamps and storage in `repo_meta` inside the lock. Root-level README,
+  LICENSE, LICENCE, COPYING, NOTICE, AUTHORS and THIRD_PARTY files are kept even
+  when `allow`/`ignore` select only weights; `docs` adds explicit paths.
+- The sharing policy reads the manifest first and falls back to the lock. A
+  source-gated flag cannot be hidden by the manifest, and a lock-only item
+  reports `redistributable = "unknown"`. Missing documentation is a warning on
+  a LAN and a block in wide mode.
+- API smoke on the temporary instance: the catalog reported
+  `license = apache-2.0`, `license_source = repository` and
+  `license_files = [README.md]` for an item with an empty manifest licence; a
+  legacy lock without metadata reported its manifest licence, no files and the
+  expected warning. `POST /api/admin/sharing/enable` returned the same fields
+  and enabled both items under the LAN policy.
+- Browser smoke: the catalog detail rendered `License from source metadata.`
+  and `Archived: README.md.`; the Sharing table rendered `apache-2.0 / source
+  metadata / README.md` and `mit / manifest / NO LICENCE FILE` with one policy
+  warning.
+
+Not covered here: CI, release assets, physical Raspberry Pi hardware, power
+loss, restore, soak, external audit and signing. Those gates keep the status
+recorded in the 0.6.0 section below.
+
 ## 0.6.0 — 2026-12-20
 
 - **Date:** 2026-12-20

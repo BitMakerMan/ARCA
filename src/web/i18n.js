@@ -224,6 +224,8 @@ window.ARCA_I18N = {
     "Conditional license: check the terms before commercial use or a public mirror.": "Licenza condizionale: controlla i termini prima di un uso commerciale o di uno specchio pubblico.",
     "License to verify: do not redistribute without an explicit check.": "Licenza da verificare: non redistribuire senza un controllo esplicito.",
     "Non-redistributable license: the files stay in the private store.": "Licenza non redistribuibile: i file restano nell'archivio privato.",
+    "No README or licence file is archived: the declaration comes from metadata only.": "Nessun README o file di licenza archiviato: la dichiarazione proviene solo dai metadati.",
+    "items without an archived README or licence file cannot be shared in wide mode": "gli elementi senza README o file di licenza archiviati non possono essere condivisi in modalità wide",
     "Files": "File",
     "SHA256 from lock": "SHA256 dal lock",
     "Command": "Comando",

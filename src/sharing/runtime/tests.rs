@@ -57,6 +57,7 @@ fn make_lock(id: &str, target: &str, files: &[(&str, &[u8])], piece_size: u32) -
         total_bytes: stream.len() as u64,
         files: entries,
         selection: None,
+        repo_meta: None,
         piece_size: Some(piece_size),
         pieces: Some(pieces),
         piece_protocol: Some("v1".to_string()),

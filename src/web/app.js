@@ -173,6 +173,9 @@
     proposals: [],
     docs: [],
     docsLangs: null,
+    docsJob: null,
+    docsJobId: "",
+    docsJobNotified: "",
     scanJobId: null,
     scanResult: null,
     scanSelected: {},
@@ -1123,9 +1126,22 @@
       metaRow("Size", fmtBytes(item.size_bytes)) +
       metaRow("Files", fmtNum(fileCount));
 
+    const licenseFiles = Array.isArray(item.license_files) ? item.license_files : [];
+    const licenseSource = item.license_source === "repository"
+      ? "source metadata"
+      : item.license_source === "manifest" ? "manifest" : "";
+    const licenseNotes = [];
+    if (licenseSource) licenseNotes.push("License from " + licenseSource + ".");
+    if (licenseFiles.length) {
+      const shown = licenseFiles.slice(0, 4).join(", ");
+      licenseNotes.push("Archived: " + shown + (licenseFiles.length > 4 ? " +" + (licenseFiles.length - 4) + " more" : "") + ".");
+    } else if (ready) {
+      licenseNotes.push("No README or licence file is listed in the lock.");
+    }
     const license =
       '<div class="license-line"><span class="license-badge ' + redist.cls + '">' + esc(redist.label) + "</span>" +
       '<span class="license-name" data-no-i18n>' + esc(item.license || "license n/a") + "</span></div>" +
+      (licenseNotes.length ? '<p class="panel-caption" data-no-i18n>' + esc(licenseNotes.join(" ")) + "</p>" : "") +
       warnings.map(function (text) { return '<p class="warning" data-no-i18n>' + esc(text) + "</p>"; }).join("") +
       (item.notes ? '<p class="panel-caption" data-no-i18n>' + esc(item.notes) + "</p>" : "");
 
@@ -2344,7 +2360,9 @@
       if (document.hidden) return;
       const monitorScan = admin.tab === "import" && !!admin.scanJobId;
       const monitorSharing = admin.tab === "sharing";
-      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorScan && !monitorSharing) return;
+      const monitorDocs = admin.tab === "docs" && !!admin.docsJob &&
+        (admin.docsJob.status === "queued" || admin.docsJob.status === "running" || admin.docsJob.status === "paused");
+      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorDocs && !monitorScan && !monitorSharing) return;
       if (admin.tab === "import" && !admin.importJobId && !admin.scanJobId) return;
       if (monitorSharing && (admin.sharingBusy || admin.sharingSettingsBusy ||
           admin.sharingSettingsDirty || admin.sharingDownloadBusy)) return;
@@ -2426,6 +2444,23 @@
       }));
       calls.push(adminApi("/api/admin/proposals").then(function (value) {
         admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
+      }));
+      calls.push(adminApi("/api/admin/jobs").then(function (value) {
+        const jobs = Array.isArray(value.jobs) ? value.jobs : [];
+        const latest = jobs.find(function (job) { return job.kind === "docs"; }) || null;
+        admin.docsJob = latest;
+        if (latest && (latest.status === "failed" || latest.status === "done") &&
+            latest.id === admin.docsJobId && admin.docsJobNotified !== latest.id) {
+          admin.docsJobNotified = latest.id;
+          if (latest.status === "failed") {
+            showToast("Documentation failed: " + (latest.message || "unknown error"));
+          } else {
+            const errors = latest.result && Array.isArray(latest.result.errors) ? latest.result.errors : [];
+            showToast(errors.length
+              ? "Documentation finished with " + errors.length + " error(s)"
+              : "Documentation proposals ready");
+          }
+        }
       }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
@@ -4196,6 +4231,15 @@
         ? ' <span class="admin-badge warn" title="' + esc(warnings.join(" ")) + '">' +
           warnings.length + " policy warning" + (warnings.length === 1 ? "" : "s") + "</span>"
         : "";
+      const licenseFiles = Array.isArray(item.license_files) ? item.license_files : [];
+      const licenseCell = "<div data-no-i18n>" + esc(item.license || "license n/a") + "</div>" +
+        '<div class="admin-muted">' +
+        (item.license_source === "repository" ? "source metadata" : item.license_source === "manifest" ? "manifest" : "no source") +
+        "</div>" +
+        (licenseFiles.length
+          ? '<div class="admin-muted" data-no-i18n>' + esc(licenseFiles.slice(0, 2).join(", ")) +
+            (licenseFiles.length > 2 ? " +" + (licenseFiles.length - 2) : "") + "</div>"
+          : '<span class="admin-badge warn">no licence file</span>');
       const status = !item.enabled
         ? '<span class="admin-badge off">off</span>'
         : paused
@@ -4232,6 +4276,7 @@
       return "<tr>" +
         "<td><strong data-no-i18n>" + esc(item.id) + "</strong>" +
         '<div class="admin-muted">' + esc(sharingModeLabel(item.mode)) + policyBadge + "</div></td>" +
+        "<td>" + licenseCell + "</td>" +
         "<td>" + status + "</td>" +
         "<td>" + progressCell + "</td>" +
         "<td>" + esc(peers) + "</td>" +
@@ -4414,7 +4459,7 @@
       '<section class="panel"><div class="panel-head"><h2>Items</h2><span class="panel-note">' +
       fmtNum(items.length) + " total</span></div>" +
       (items.length
-        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Status</th><th>Progress</th><th>Peers</th><th>Actions</th></tr></thead><tbody>' +
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>License</th><th>Status</th><th>Progress</th><th>Peers</th><th>Actions</th></tr></thead><tbody>' +
           itemRows + "</tbody></table></div>"
         : '<div class="empty-files"><strong>No opted-in items</strong><p>Opt in a catalog item above or with <code>arcad share enable</code>.</p></div>') +
       "</section>" +
@@ -5207,7 +5252,7 @@
         '<td><select class="form-input" data-task="' + name + '" data-task-field="model">' +
         taskModelOptionsHTML(task.provider, task.model) + "</select>" +
         '<div class="model-caps" data-task-caps="' + name + '">' + taskModelCapsHTML(task.provider, task.model) + "</div></td>" +
-        '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider"></td>' +
+        '<td><input class="form-input" data-task="' + name + '" data-task-field="fallback" value="' + esc((task.fallback || []).join(", ")) + '" placeholder="fallback provider ids"></td>' +
         '<td><input class="form-input small" type="number" min="64" max="32000" data-task="' + name + '" data-task-field="max_tokens" value="' + esc(task.max_tokens || 1400) + '"></td>' +
         '<td><div class="task-test"><button class="btn btn-ghost btn-sm" type="button" data-task-test="' + name + '">Test</button><div class="admin-test-result" data-task-result="' + name + '"></div></div></td></tr>';
     };
@@ -5221,7 +5266,7 @@
       taskRow("tags", "tags", tasks.tags, "fast classification") +
       taskRow("curator", "curator", tasks.curator, "plan proposals, coming soon") +
       "</tbody></table></div>" +
-      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider. Test saves the task map and runs a real completion. The progress line shows the model and elapsed time; a cold load can take minutes and the test waits up to 15 minutes.</p></section>' +
+      '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. The fallback list is tried in order; when it is empty, every other enabled provider is tried as a last resort. The same model name is used on each provider. Test saves the task map, tries the providers in the same order and runs a real completion. The progress line shows the model and elapsed time; a cold load can take minutes and the test waits up to 15 minutes.</p></section>' +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit">Save AI providers</button><span id="enginesMessage" class="form-note"></span></div>' +
       "</form>";
   }
@@ -6412,9 +6457,25 @@
         (selected.indexOf(code) >= 0 ? " checked" : "") + "> " +
         (code === "en" ? "English" : "Italian") + "</label>";
     }).join("");
+    const job = admin.docsJob;
+    const jobNotice = job
+      ? '<div class="callout admin-notice"><strong>Latest documentation job: ' + esc(jobStatusLabel(job.status)) + "</strong>" +
+        "<p>" + esc(job.title || "Documentation") + " · " + esc(fmtDate(job.created_at)) + " · <code>" + esc(job.id || "") + "</code></p>" +
+        (job.status === "failed"
+          ? '<p class="job-message">' + esc(job.message || "unknown error").replace(/\n/g, "<br>") + "</p>"
+          : jobProgressHTML(job)) +
+        '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">Open jobs</button></div>'
+      : "";
+    const jobErrors = job && job.result && Array.isArray(job.result.errors) ? job.result.errors : [];
+    const errorNotice = jobErrors.length
+      ? '<div class="callout admin-notice"><strong>Documentation errors</strong><p class="job-message">' +
+        esc(jobErrors.join("\n")).replace(/\n/g, "<br>") + "</p></div>"
+      : "";
     return '<section class="panel"><div class="panel-head"><h2>Documentation</h2><span class="panel-note">' +
       fmtNum(publishedVariants) + " / " + fmtNum(totalVariants) + " variants</span></div>" +
       (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="settings" data-settings-page="providers">Settings &gt; AI providers</a> to generate the cards.</p></div>') +
+      jobNotice +
+      errorNotice +
       '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.</p>' +
       '<div class="docs-langs">' + langBoxes + "</div></div>" +
       '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +
@@ -6433,7 +6494,10 @@
     }
     try {
       const body = id ? { id: id, langs: langs } : { all: true, langs: langs };
-      await adminApi("/api/admin/docs/generate", { method: "POST", body: body });
+      const data = await adminApi("/api/admin/docs/generate", { method: "POST", body: body });
+      admin.docsJob = data.job || admin.docsJob;
+      admin.docsJobId = data.job ? data.job.id : "";
+      admin.docsJobNotified = "";
       showToast("Generation queued");
       await refreshAdminData(true);
     } catch (err) {
