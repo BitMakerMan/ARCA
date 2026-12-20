@@ -91,6 +91,11 @@ pub struct DownloadOptions {
     pub dry_run: bool,
     pub jobs: Option<u32>,
     pub reserve_gb: Option<f64>,
+    /// Hugging Face endpoint and token resolved by the caller. The admin
+    /// console passes its live settings; the CLI falls back to the startup
+    /// configuration when these are empty.
+    pub hf_endpoint: Option<String>,
+    pub hf_token: Option<String>,
     /// Cooperative token: admin console jobs use it to stop
     /// a download without terminating the Arca process.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -537,7 +542,19 @@ pub async fn download(
         );
     }
 
-    let client = HfClient::new(&config.engine.hf_endpoint, config.hf_token())?;
+    let endpoint = options
+        .hf_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(config.engine.hf_endpoint.as_str());
+    let token = options
+        .hf_token
+        .as_ref()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| config.hf_token());
+    let client = HfClient::new(endpoint, token)?;
     let cancelled = options
         .cancel
         .clone()

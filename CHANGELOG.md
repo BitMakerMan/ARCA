@@ -3,6 +3,46 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.6.0 - 2026-12-20
+
+Configuration moves into one **Settings** area in the admin console. Secrets are
+write-only, the CLI and console share one engine/Hugging Face configuration, and
+rare settings stay visible in an Advanced section. Manifest, lock, job and public
+wire contracts do not change.
+
+### Added
+
+- **Settings area**: Access & security, Hugging Face, Download engine, AI
+  providers, Sharing, Documentation and Advanced, replacing the Engines
+  configuration tab. **Sharing** remains the live-session view and **Engines**
+  links land on AI providers.
+- **Access & security**: edit `bind`, the runner token and the admin token with
+  full TOML validation, a timestamped backup, a base SHA-256 guard and an atomic
+  replace. Non-loopback binds require an admin token. Recovery stays file/CLI
+  based.
+- **Hugging Face access**: endpoint, token and token variable in
+  `state/control.json`, a connection test that resolves a public repo, and a
+  read-only source indicator. Tokens are masked as `***` in every response.
+- **Structured sharing**: common `[sharing]` keys in a form; the raw block,
+  discovery and reachability remain under Advanced with the same backup and hash
+  guard.
+- **Setup checklist** on Overview: volume, optional Hugging Face token,
+  engine/provider, optional sharing and first import.
+- **Advanced**: refresh interval, cache path, redacted `arca.toml`, recent
+  backups and the raw sharing editor.
+
+### Changed
+
+- The CLI reads `state/control.json` for download jobs, reserve and Hugging Face
+  endpoint/token unless explicit flags override them. Admin plan previews use the
+  same endpoint and token.
+- Engine defaults come from `arca.toml` on first console start instead of fixed
+  values.
+- Provider, task, documentation and engine saves preserve settings owned by
+  other pages.
+- The admin tabs replace Engines with Settings; English and Italian strings
+  cover the new pages.
+
 ## 0.5.0 - 2026-12-20
 
 The admin console now follows the archive workflow. **Volumes** becomes a

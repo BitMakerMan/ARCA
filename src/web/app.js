@@ -95,6 +95,12 @@
     sharingSettingsLoading: false,
     sharingSettingsError: "",
     sharingSettingsNotice: "",
+    settings: null,
+    settingsPage: "access",
+    settingsBusy: "",
+    settingsError: "",
+    settingsNotice: "",
+    settingsHfTest: null,
     sharingDownloadMagnet: "",
     sharingDownloadId: "",
     sharingDownloadTarget: "",
@@ -1575,12 +1581,53 @@
       event.preventDefault();
       const volumeId = goto.dataset.volumeDownload || "";
       if (volumeDetailDialog && volumeDetailDialog.open) closeVolumeDetail();
+      if (goto.dataset.settingsPage) admin.settingsPage = goto.dataset.settingsPage;
       switchAdminTab(goto.dataset.adminGoto);
       if (volumeId) {
         admin.download.volume = volumeId;
         admin.download.form.volume = volumeId;
         loadDownloadPlan(volumeId);
       }
+      return;
+    }
+    const settingsPage = target.closest("[data-settings-page]");
+    if (settingsPage) {
+      event.preventDefault();
+      const page = settingsPage.dataset.settingsPage || "access";
+      if (admin.settingsPage === page) return;
+      admin.settingsPage = page;
+      admin.settingsError = "";
+      admin.settingsNotice = "";
+      admin.settingsHfTest = null;
+      if (page === "advanced") loadSharingSettings().then(renderAdmin);
+      renderAdmin();
+      return;
+    }
+    if (target.closest("[data-settings-hf-test]")) {
+      event.preventDefault();
+      testHfSettings();
+      return;
+    }
+    if (target.closest("[data-admin-refresh-settings]")) {
+      event.preventDefault();
+      loadSettings().then(function () {
+        if (admin.settingsPage === "advanced") return loadSharingSettings();
+        return null;
+      }).catch(function () {}).then(renderAdmin);
+      return;
+    }
+    if (target.closest("[data-settings-hf-clear]")) {
+      event.preventDefault();
+      const clear = $("#settingsHfClear");
+      if (clear) clear.checked = true;
+      const token = $("#settingsHfToken");
+      if (token) token.value = "";
+      return;
+    }
+    if (target.closest("[data-settings-share-link]")) {
+      event.preventDefault();
+      admin.settingsPage = "sharing";
+      switchAdminTab("settings");
       return;
     }
     const jobFilter = target.closest("[data-job-filter]");
@@ -1932,6 +1979,30 @@
       saveEngines(event);
       return;
     }
+    if (event.target.id === "settingsAccessForm") {
+      saveAccessSettings(event);
+      return;
+    }
+    if (event.target.id === "settingsHfForm") {
+      saveHfSettings(event);
+      return;
+    }
+    if (event.target.id === "settingsEngineForm") {
+      saveEngineSettings(event);
+      return;
+    }
+    if (event.target.id === "settingsDocsForm") {
+      saveDocsSettings(event);
+      return;
+    }
+    if (event.target.id === "settingsSharingForm") {
+      saveSharingStructured(event);
+      return;
+    }
+    if (event.target.id === "settingsAdvancedForm") {
+      saveAdvancedSettings(event);
+      return;
+    }
     if (event.target.id === "sourceForm") {
       addSource(event);
       return;
@@ -2000,6 +2071,21 @@
       admin.sharingDownloadTarget = event.target.value || "";
       return;
     }
+    if (event.target.id === "settingsRunnerToken" && event.target.value) {
+      const clear = $("#settingsClearRunnerToken");
+      if (clear) clear.checked = false;
+      return;
+    }
+    if (event.target.id === "settingsAdminToken" && event.target.value) {
+      const clear = $("#settingsClearAdminToken");
+      if (clear) clear.checked = false;
+      return;
+    }
+    if (event.target.id === "settingsHfToken" && event.target.value) {
+      const clear = $("#settingsHfClear");
+      if (clear) clear.checked = false;
+      return;
+    }
     if (event.target.closest("#volumeForm")) {
       rememberVolumeField(event.target);
       return;
@@ -2034,6 +2120,21 @@
     }
     if (event.target.id === "manifestVolume") {
       loadManifestVolume(event.target.value);
+      return;
+    }
+    if (event.target.id === "settingsClearRunnerToken" && event.target.checked) {
+      const field = $("#settingsRunnerToken");
+      if (field) field.value = "";
+      return;
+    }
+    if (event.target.id === "settingsClearAdminToken" && event.target.checked) {
+      const field = $("#settingsAdminToken");
+      if (field) field.value = "";
+      return;
+    }
+    if (event.target.id === "settingsHfClear" && event.target.checked) {
+      const field = $("#settingsHfToken");
+      if (field) field.value = "";
       return;
     }
     if (event.target.id === "sharingMode") {
@@ -2282,6 +2383,15 @@
         calls.push(loadSharingSettings());
       }
     }
+    if (admin.tab === "settings") {
+      calls.push(loadSettings());
+      if (admin.settingsPage === "advanced") calls.push(loadSharingSettings());
+      if (admin.settingsPage === "sharing") calls.push(loadSharingSettings());
+    }
+    if (admin.tab === "overview") {
+      calls.push(loadSettings());
+      if (!admin.volumeBusy) calls.push(loadVolumeData(true, true));
+    }
     if (admin.tab === "download" && !admin.download.busy && !admin.download.planLoading) {
       calls.push(fetchDownloadPlan(admin.download.volume).then(function () {
         admin.download.error = "";
@@ -2290,7 +2400,7 @@
         throw err;
       }));
     }
-    if (admin.tab === "engines" || admin.tab === "import") {
+    if (admin.tab === "engines" || admin.tab === "import" || admin.tab === "settings") {
       calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
@@ -2384,10 +2494,21 @@
 
   function switchAdminTab(tab) {
     if (tab === "sources") tab = "volumes";
-    if (admin.tab === tab) return;
+    if (tab === "engines") {
+      admin.settingsPage = "providers";
+      tab = "settings";
+    }
+    if (admin.tab === tab) {
+      // Same tab: a redirect such as Engines still needs to show its page.
+      if (tab === "settings") renderAdmin();
+      return;
+    }
     admin.tab = tab;
     admin.sharingError = "";
     admin.sharingNotice = "";
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    admin.settingsHfTest = null;
     const content = $("#adminContent");
     if (content) {
       content.innerHTML = '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
@@ -2420,6 +2541,7 @@
       suggestImportTarget();
     }
     else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
+    else if (admin.tab === "settings") content.innerHTML = adminSettingsHTML();
     else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
     else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
     else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
@@ -2427,6 +2549,84 @@
     updateDownloadSelection();
     updateScanSelectionUI();
     filterDownloadRows();
+  }
+
+  function adminSetupChecklistHTML() {
+    const volumes = Array.isArray(state.volumes) ? state.volumes : [];
+    const index = (admin.status && admin.status.index) || {};
+    const control = admin.control || {};
+    const providers = (Array.isArray(control.providers) ? control.providers : []).filter(function (p) { return p.enabled !== false && p.id; });
+    const tasks = control.tasks || {};
+    const providerReady = providers.some(function (p) {
+      return Array.isArray(p.models) && p.models.length > 0;
+    }) || ["docs", "tags", "curator"].some(function (name) {
+      return !!(tasks[name] && tasks[name].enabled);
+    });
+    const settings = admin.settings || {};
+    const hf = settings.hf || {};
+    const masterOn = !!(admin.sharing && (admin.sharing.master_enabled || admin.sharing.enabled));
+    const steps = [
+      {
+        title: "Create a volume",
+        done: volumes.length > 0,
+        optional: false,
+        text: "A volume is a folder Arca owns. Start with the archive root on the largest disk.",
+        label: volumes.length ? "Manage volumes" : "Add a volume",
+        goto: "volumes",
+      },
+      {
+        title: "Connect Hugging Face",
+        done: !!hf.token_set,
+        optional: true,
+        text: "Only needed for private or gated repositories. Public downloads work without a token.",
+        label: hf.token_set ? "Review" : "Add a token",
+        goto: "settings",
+        page: "hf",
+      },
+      {
+        title: "Choose an AI engine",
+        done: providerReady,
+        optional: false,
+        text: "Ollama or any OpenAI-compatible endpoint writes documentation proposals and tags. Discovery fills the model list.",
+        label: providerReady ? "Review" : "Configure",
+        goto: "settings",
+        page: "providers",
+      },
+      {
+        title: "Turn on sharing",
+        done: masterOn,
+        optional: true,
+        text: "Opt-in peer-to-peer sharing. Off by default; each item is opted in separately.",
+        label: masterOn ? "Live sessions" : "Open settings",
+        goto: masterOn ? "sharing" : "settings",
+        page: masterOn ? "" : "sharing",
+      },
+      {
+        title: "Import the first item",
+        done: Number(index.items) > 0,
+        optional: false,
+        text: "Scan a folder you already have, or download an item from Hugging Face.",
+        label: Number(index.items) > 0 ? "Add another" : "Open import",
+        goto: "import",
+      },
+    ];
+    const rows = steps.map(function (step, position) {
+      const badge = step.done
+        ? '<span class="admin-badge ok">done</span>'
+        : step.optional
+          ? '<span class="admin-badge warn">optional</span>'
+          : '<span class="admin-badge off">to do</span>';
+      return '<div class="setup-step' + (step.done ? " is-done" : "") + '">' +
+        '<span class="setup-index">' + (step.done ? "&#10003;" : String(position + 1)) + "</span>" +
+        '<div class="setup-copy"><div class="admin-line"><strong>' + esc(step.title) + "</strong>" + badge + "</div>" +
+        '<p class="panel-caption">' + esc(step.text) + "</p></div>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="' + step.goto + '"' +
+        (step.page ? ' data-settings-page="' + step.page + '"' : "") + ">" + esc(step.label) + "</button></div>";
+    }).join("");
+    return '<section class="panel setup-panel"><div class="panel-head"><h2>Setup</h2><span class="panel-note">' +
+      fmtNum(steps.filter(function (step) { return step.done; }).length) + " of " + fmtNum(steps.length) + " complete</span></div>" +
+      '<p class="panel-caption">Work down the list once. Steps marked optional can wait; nothing here changes the store silently.</p>' +
+      '<div class="setup-list">' + rows + "</div></section>";
   }
 
   function adminOverviewHTML() {
@@ -2440,7 +2640,7 @@
       ? providers.map(function (p) {
           return '<div class="admin-line"><span class="admin-dot ' + (p.enabled ? "on" : "off") + '"></span><code>' + esc(p.id) + "</code><span>" + esc(p.name || p.id) + "</span><span class=\"admin-muted\">" + esc(p.base_url) + "</span></div>";
         }).join("")
-      : '<p class="panel-caption">No providers configured. Open <strong>Engines</strong> to add one.</p>';
+      : '<p class="panel-caption">No providers configured. Open <strong>Settings &gt; AI providers</strong> to add one.</p>';
     const activeHTML = running.length
       ? running.map(function (job) {
           const pct = jobProgressPct(job);
@@ -2451,7 +2651,7 @@
             "</div>";
         }).join("")
       : '<div class="empty-files"><strong>No active jobs</strong><p>The queue is empty.</p></div>';
-    return '<div class="admin-grid">' +
+    return adminSetupChecklistHTML() + '<div class="admin-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Store</h2><span class="panel-note">' + esc(s.version || "") + "</span></div>" +
       '<dl class="meta-list">' +
       '<div><dt>Items</dt><dd>' + fmtNum(index.items) + "</dd></div>" +
@@ -2469,7 +2669,7 @@
       '<section class="panel"><div class="panel-head"><h2>Active work</h2><span class="panel-note">' + fmtNum(summary.queued || 0) + " queued</span></div>" + activeHTML + "</section>" +
       "</div>" +
       '<div class="admin-grid">' +
-      '<section class="panel"><div class="panel-head"><h2>LLM engines</h2><button class="link-btn" type="button" data-admin-goto="engines">Configure</button></div>' + providersHTML +
+      '<section class="panel"><div class="panel-head"><h2>LLM engines</h2><button class="link-btn" type="button" data-admin-goto="settings" data-settings-page="providers">Configure</button></div>' + providersHTML +
       '<p class="panel-caption">Docs task: ' + (s.tasks_enabled && s.tasks_enabled.docs ? '<span class="admin-badge ok">enabled</span>' : '<span class="admin-badge warn">disabled</span>') +
       " · Pending proposals: " + fmtNum(s.proposals_pending) + " · Documents: " + fmtNum(s.docs) + "</p></section>" +
       '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
@@ -2535,6 +2735,17 @@
     }
   }
 
+  async function loadSettings() {
+    try {
+      const data = await adminApi("/api/admin/settings");
+      admin.settings = data;
+      admin.settingsError = "";
+    } catch (err) {
+      admin.settingsError = (err && err.message) || "Settings unavailable";
+      throw err;
+    }
+  }
+
   async function loadSharingSettings() {
     if (admin.sharingSettingsLoading) return;
     admin.sharingSettingsLoading = true;
@@ -2576,6 +2787,11 @@
       admin.sharingSettingsDirty = false;
       admin.sharingSettingsNotice = "Saved. Restart arcad to apply the new [sharing] configuration." +
         (saved.backup ? " Backup: " + saved.backup : "");
+      try {
+        await loadSettings();
+      } catch (err) {
+        /* The raw block is saved; the structured view refreshes on the next load. */
+      }
     } catch (err) {
       const conflict = err && err.status === 409;
       admin.sharingSettingsError = ((err && err.message) || "Cannot save the sharing configuration") +
@@ -4136,31 +4352,6 @@
       "</form>" +
       '<p class="panel-caption">Auto seeds complete items and downloads incomplete ones; download needs existing lock metainfo. Sharing never starts by itself.</p></section>';
 
-    const settings = admin.sharingSettings;
-    const settingsStatus = settings && (admin.sharingSettingsError || admin.sharingSettingsNotice);
-    const settingsBody = settings
-      ? '<div class="admin-line"><strong>Path</strong><code>' + esc(settings.path || "—") + "</code></div>" +
-        '<div class="admin-line"><strong>Base hash</strong><code>' + esc(String(settings.sha256 || "").slice(0, 16)) + "</code></div>" +
-        '<textarea class="form-input sharing-config" id="sharingSettingsToml" rows="18" spellcheck="false">' +
-        esc(admin.sharingSettingsDraft) + "</textarea>" +
-        '<div class="admin-actions">' +
-        '<button class="btn btn-primary btn-sm" type="button" data-sharing-settings-save' +
-        (!admin.sharingSettingsDirty || admin.sharingSettingsBusy ? " disabled" : "") + ">Save configuration</button>" +
-        '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload' +
-        (admin.sharingSettingsBusy ? " disabled" : "") + ">Reload from disk</button>" +
-        "</div>" +
-        '<p class="panel-caption">Only the [sharing] table and its sub-tables are replaced: comments and every other section stay untouched. Arca validates the complete file, writes a timestamped backup and replaces the file atomically. Restart arcad to apply the change.</p>'
-      : admin.sharingSettingsError
-        ? '<p class="panel-caption">' + esc(admin.sharingSettingsError) + "</p>" +
-          '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload>Retry</button>'
-        : '<div class="sk w60"></div><div class="sk w90"></div><div class="sk w70"></div>';
-
-    const settingsPanel = '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2><span class="panel-note">' +
-      (settings ? "TOML · restart required" : "loading") + "</span></div>" +
-      (settingsStatus ? '<div class="callout admin-notice"><strong>Configuration</strong><p>' +
-        esc(admin.sharingSettingsError || admin.sharingSettingsNotice) + "</p></div>" : "") +
-      settingsBody + "</section>";
-
     const magnetNotice = admin.sharingDownloadError
       ? '<div class="callout admin-notice"><strong>Magnet download</strong><p>' + esc(admin.sharingDownloadError) + "</p></div>"
       : admin.sharingDownloadNotice
@@ -4217,7 +4408,9 @@
     return notice +
       masterPanel +
       '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
-      settingsPanel +
+      '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-settings-share-link>Open settings</button></div>' +
+      '<p class="panel-caption">Enable sharing, mode, transport, encryption, listen address, limits and known peers live under <strong>Settings &gt; Sharing</strong>. Discovery and reachability live under <strong>Advanced</strong>.</p></section>' +
       '<section class="panel"><div class="panel-head"><h2>Items</h2><span class="panel-note">' +
       fmtNum(items.length) + " total</span></div>" +
       (items.length
@@ -4719,12 +4912,288 @@
     }
   }
 
+  const SETTINGS_PAGES = [
+    { id: "access", label: "Access & security" },
+    { id: "hf", label: "Hugging Face" },
+    { id: "engine", label: "Download engine" },
+    { id: "providers", label: "AI providers" },
+    { id: "sharing", label: "Sharing" },
+    { id: "docs", label: "Documentation" },
+    { id: "advanced", label: "Advanced" },
+  ];
+
+  function settingsSourceLabel(source) {
+    const labels = {
+      console: "Settings",
+      configuration: "arca.toml",
+      environment: "Environment",
+      loopback: "Localhost (no token)",
+      default: "Default",
+      none: "Not set",
+    };
+    return labels[source] || source || "Unknown";
+  }
+
+  function settingsStateBadge(set, source) {
+    if (!set && source === "loopback") return '<span class="admin-badge">local only</span>';
+    return set
+      ? '<span class="admin-badge ok">saved</span><span class="admin-muted">' + esc(settingsSourceLabel(source)) + "</span>"
+      : '<span class="admin-badge off">not set</span>';
+  }
+
+  function settingsNoticeHTML(extra) {
+    const message = admin.settingsError || admin.settingsNotice || extra || "";
+    if (!message) return "";
+    return '<div class="callout admin-notice"><strong>Settings</strong><p>' + esc(message) + "</p></div>";
+  }
+
+  function settingsSubnavHTML() {
+    return '<nav class="settings-nav" aria-label="Settings sections">' +
+      SETTINGS_PAGES.map(function (page) {
+        const active = page.id === admin.settingsPage;
+        return '<button class="settings-nav-btn' + (active ? " is-active" : "") + '" type="button" data-settings-page="' +
+          page.id + '"' + (active ? ' aria-current="page"' : "") + ">" + esc(page.label) + "</button>";
+      }).join("") +
+      "</nav>";
+  }
+
+  function adminSettingsHTML() {
+    const page = admin.settingsPage || "access";
+    const settings = admin.settings;
+    let body = "";
+    if (!settings && admin.settingsError) {
+      body = '<section class="panel"><div class="panel-head"><h2>Settings unavailable</h2></div>' +
+        '<p class="panel-caption">' + esc(admin.settingsError) + "</p>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-admin-refresh-settings>Retry</button></section>';
+    } else if (!settings) {
+      body = '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+    } else if (page === "hf") {
+      body = settingsHfHTML(settings);
+    } else if (page === "engine") {
+      body = settingsEngineHTML(settings);
+    } else if (page === "providers") {
+      body = adminEnginesHTML();
+    } else if (page === "sharing") {
+      body = settingsSharingHTML(settings);
+    } else if (page === "docs") {
+      body = settingsDocsHTML(settings);
+    } else if (page === "advanced") {
+      body = settingsAdvancedHTML(settings);
+    } else {
+      body = settingsAccessHTML(settings);
+    }
+    return '<div class="panel-head settings-head"><div><h2>Settings</h2>' +
+      '<p class="panel-caption">Every operational setting lives here. Tokens are write-only: Arca shows whether they are set and where they come from, never the value.</p></div>' +
+      '<span class="panel-note">arcad ' + esc(settings ? settings.version || "" : "") + "</span></div>" +
+      settingsSubnavHTML() +
+      (settings ? settingsNoticeHTML() : "") +
+      body;
+  }
+
+  function settingsAccessHTML(settings) {
+    const access = settings.access || {};
+    const busy = admin.settingsBusy === "access";
+    const runnerInFile = access.runner_token_source === "configuration";
+    const adminInFile = access.admin_token_source === "configuration";
+    return '<form id="settingsAccessForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Listener</h2><span class="panel-note">' +
+      esc(access.config_path || "") + "</span></div>" +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Bind address</span><input class="form-input" id="settingsBind" value="' + esc(access.bind || "127.0.0.1:8080") + '" spellcheck="false" placeholder="127.0.0.1:8080"></label>' +
+      '<div class="field"><span>Source</span><p class="panel-caption">' + esc(settingsSourceLabel(access.bind_source)) + "</p></div>" +
+      "</div>" +
+      '<p class="panel-caption">Use <code>127.0.0.1:8080</code> for this machine only. A non-loopback bind exposes the console on the network and requires an admin token.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Access tokens</h2><span class="panel-note">write-only</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field wide"><span>Runner token</span>' +
+      '<input class="form-input" type="password" id="settingsRunnerToken" value="" autocomplete="new-password" placeholder="' +
+      (access.runner_token_set ? "saved - leave blank to keep" : "optional") + '"></label>' +
+      '<div class="field wide"><span>Status</span><p class="panel-caption">' + settingsStateBadge(access.runner_token_set, access.runner_token_source) + "</p></div>" +
+      (runnerInFile ? '<label class="checkline"><input type="checkbox" id="settingsClearRunnerToken"> Remove the saved runner token</label>' : "") +
+      (access.runner_token_source === "environment" ? '<p class="panel-caption wide">The current token comes from <code>ARCA_TOKEN</code>. A token saved here overrides it after a restart.</p>' : "") +
+      '<label class="field wide"><span>Admin token</span>' +
+      '<input class="form-input" type="password" id="settingsAdminToken" value="" autocomplete="new-password" placeholder="' +
+      (access.admin_token_set ? "saved - leave blank to keep" : "optional on localhost") + '"></label>' +
+      '<div class="field wide"><span>Status</span><p class="panel-caption">' + settingsStateBadge(access.admin_token_set, access.admin_token_source) + "</p></div>" +
+      (adminInFile ? '<label class="checkline"><input type="checkbox" id="settingsClearAdminToken"> Remove the saved admin token</label>' : "") +
+      (access.admin_token_source === "environment" ? '<p class="panel-caption wide">The current token comes from <code>ARCA_ADMIN_TOKEN</code>. A token saved here overrides it after a restart.</p>' : "") +
+      "</div>" +
+      '<p class="panel-caption">The runner token protects API routes, including downloads; the admin token protects configuration, jobs and plan approvals. When both are set, admin requests must carry both. The environment variables <code>ARCA_TOKEN</code> and <code>ARCA_ADMIN_TOKEN</code> apply when the file is empty. Restart arcad to apply changes.</p></section>' +
+      '<section class="panel"><div class="panel-head"><h2>Recovery</h2><span class="panel-note">bootstrap stays offline</span></div>' +
+      '<p class="panel-caption">A wrong bind or token can lock you out of the console. Keep shell access to the machine: edit <code>arca.toml</code> and restart arcad, or run <code>arcad init</code> to regenerate a configuration. A backup of the previous file is written next to it before every save.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save access settings</button>" +
+      '<span class="form-note">Restart required after saving.</span></div>' +
+      "</form>";
+  }
+
+  function settingsHfTestHTML(test, fallbackEndpoint) {
+    if (!test) return "";
+    if (test.error) {
+      return '<div class="callout admin-notice"><strong>Test failed</strong><p>' + esc(test.error) + "</p></div>";
+    }
+    const tokenLine = test.account
+      ? " - account <strong>" + esc(test.account) + "</strong>"
+      : test.token_verified
+        ? " - token accepted"
+        : test.authenticated
+          ? " - token not verified (whoami not available)"
+          : " - no token";
+    return '<div class="callout admin-notice"><strong>Connection ok</strong><p>Endpoint: <code>' +
+      esc(test.endpoint || fallbackEndpoint || "") + "</code> - sample repo revision <code>" +
+      esc(String(test.sample_revision || "").slice(0, 12)) + "</code>" + tokenLine + "</p></div>";
+  }
+
+  function settingsHfHTML(settings) {
+    const hf = settings.hf || {};
+    const busy = admin.settingsBusy === "hf";
+    const inConsole = hf.token_source === "console";
+    const test = admin.settingsHfTest;
+    const testHTML = settingsHfTestHTML(test, hf.endpoint);
+    const sourceNote = hf.token_source === "configuration"
+      ? "The current token comes from <code>[engine] hf_token</code> in arca.toml. A token saved here overrides it without editing the file."
+      : hf.token_source === "environment"
+        ? "The current token comes from the environment. A token saved here overrides it; the environment stays unchanged."
+        : "";
+    return '<form id="settingsHfForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Hugging Face access</h2><span class="panel-note">private and gated repositories</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field wide"><span>Endpoint</span><input class="form-input" id="settingsHfEndpoint" value="' + esc(hf.endpoint || "https://huggingface.co") + '" spellcheck="false" placeholder="https://huggingface.co"></label>' +
+      '<label class="field wide"><span>Token variable</span><input class="form-input" id="settingsHfTokenEnv" value="' + esc(hf.token_env || "") + '" spellcheck="false" placeholder="HF_TOKEN"></label>' +
+      '<label class="field wide"><span>Token</span><input class="form-input" type="password" id="settingsHfToken" value="" autocomplete="new-password" placeholder="' +
+      (hf.token_set ? "saved - leave blank to keep" : "optional for public repositories") + '"></label>' +
+      '<div class="field wide"><span>Status</span><p class="panel-caption">' + settingsStateBadge(hf.token_set, hf.token_source) + "</p></div>" +
+      (inConsole ? '<label class="checkline"><input type="checkbox" id="settingsHfClear"> Remove the token saved here</label>' : "") +
+      (sourceNote ? '<p class="panel-caption wide">' + sourceNote + "</p>" : "") +
+      "</div>" +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-settings-hf-test' + (busy ? " disabled" : "") + ">Test connection</button>" +
+      (inConsole ? '<button class="link-btn danger" type="button" data-settings-hf-clear>Clear token field</button>' : "") +
+      "</div>" +
+      '<div id="settingsHfTest">' + testHTML + "</div>" +
+      '<p class="panel-caption">A token saved here is stored in <code>state/control.json</code> and applies to new download and verification jobs immediately. Precedence: this token, then <code>[engine] hf_token</code>, then the token variable or <code>HUGGING_FACE_HUB_TOKEN</code>. The CLI reads the same settings, so <code>arcad download</code> and the console share one configuration.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save Hugging Face settings</button>" +
+      '<span class="form-note">Applies without restart.</span></div>' +
+      "</form>";
+  }
+
+  function settingsEngineHTML(settings) {
+    const engine = (admin.control && admin.control.engine) || settings.engine || {};
+    const busy = admin.settingsBusy === "engine";
+    return '<form id="settingsEngineForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Download engine</h2><span class="panel-note">built-in Rust</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
+      '<label class="field"><span>Parallel downloads</span><input class="form-input" type="number" min="1" max="32" id="engineJobs" value="' + esc(engine.download_jobs || 8) + '"></label>' +
+      "</div>" +
+      '<p class="panel-caption">The engine downloads, resumes, verifies and imports without other runtimes. Admin jobs apply these values immediately; <code>arcad download</code> reads them at startup unless <code>--jobs</code> or <code>--reserve-gb</code> is given.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save engine settings</button>" +
+      '<span class="form-note">Applies to new jobs.</span></div>' +
+      "</form>";
+  }
+
+  function settingsDocsHTML(settings) {
+    const control = admin.control || {};
+    const docs = control.docs || {};
+    const busy = admin.settingsBusy === "docs";
+    return '<form id="settingsDocsForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Automatic documentation</h2><span class="panel-note">after each download</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="checkline"><input type="checkbox" id="docsAutoGenerate"' + (docs.auto_generate ? " checked" : "") + "> Generate a proposal after the download</label>" +
+      '<label class="checkline"><input type="checkbox" id="docsAutoPublish"' + (docs.auto_publish ? " checked" : "") + "> Publish without review (not recommended)</label>" +
+      '<label class="checkline"><input type="checkbox" id="docsIncludeReadme"' + (docs.include_readme !== false ? " checked" : "") + "> Include README and model card in the fact pack</label>" +
+      '<div class="field wide"><span>Documentation languages</span><div class="docs-langs">' +
+      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="en"' + ((docs.languages || ["en", "it"]).indexOf("en") >= 0 ? " checked" : "") + "> English</label>" +
+      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="it"' + ((docs.languages || ["en", "it"]).indexOf("it") >= 0 ? " checked" : "") + "> Italian</label>" +
+      "</div></div>" +
+      '<label class="field"><span>README limit (bytes)</span><input class="form-input" type="number" min="2000" max="200000" id="docsMaxReadme" value="' + esc(docs.max_readme_bytes || 24000) + '"></label>' +
+      "</div>" +
+      '<p class="panel-caption">The fact pack is deterministic. The LLM writes only the narrative; numbers, license, revision and SHA256 come from the lock. Approved curation goes to <code>state/curation.json</code>, not the manifest.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save documentation settings</button>" +
+      '<span class="form-note">Applies to new documentation jobs.</span></div>' +
+      "</form>";
+  }
+
+  function settingsSharingHTML(settings) {
+    const sharing = settings.sharing || {};
+    const busy = admin.settingsBusy === "sharing";
+    const option = function (value, label, current) {
+      return '<option value="' + value + '"' + (value === current ? " selected" : "") + ">" + label + "</option>";
+    };
+    return '<form id="settingsSharingForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sharing">Live sessions</button></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="checkline wide"><input type="checkbox" id="settingsSharingEnabled"' + (sharing.enabled ? " checked" : "") + "> Allow live discovery (DNS seed, DHT, PEX)</label>" +
+      '<label class="field"><span>Mode</span><select class="form-input" id="settingsSharingMode">' +
+      option("lan", "LAN only", sharing.mode) + option("wide", "Wide area", sharing.mode) + "</select></label>" +
+      '<label class="field"><span>Transport</span><select class="form-input" id="settingsSharingProtocol">' +
+      option("tcp+utp", "TCP + uTP", sharing.protocol) + option("tcp", "TCP only", sharing.protocol) + option("utp", "uTP only", sharing.protocol) + "</select></label>" +
+      '<label class="field"><span>Encryption</span><select class="form-input" id="settingsSharingEncryption">' +
+      option("prefer", "Prefer", sharing.encryption) + option("require", "Require", sharing.encryption) + option("disable", "Disable", sharing.encryption) + "</select></label>" +
+      '<label class="field"><span>Listen address</span><input class="form-input" id="settingsSharingListen" value="' + esc(sharing.listen || "") + '" spellcheck="false" placeholder="0.0.0.0:6881"></label>' +
+      '<label class="field"><span>Max sessions</span><input class="form-input" type="number" min="1" max="64" id="settingsSharingMaxSessions" value="' + esc(sharing.max_sessions || 4) + '"></label>' +
+      '<label class="field"><span>Max connections</span><input class="form-input" type="number" min="1" max="1024" id="settingsSharingMaxConnections" value="' + esc(sharing.max_connections || 64) + '"></label>' +
+      '<label class="field"><span>Upload slots</span><input class="form-input" type="number" min="1" max="64" id="settingsSharingUploadSlots" value="' + esc(sharing.upload_slots || 8) + '"></label>' +
+      '<label class="field"><span>Download limit (bytes/s)</span><input class="form-input" type="number" min="0" id="settingsSharingDownloadRate" value="' + esc(sharing.download_rate_bytes == null ? "" : sharing.download_rate_bytes) + '" placeholder="unlimited"></label>' +
+      '<label class="field"><span>Upload limit (bytes/s)</span><input class="form-input" type="number" min="0" id="settingsSharingUploadRate" value="' + esc(sharing.upload_rate_bytes == null ? "" : sharing.upload_rate_bytes) + '" placeholder="unlimited"></label>' +
+      '<label class="field wide"><span>Known peers</span><textarea class="form-input" id="settingsSharingPeers" rows="3" spellcheck="false" placeholder="192.0.2.10:6881">' +
+      esc((sharing.peers || []).join("\n")) + "</textarea></label>" +
+      "</div>" +
+      '<p class="panel-caption">This edits the common <code>[sharing]</code> keys. <strong>Live discovery</strong> is separate from the master switch in the Sharing tab: sessions need the master switch and a per-item opt-in, and discovery additionally needs the seed host configured under <strong>Advanced</strong>. The runtime reads this file at startup: save, then restart arcad.</p></section>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy || !sharing.sha256 ? " disabled" : "") + ">Save sharing settings</button>" +
+      '<span class="form-note">Restart required after saving.</span></div>' +
+      "</form>";
+  }
+
+  function settingsAdvancedHTML(settings) {
+    const advanced = settings.advanced || {};
+    const busy = admin.settingsBusy === "advanced";
+    const backups = Array.isArray(advanced.backups) ? advanced.backups : [];
+    const rawSharing = admin.sharingSettings;
+    const rawSharingNotice = rawSharing ? (admin.sharingSettingsError || admin.sharingSettingsNotice) : "";
+    const rawSharingHTML = rawSharing
+      ? (rawSharingNotice
+          ? '<div class="callout admin-notice"><strong>Sharing configuration</strong><p>' + esc(rawSharingNotice) + "</p></div>"
+          : "") +
+        '<div class="admin-line"><strong>Path</strong><code>' + esc(rawSharing.path || "") + "</code></div>" +
+        '<div class="admin-line"><strong>Base hash</strong><code>' + esc(String(rawSharing.sha256 || "").slice(0, 16)) + "</code></div>" +
+        '<textarea class="form-input sharing-config" id="sharingSettingsToml" rows="18" spellcheck="false">' + esc(admin.sharingSettingsDraft) + "</textarea>" +
+        '<div class="admin-actions">' +
+        '<button class="btn btn-primary btn-sm" type="button" data-sharing-settings-save' + (!admin.sharingSettingsDirty || admin.sharingSettingsBusy ? " disabled" : "") + ">Save raw [sharing] TOML</button>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload' + (admin.sharingSettingsBusy ? " disabled" : "") + ">Reload from disk</button>" +
+        "</div>" +
+        '<p class="panel-caption">Only the <code>[sharing]</code> table and its sub-tables are replaced: comments and every other section stay untouched. Arca validates the whole file, writes a timestamped backup and replaces the file atomically.</p>'
+      : admin.sharingSettingsError
+        ? '<p class="panel-caption">' + esc(admin.sharingSettingsError) + "</p>" +
+          '<button class="btn btn-ghost btn-sm" type="button" data-sharing-settings-reload>Retry</button>'
+        : '<div class="sk w60"></div><div class="sk w90"></div><div class="sk w70"></div>';
+    return '<form id="settingsAdvancedForm" autocomplete="off">' +
+      '<section class="panel"><div class="panel-head"><h2>Runtime</h2><span class="panel-note">restart required</span></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Index refresh (seconds)</span><input class="form-input" type="number" min="0" max="86400" id="settingsRefreshSecs" value="' + esc(advanced.refresh_secs == null ? 30 : advanced.refresh_secs) + '"></label>' +
+      '<label class="field"><span>Index cache path</span><input class="form-input" id="settingsCache" value="' + esc(advanced.cache || "") + '" spellcheck="false"></label>' +
+      '<div class="field"><span>State directory</span><p class="panel-caption"><code>' + esc(advanced.state_dir || "") + "</code></p></div>" +
+      '<div class="field"><span>Sources</span><p class="panel-caption">refresh: ' + esc(settingsSourceLabel(advanced.refresh_source)) + " - cache: " + esc(settingsSourceLabel(advanced.cache_source)) + "</p></div>" +
+      "</div>" +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save advanced settings</button>" +
+      '<span class="form-note">Restart required after saving.</span></div></section></form>' +
+      '<section class="panel"><div class="panel-head"><h2>Sharing, discovery and reachability</h2><span class="panel-note">raw TOML - restart required</span></div>' +
+      rawSharingHTML + "</section>" +
+      '<section class="panel"><div class="panel-head"><h2>Read-only configuration</h2><span class="panel-note">secrets redacted</span></div>' +
+      '<div class="admin-line"><strong>File</strong><code>' + esc(advanced.config_path || "") + "</code></div>" +
+      '<div class="admin-line"><strong>SHA-256</strong><code>' + esc(advanced.config_sha256 || "") + "</code></div>" +
+      '<details class="doc-details"><summary>Show redacted arca.toml</summary><pre class="markdown-view">' + esc(advanced.raw_toml || "") + "</pre></details></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Backups</h2><span class="panel-note">' + fmtNum(backups.length) + " recent</span></div>" +
+      (backups.length
+        ? '<ul class="settings-backups">' + backups.map(function (path) { return "<li><code>" + esc(path) + "</code></li>"; }).join("") + "</ul>"
+        : '<p class="panel-caption">No configuration backups yet. Arca writes one before every save.</p>') +
+      "</section>";
+  }
+
   function adminEnginesHTML() {
     const control = admin.control || {};
     const providers = Array.isArray(control.providers) ? control.providers : [];
     const tasks = control.tasks || {};
-    const engine = control.engine || {};
-    const docs = control.docs || {};
     const cards = providers.map(providerCardHTML).join("");
     const taskRow = function (name, label, task, note) {
       task = task || {};
@@ -4753,25 +5222,7 @@
       taskRow("curator", "curator", tasks.curator, "plan proposals, coming soon") +
       "</tbody></table></div>" +
       '<p class="panel-caption">If the model is empty, Arca uses the first model saved in the provider. Fallbacks use the same model name on the next provider. Test saves the task map and runs a real completion. The progress line shows the model and elapsed time; a cold load can take minutes and the test waits up to 15 minutes.</p></section>' +
-      '<section class="panel"><div class="panel-head"><h2>Storage engine</h2><span class="panel-note">built-in (Rust)</span></div>' +
-      '<div class="admin-form-grid">' +
-      '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
-      '<label class="field"><span>Parallel downloads</span><input class="form-input" type="number" min="1" max="32" id="engineJobs" value="' + esc(engine.download_jobs || 8) + '"></label>' +
-      "</div>" +
-      '<p class="panel-caption">The engine is built into Arca: it downloads, resumes, verifies and imports without Python or other runtimes. Here you only tune the space reserve and parallel files.</p></section>' +
-      '<section class="panel"><div class="panel-head"><h2>Automatic documentation</h2><span class="panel-note">after each download</span></div>' +
-      '<div class="admin-form-grid">' +
-      '<label class="checkline"><input type="checkbox" id="docsAutoGenerate"' + (docs.auto_generate ? " checked" : "") + "> Generate a proposal after the download</label>" +
-      '<label class="checkline"><input type="checkbox" id="docsAutoPublish"' + (docs.auto_publish ? " checked" : "") + "> Publish without review (not recommended)</label>" +
-      '<label class="checkline"><input type="checkbox" id="docsIncludeReadme"' + (docs.include_readme !== false ? " checked" : "") + "> Include README and model card in the fact pack</label>" +
-      '<div class="field wide"><span>Documentation languages</span><div class="docs-langs">' +
-      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="en"' + ((docs.languages || ["en", "it"]).indexOf("en") >= 0 ? " checked" : "") + "> English</label>" +
-      '<label class="checkline"><input type="checkbox" data-auto-doc-lang="it"' + ((docs.languages || ["en", "it"]).indexOf("it") >= 0 ? " checked" : "") + "> Italian</label>" +
-      "</div></div>" +
-      '<label class="field"><span>README limit (bytes)</span><input class="form-input" type="number" min="2000" max="200000" id="docsMaxReadme" value="' + esc(docs.max_readme_bytes || 24000) + '"></label>' +
-      "</div>" +
-      '<p class="panel-caption">The fact pack is deterministic. The LLM writes only the narrative; numbers, license, revision and SHA256 come from the lock. Approved curation goes to <code>state/curation.json</code>, not the manifest.</p></section>' +
-      '<div class="admin-savebar"><button class="btn btn-primary" type="submit">Save configuration</button><span id="enginesMessage" class="form-note"></span></div>' +
+      '<div class="admin-savebar"><button class="btn btn-primary" type="submit">Save AI providers</button><span id="enginesMessage" class="form-note"></span></div>' +
       "</form>";
   }
 
@@ -4948,15 +5399,21 @@
         temperature: original.temperature == null ? 0.25 : original.temperature,
       };
     });
+    const baseEngine = base.engine || {};
+    const reserveField = $("#engineReserve");
+    const jobsField = $("#engineJobs");
+    const docsForm = $("#docsAutoGenerate");
+    const baseDocs = base.docs || {};
     return {
       schema: base.schema || 1,
       providers: providers,
       tasks: tasks,
+      hf: base.hf || { endpoint: "", token: "", token_env: "" },
       engine: {
-        reserve_gb: Number(($("#engineReserve") || {}).value) || 0,
-        download_jobs: Number(($("#engineJobs") || {}).value) || 8,
+        reserve_gb: reserveField ? Number(reserveField.value) || 0 : Number(baseEngine.reserve_gb == null ? 50 : baseEngine.reserve_gb),
+        download_jobs: jobsField ? Number(jobsField.value) || 8 : Number(baseEngine.download_jobs || 8),
       },
-      docs: {
+      docs: docsForm ? {
         auto_generate: !!($("#docsAutoGenerate") && $("#docsAutoGenerate").checked),
         auto_publish: !!($("#docsAutoPublish") && $("#docsAutoPublish").checked),
         include_readme: !!($("#docsIncludeReadme") && $("#docsIncludeReadme").checked),
@@ -4966,6 +5423,12 @@
             .map(function (el) { return el.dataset.autoDocLang; });
           return checked.length ? checked : ["en"];
         })(),
+      } : {
+        auto_generate: !!baseDocs.auto_generate,
+        auto_publish: !!baseDocs.auto_publish,
+        include_readme: baseDocs.include_readme !== false,
+        max_readme_bytes: Number(baseDocs.max_readme_bytes || 24000),
+        languages: Array.isArray(baseDocs.languages) && baseDocs.languages.length ? baseDocs.languages : ["en", "it"],
       },
       sources: Array.isArray(base.sources) ? base.sources : [],
     };
@@ -4974,6 +5437,14 @@
   async function saveEngines(event) {
     event.preventDefault();
     const message = $("#enginesMessage");
+    if (!admin.control) {
+      if (message) {
+        message.className = "form-note error";
+        message.textContent = "configuration is not loaded; reload the page";
+      }
+      showToast("Configuration not saved");
+      return;
+    }
     if (message) {
       message.className = "form-note";
       message.textContent = "saving…";
@@ -4997,6 +5468,270 @@
       }
       showToast("Configuration not saved");
     }
+  }
+
+  async function saveControlPatch(patch, busy, notice) {
+    if (admin.settingsBusy) return;
+    if (!admin.control) {
+      admin.settingsError = "Configuration is not loaded; reload the settings before saving.";
+      renderAdmin();
+      return;
+    }
+    admin.settingsBusy = busy;
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    try {
+      const body = Object.assign({}, admin.control || {}, patch);
+      if (!body.hf && admin.control && admin.control.hf) body.hf = admin.control.hf;
+      const result = await adminApi("/api/admin/control", { method: "PUT", body: body });
+      admin.control = result.control;
+      admin.settingsNotice = notice;
+      showToast("Settings saved");
+    } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? " - " + err.data.details.join(" - ") : "";
+      admin.settingsError = ((err && err.message) || "Save failed") + details;
+    } finally {
+      admin.settingsBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function saveAccessSettings(event) {
+    event.preventDefault();
+    if (admin.settingsBusy) return;
+    const access = (admin.settings && admin.settings.access) || {};
+    const bind = (($("#settingsBind") || {}).value || "").trim();
+    if (!bind) {
+      admin.settingsError = "Enter a bind address such as 127.0.0.1:8080.";
+      renderAdmin();
+      return;
+    }
+    const body = {
+      base_sha256: access.sha256,
+      bind: bind,
+      clear_runner_token: !!($("#settingsClearRunnerToken") && $("#settingsClearRunnerToken").checked),
+      clear_admin_token: !!($("#settingsClearAdminToken") && $("#settingsClearAdminToken").checked),
+    };
+    const runner = (($("#settingsRunnerToken") || {}).value || "").trim();
+    const adminTok = (($("#settingsAdminToken") || {}).value || "").trim();
+    if ((runner && body.clear_runner_token) || (adminTok && body.clear_admin_token)) {
+      admin.settingsError = "Remove a saved token or enter a new one, not both.";
+      renderAdmin();
+      return;
+    }
+    if (runner) body.runner_token = runner;
+    if (adminTok) body.admin_token = adminTok;
+    admin.settingsBusy = "access";
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/settings/access", { method: "PUT", body: body });
+      await loadSettings();
+      admin.settingsNotice = "Access settings saved. Restart arcad to apply them." +
+        (data.backup ? " Backup: " + data.backup : "");
+      showToast("Access settings saved; restart arcad");
+    } catch (err) {
+      admin.settingsError = ((err && err.message) || "Cannot save access settings") +
+        (err && err.status === 409 ? " Reload the page and reapply your changes." : "");
+    } finally {
+      admin.settingsBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function saveHfSettings(event) {
+    event.preventDefault();
+    if (admin.settingsBusy) return;
+    const endpoint = (($("#settingsHfEndpoint") || {}).value || "").trim();
+    const tokenEnv = (($("#settingsHfTokenEnv") || {}).value || "").trim();
+    const token = (($("#settingsHfToken") || {}).value || "").trim();
+    const clear = !!($("#settingsHfClear") && $("#settingsHfClear").checked);
+    if (clear && token) {
+      admin.settingsError = "Remove the saved token or enter a new one, not both.";
+      renderAdmin();
+      return;
+    }
+    const body = { endpoint: endpoint, token_env: tokenEnv };
+    if (clear) body.token = "";
+    else if (token) body.token = token;
+    admin.settingsBusy = "hf";
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/settings/hf", { method: "PUT", body: body });
+      if (admin.settings) admin.settings.hf = data.hf;
+      if (admin.control) {
+        admin.control.hf = {
+          endpoint: data.hf.endpoint || "",
+          token: data.hf.token_source === "console" ? "***" : "",
+          token_env: data.hf.token_env || "",
+        };
+      }
+      admin.settingsHfTest = null;
+      admin.settingsNotice = "Hugging Face settings saved. New jobs use them immediately.";
+      showToast("Hugging Face settings saved");
+    } catch (err) {
+      const details = err && err.data && Array.isArray(err.data.details) ? " - " + err.data.details.join(" - ") : "";
+      admin.settingsError = ((err && err.message) || "Cannot save Hugging Face settings") + details;
+    } finally {
+      admin.settingsBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function testHfSettings() {
+    const target = $("#settingsHfTest");
+    const endpoint = (($("#settingsHfEndpoint") || {}).value || "").trim();
+    const token = (($("#settingsHfToken") || {}).value || "").trim();
+    if (target) target.innerHTML = '<p class="panel-caption">Testing the endpoint and token...</p>';
+    try {
+      const data = await adminApi("/api/admin/settings/hf/test", {
+        method: "POST",
+        body: { endpoint: endpoint, token: token === "***" ? "" : token },
+      });
+      admin.settingsHfTest = data;
+      if (!target) return;
+      target.innerHTML = settingsHfTestHTML(data, endpoint);
+    } catch (err) {
+      admin.settingsHfTest = { error: (err && err.message) || "The endpoint did not answer" };
+      if (!target) return;
+      target.innerHTML = settingsHfTestHTML(admin.settingsHfTest, endpoint);
+    }
+  }
+
+  async function saveAdvancedSettings(event) {
+    event.preventDefault();
+    if (admin.settingsBusy) return;
+    const advanced = (admin.settings && admin.settings.advanced) || {};
+    const refresh = Number((($("#settingsRefreshSecs") || {}).value || ""));
+    const cache = (($("#settingsCache") || {}).value || "").trim();
+    if (!Number.isFinite(refresh) || refresh < 0 || refresh > 86400) {
+      admin.settingsError = "Index refresh must be between 0 and 86400 seconds.";
+      renderAdmin();
+      return;
+    }
+    if (!cache) {
+      admin.settingsError = "The index cache path must not be empty.";
+      renderAdmin();
+      return;
+    }
+    admin.settingsBusy = "advanced";
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/settings/advanced", {
+        method: "PUT",
+        body: { base_sha256: advanced.config_sha256, refresh_secs: refresh, cache: cache },
+      });
+      await loadSettings();
+      admin.settingsNotice = "Advanced settings saved. Restart arcad to apply them." +
+        (data.backup ? " Backup: " + data.backup : "");
+      showToast("Advanced settings saved; restart arcad");
+    } catch (err) {
+      admin.settingsError = ((err && err.message) || "Cannot save advanced settings") +
+        (err && err.status === 409 ? " Reload the page and reapply your changes." : "");
+    } finally {
+      admin.settingsBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function saveSharingStructured(event) {
+    event.preventDefault();
+    if (admin.settingsBusy) return;
+    const sharing = (admin.settings && admin.settings.sharing) || {};
+    if (!sharing.sha256) {
+      admin.settingsError = "Reload the settings before saving sharing configuration.";
+      renderAdmin();
+      return;
+    }
+    const rate = function (id) {
+      const value = (($("#" + id) || {}).value || "").trim();
+      if (value === "") return null;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : NaN;
+    };
+    const count = function (id, fallback) {
+      const value = (($("#" + id) || {}).value || "").trim();
+      if (value === "") return fallback;
+      const parsed = Number(value);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : NaN;
+    };
+    const downloadRate = rate("settingsSharingDownloadRate");
+    const uploadRate = rate("settingsSharingUploadRate");
+    const maxSessions = count("settingsSharingMaxSessions", 4);
+    const maxConnections = count("settingsSharingMaxConnections", 64);
+    const uploadSlots = count("settingsSharingUploadSlots", 8);
+    if ([downloadRate, uploadRate, maxSessions, maxConnections, uploadSlots].some(function (value) {
+      return Number.isNaN(value);
+    }) || maxSessions > 64 || maxConnections > 1024 || uploadSlots > 64) {
+      admin.settingsError = "Limits must be within the allowed range and rates must be byte counts or blank.";
+      renderAdmin();
+      return;
+    }
+    const peers = (($("#settingsSharingPeers") || {}).value || "")
+      .split(/[\n,]+/).map(function (value) { return value.trim(); }).filter(Boolean);
+    const patch = {
+      enabled: !!($("#settingsSharingEnabled") && $("#settingsSharingEnabled").checked),
+      mode: (($("#settingsSharingMode") || {}).value || "lan"),
+      protocol: (($("#settingsSharingProtocol") || {}).value || "tcp+utp"),
+      encryption: (($("#settingsSharingEncryption") || {}).value || "prefer"),
+      listen: (($("#settingsSharingListen") || {}).value || "").trim(),
+      max_sessions: maxSessions,
+      max_connections: maxConnections,
+      upload_slots: uploadSlots,
+      download_rate_bytes: downloadRate,
+      upload_rate_bytes: uploadRate,
+      peers: peers,
+    };
+    admin.settingsBusy = "sharing";
+    admin.settingsError = "";
+    admin.settingsNotice = "";
+    renderAdmin();
+    try {
+      await adminApi("/api/admin/settings/sharing", {
+        method: "PUT",
+        body: { base_sha256: sharing.sha256, settings: patch },
+      });
+      await loadSettings();
+      await loadSharingSettings();
+      admin.settingsNotice = "Sharing settings saved. Restart arcad to apply them.";
+      showToast("Sharing settings saved; restart arcad");
+    } catch (err) {
+      admin.settingsError = ((err && err.message) || "Cannot save sharing settings") +
+        (err && err.status === 409 ? " Reload the page and reapply your changes." : "");
+    } finally {
+      admin.settingsBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function saveDocsSettings(event) {
+    event.preventDefault();
+    const docs = {
+      auto_generate: !!($("#docsAutoGenerate") && $("#docsAutoGenerate").checked),
+      auto_publish: !!($("#docsAutoPublish") && $("#docsAutoPublish").checked),
+      include_readme: !!($("#docsIncludeReadme") && $("#docsIncludeReadme").checked),
+      max_readme_bytes: Number((($("#docsMaxReadme") || {}).value || 24000)) || 24000,
+      languages: (function () {
+        const checked = $$("[data-auto-doc-lang]").filter(function (el) { return el.checked; })
+          .map(function (el) { return el.dataset.autoDocLang; });
+        return checked.length ? checked : ["en"];
+      })(),
+    };
+    await saveControlPatch({ docs: docs }, "docs", "Documentation settings saved.");
+  }
+
+  async function saveEngineSettings(event) {
+    event.preventDefault();
+    const engine = {
+      reserve_gb: Number((($("#engineReserve") || {}).value || 0)) || 0,
+      download_jobs: Number((($("#engineJobs") || {}).value || 8)) || 8,
+    };
+    await saveControlPatch({ engine: engine }, "engine", "Download engine settings saved.");
   }
 
   function opsVolumeOptions() {
@@ -5679,7 +6414,7 @@
     }).join("");
     return '<section class="panel"><div class="panel-head"><h2>Documentation</h2><span class="panel-note">' +
       fmtNum(publishedVariants) + " / " + fmtNum(totalVariants) + " variants</span></div>" +
-      (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="engines">Engines</a> to generate the cards.</p></div>') +
+      (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="settings" data-settings-page="providers">Settings &gt; AI providers</a> to generate the cards.</p></div>') +
       '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.</p>' +
       '<div class="docs-langs">' + langBoxes + "</div></div>" +
       '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +

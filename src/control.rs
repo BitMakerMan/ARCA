@@ -19,6 +19,11 @@ pub struct Control {
     pub tasks: Tasks,
     #[serde(default)]
     pub engine: Engine,
+    /// Hugging Face endpoint and credentials managed by the admin console.
+    /// The token is never serialized to the browser: `masked` replaces it
+    /// with `***` and `merge_secrets` restores it on save.
+    #[serde(default)]
+    pub hf: HfSettings,
     #[serde(default)]
     pub docs: DocsSettings,
     #[serde(default)]
@@ -221,6 +226,78 @@ impl Default for Engine {
     }
 }
 
+/// Hugging Face access configured from the admin console. Empty fields fall
+/// back to `arca.toml` and then to the environment, so an operator can keep
+/// a token out of `control.json` if they prefer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HfSettings {
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub token_env: String,
+}
+
+impl Control {
+    /// Effective Hugging Face endpoint: console value, then the TOML value.
+    pub fn hf_endpoint(&self, config: &Config) -> String {
+        let value = self.hf.endpoint.trim().trim_end_matches('/');
+        if value.is_empty() {
+            config.engine.hf_endpoint.trim_end_matches('/').to_string()
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// Effective Hugging Face token: console value, then the startup
+    /// configuration (which already applied `hf_token_env` and
+    /// `HUGGING_FACE_HUB_TOKEN`), then a variable named in the console that
+    /// was not part of the startup environment.
+    pub fn hf_token(&self, config: &Config) -> Option<String> {
+        let value = self.hf.token.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+        if let Some(token) = config.hf_token() {
+            return Some(token);
+        }
+        let env_name = self.hf.token_env.trim();
+        if !env_name.is_empty() {
+            if let Ok(token) = std::env::var(env_name) {
+                let token = token.trim();
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+        if let Ok(token) = std::env::var("HUGGING_FACE_HUB_TOKEN") {
+            let token = token.trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+        None
+    }
+
+    /// Where the effective token comes from, for the read-only status shown
+    /// in the console. The token itself is never included. `raw_config_token`
+    /// says whether `arca.toml` contains a non-empty `[engine] hf_token`; when
+    /// it does not, any token present at startup came from the environment.
+    pub fn hf_token_source(&self, config: &Config, raw_config_token: bool) -> &'static str {
+        if !self.hf.token.trim().is_empty() {
+            return "console";
+        }
+        if raw_config_token {
+            return "configuration";
+        }
+        if self.hf_token(config).is_some() {
+            return "environment";
+        }
+        "none"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocsSettings {
     #[serde(default)]
@@ -329,12 +406,30 @@ impl Control {
             providers,
             tasks: Tasks::default(),
             engine: Engine {
-                reserve_gb: default_reserve_gb(),
-                download_jobs: default_download_jobs(),
+                reserve_gb: config.engine.reserve_gb,
+                download_jobs: config.engine.download_jobs,
             },
+            hf: HfSettings::default(),
             docs: DocsSettings::default(),
             sources: Vec::new(),
         }
+    }
+
+    /// Load `control.json` only when it already exists. The CLI uses this so
+    /// it can share the console's engine and Hugging Face settings without
+    /// creating a state directory as a side effect.
+    pub fn load_optional(config: &Config) -> Result<Option<Self>> {
+        let path = Self::path(config.state_dir());
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        let mut control: Self = serde_json::from_str(raw)
+            .with_context(|| format!("invalid control.json: {}", path.display()))?;
+        control.normalize_paths(config);
+        Ok(Some(control))
     }
 
     pub fn save(&self, config: &Config) -> Result<()> {
@@ -342,11 +437,23 @@ impl Control {
         std::fs::create_dir_all(state_dir)
             .with_context(|| format!("cannot create {}", state_dir.display()))?;
         let data = serde_json::to_vec_pretty(self).context("serializing control.json")?;
-        write_atomic(&Self::path(state_dir), &data)
+        let path = Self::path(state_dir);
+        write_atomic(&path, &data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Provider keys and the Hugging Face token live here. Keep the
+            // file private even when the process umask is permissive.
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     /// Provider paths and task normalization.
     pub fn normalize_paths(&mut self, _config: &Config) {
+        self.hf.endpoint = self.hf.endpoint.trim().trim_end_matches('/').to_string();
+        self.hf.token = self.hf.token.trim().to_string();
+        self.hf.token_env = self.hf.token_env.trim().to_string();
         for provider in &mut self.providers {
             provider.base_url = provider.base_url.trim().trim_end_matches('/').to_string();
             provider.id = provider.id.trim().to_string();
@@ -443,6 +550,22 @@ impl Control {
 
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        if !self.hf.endpoint.is_empty()
+            && !(self.hf.endpoint.starts_with("http://")
+                || self.hf.endpoint.starts_with("https://"))
+        {
+            errors.push("Hugging Face endpoint must start with http:// or https://".to_string());
+        }
+        if !self.hf.token_env.is_empty()
+            && !self
+                .hf
+                .token_env
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            errors
+                .push("Hugging Face token variable allows only letters, digits and _".to_string());
+        }
         let mut ids = HashSet::new();
         for provider in &self.providers {
             if provider.id.is_empty() {
@@ -536,6 +659,11 @@ impl Control {
                 provider["api_key_env_set"] = json!(has_env);
             }
         }
+        if let Some(hf) = value.get_mut("hf") {
+            let has_token = !self.hf.token.trim().is_empty();
+            hf["token"] = json!(if has_token { "***" } else { "" });
+            hf["token_set"] = json!(has_token);
+        }
         value
     }
 
@@ -548,6 +676,9 @@ impl Control {
                     .map(|p| p.api_key.clone())
                     .unwrap_or_default();
             }
+        }
+        if self.hf.token == "***" {
+            self.hf.token = previous.hf.token.clone();
         }
     }
 
@@ -722,5 +853,35 @@ mod catalog_tests {
         );
         control.set_model_catalog("missing", Vec::new(), String::new());
         assert_eq!(control.providers[0].model_catalog.len(), 2);
+    }
+
+    #[test]
+    fn masks_and_restores_the_hugging_face_token() {
+        let previous = control(json!({
+            "hf": { "endpoint": "https://huggingface.co", "token": "hf_secret" }
+        }));
+        let masked = previous.masked();
+        assert_eq!(masked["hf"]["token"], "***");
+        assert_eq!(masked["hf"]["token_set"], true);
+        assert!(!masked.to_string().contains("hf_secret"));
+
+        let mut next = control(masked);
+        next.merge_secrets(&previous);
+        assert_eq!(next.hf.token, "hf_secret");
+    }
+
+    #[test]
+    fn rejects_an_invalid_hugging_face_endpoint() {
+        let invalid = control(json!({
+            "hf": { "endpoint": "huggingface.co", "token": "" }
+        }));
+        assert!(invalid
+            .validate()
+            .iter()
+            .any(|error| error.contains("Hugging Face endpoint")));
+        let valid = control(json!({
+            "hf": { "endpoint": "https://huggingface.co", "token": "" }
+        }));
+        assert!(valid.validate().is_empty());
     }
 }

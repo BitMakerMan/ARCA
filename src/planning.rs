@@ -268,7 +268,14 @@ async fn manifest_inspect(State(state): State<AppState>, Json(body): Json<Value>
     if let Err(err) = engine::validate_patterns(&item, &manifest.defaults) {
         return bad(format!("{err:#}"));
     }
-    match inspect_item(&state.config, &manifest, &item).await {
+    let (hf_endpoint, hf_token) = {
+        let control = state.control.read().await;
+        (
+            control.hf_endpoint(&state.config),
+            control.hf_token(&state.config),
+        )
+    };
+    match inspect_item(&manifest, &item, &hf_endpoint, hf_token).await {
         Ok(mut info) => {
             info["ok"] = json!(true);
             ok(info)
@@ -277,7 +284,12 @@ async fn manifest_inspect(State(state): State<AppState>, Json(body): Json<Value>
     }
 }
 
-async fn inspect_item(config: &Config, manifest: &Manifest, item: &ManifestItem) -> Result<Value> {
+async fn inspect_item(
+    manifest: &Manifest,
+    item: &ManifestItem,
+    hf_endpoint: &str,
+    hf_token: Option<String>,
+) -> Result<Value> {
     if item.kind == "git" || item.kind == "manual" || item.repo.trim().is_empty() {
         return Ok(json!({
             "network": false,
@@ -286,7 +298,7 @@ async fn inspect_item(config: &Config, manifest: &Manifest, item: &ManifestItem)
             "message": "size and files cannot be estimated without a Hugging Face source",
         }));
     }
-    let client = HfClient::new(&config.engine.hf_endpoint, config.hf_token())?;
+    let client = HfClient::new(hf_endpoint, hf_token.clone())?;
     let meta = client
         .repo_meta(item.repo_type(), &item.repo, item.revision())
         .await?;
@@ -569,6 +581,13 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
     };
     let (mut errors, mut warnings) =
         check_candidate(&candidate, &current, &state.config, &volume.root);
+    let (hf_endpoint, hf_token) = {
+        let control = state.control.read().await;
+        (
+            control.hf_endpoint(&state.config),
+            control.hf_token(&state.config),
+        )
+    };
     let changed = changed_ids(&current, &candidate);
     let diff = manifest_diff(&current, &candidate);
     if let Ok(locks) = Lock::load_all(&volume.root) {
@@ -608,9 +627,9 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
         if item.kind != "git" && item.kind != "manual" {
             let gated = item.gated.as_bool().unwrap_or(false)
                 || item.gated.as_str().is_some_and(|value| !value.is_empty());
-            if gated && state.config.hf_token().is_none() {
+            if gated && hf_token.is_none() {
                 warnings.push(format!(
-                    "{id}: gated repo without HF token; download will require engine.hf_token"
+                    "{id}: gated repo without HF token; set one in Settings or arca.toml before downloading"
                 ));
             }
             if item.size_gb <= 0.0 {
@@ -619,7 +638,7 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
                 ));
             }
         }
-        match inspect_item(&state.config, &candidate, item).await {
+        match inspect_item(&candidate, item, &hf_endpoint, hf_token.clone()).await {
             Ok(info) => {
                 if let Some(actual) = info.get("selected_bytes").and_then(Value::as_u64) {
                     if item.size_gb > 0.0 && actual > 0 {

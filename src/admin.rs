@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -28,6 +28,12 @@ pub fn router() -> Router<AppState> {
         .route("/status", get(status))
         .route("/plan", post(plan_preview))
         .route("/control", get(get_control).put(put_control))
+        .route("/settings", get(settings_view))
+        .route("/settings/access", put(settings_access_save))
+        .route("/settings/advanced", put(settings_advanced_save))
+        .route("/settings/hf", put(settings_hf_save))
+        .route("/settings/hf/test", post(settings_hf_test))
+        .route("/settings/sharing", put(settings_sharing_save))
         .route("/providers/models", post(provider_models))
         .route("/providers/test", post(provider_test))
         .route("/tasks/test", post(task_test))
@@ -346,6 +352,184 @@ async fn put_control(State(state): State<AppState>, Json(body): Json<Value>) -> 
     }
     *state.control.write().await = next.clone();
     ok(json!({ "ok": true, "control": next.masked() }))
+}
+
+async fn settings_view(State(state): State<AppState>) -> Response {
+    let path = state.config_path.clone();
+    let control = state.control.read().await.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        // Re-read the file: saves update `arca.toml` immediately, while the
+        // running process keeps the startup snapshot until it restarts.
+        let config = crate::config::Config::load(&path)?;
+        let access = crate::settings::access(&path, &config)?;
+        let advanced = crate::settings::advanced(&path, &config)?;
+        let hf = crate::settings::hf_view(
+            &control,
+            &config,
+            crate::settings::hf_token_in_config(&path)?,
+        );
+        let sharing = crate::sharing::settings::view(&path, &config)?;
+        Ok::<_, anyhow::Error>(json!({
+            "access": access,
+            "advanced": advanced,
+            "hf": hf,
+            "sharing": sharing,
+            "engine": control.engine,
+            "version": env!("CARGO_PKG_VERSION"),
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => ok(value),
+        Ok(Err(err)) => internal(format!("cannot load settings: {err:#}")),
+        Err(err) => internal(format!("settings task failed: {err}")),
+    }
+}
+
+async fn settings_access_save(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let path = state.config_path.clone();
+    let _guard = state.config_lock.lock().await;
+    let result =
+        tokio::task::spawn_blocking(move || crate::settings::save_access(&path, &body)).await;
+    match result {
+        Ok(Ok(saved)) => ok(json!({
+            "ok": true,
+            "restart_required": !saved.backup.is_empty(),
+            "sha256": saved.sha256,
+            "backup": saved.backup,
+        })),
+        Ok(Err(err)) => settings_error(err),
+        Err(err) => internal(format!("settings task failed: {err}")),
+    }
+}
+
+async fn settings_advanced_save(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let path = state.config_path.clone();
+    let _guard = state.config_lock.lock().await;
+    let result =
+        tokio::task::spawn_blocking(move || crate::settings::save_advanced(&path, &body)).await;
+    match result {
+        Ok(Ok(saved)) => ok(json!({
+            "ok": true,
+            "restart_required": !saved.backup.is_empty(),
+            "sha256": saved.sha256,
+            "backup": saved.backup,
+        })),
+        Ok(Err(err)) => settings_error(err),
+        Err(err) => internal(format!("settings task failed: {err}")),
+    }
+}
+
+async fn settings_hf_save(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let previous = state.control.read().await.clone();
+    let mut next = previous.clone();
+    if let Some(endpoint) = body.get("endpoint").and_then(Value::as_str) {
+        next.hf.endpoint = endpoint.trim().trim_end_matches('/').to_string();
+    }
+    if let Some(value) = body.get("token").and_then(Value::as_str) {
+        let value = value.trim();
+        if value != "***" {
+            next.hf.token = value.to_string();
+        }
+    }
+    if let Some(value) = body.get("token_env").and_then(Value::as_str) {
+        next.hf.token_env = value.trim().to_string();
+    }
+    next.normalize_paths(&state.config);
+    let errors = next.validate();
+    if !errors.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid configuration", "details": errors })),
+        )
+            .into_response();
+    }
+    if let Err(err) = next.save(&state.config) {
+        return internal(format!("failed to save Hugging Face settings: {err:#}"));
+    }
+    *state.control.write().await = next.clone();
+    ok(json!({
+        "ok": true,
+        "hf": crate::settings::hf_view(
+            &next,
+            &state.config,
+            crate::settings::hf_token_in_config(&state.config_path).unwrap_or(false),
+        ),
+    }))
+}
+
+async fn settings_hf_test(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let control = state.control.read().await.clone();
+    let endpoint = body
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| control.hf_endpoint(&state.config));
+    let token = body
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "***")
+        .map(str::to_string)
+        .or_else(|| control.hf_token(&state.config));
+    match crate::settings::test_hf(&endpoint, token).await {
+        Ok(value) => ok(value),
+        Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+async fn settings_sharing_save(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(base) = body
+        .get("base_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing base_sha256: reload the settings before saving");
+    };
+    let base = base.to_string();
+    let patch = body
+        .get("settings")
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let path = state.config_path.clone();
+    let _guard = state.config_lock.lock().await;
+    let result = tokio::task::spawn_blocking(move || {
+        crate::sharing::settings::save_structured(&path, &patch, &base)
+    })
+    .await;
+    match result {
+        Ok(Ok(saved)) => ok(json!({
+            "ok": true,
+            "restart_required": true,
+            "settings": saved,
+        })),
+        Ok(Err(err)) => {
+            if err
+                .downcast_ref::<crate::sharing::settings::SettingsConflict>()
+                .is_some()
+            {
+                return conflict(json!({ "error": format!("{err:#}") }));
+            }
+            settings_error(err)
+        }
+        Err(err) => internal(format!("settings task failed: {err}")),
+    }
+}
+
+fn settings_error(err: anyhow::Error) -> Response {
+    if err
+        .downcast_ref::<crate::settings::SettingsConflict>()
+        .is_some()
+    {
+        return conflict(json!({ "error": format!("{err:#}") }));
+    }
+    bad(format!("{err:#}"))
 }
 
 async fn provider_by_id(

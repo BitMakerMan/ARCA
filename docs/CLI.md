@@ -401,7 +401,10 @@ Before downloading, Arca verifies that the volume is writable and that the
 selected items fit in free space after subtracting the reserve. The manifest
 budget is reported by `plan` and enforced when editing the manifest, not by
 `download`; run `plan` first when budget matters. Gated Hugging Face
-repositories require `engine.hf_token` or an environment token.
+repositories require a token from **Settings > Hugging Face**,
+`engine.hf_token`, or an environment token. The CLI reads
+`state/control.json`, so console and CLI use the same endpoint, token, jobs and
+reserve settings.
 
 Git items are cloned with the `git` executable from `PATH`. If Git is not
 installed, only git items fail. Manual items are skipped.

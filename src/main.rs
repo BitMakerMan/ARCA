@@ -18,6 +18,7 @@ mod metainfo;
 mod planning;
 mod scan;
 mod server;
+mod settings;
 mod sharing;
 mod volumes;
 
@@ -637,6 +638,10 @@ fn cmd_plan(config: &Config, args: PlanArgs) -> Result<()> {
 }
 
 async fn cmd_download(config: &Config, args: DownloadArgs) -> Result<()> {
+    // The console stores the operator's engine and Hugging Face choices in
+    // state/control.json. The CLI follows the same values unless a flag
+    // overrides them, so both paths see one configuration.
+    let control = crate::control::Control::load_optional(config)?;
     let options = engine::DownloadOptions {
         selection: selection_options(
             args.tier,
@@ -649,8 +654,14 @@ async fn cmd_download(config: &Config, args: DownloadArgs) -> Result<()> {
         force: args.force,
         update: args.update,
         dry_run: args.dry_run,
-        jobs: args.jobs,
-        reserve_gb: args.reserve_gb,
+        jobs: args
+            .jobs
+            .or_else(|| control.as_ref().map(|c| c.engine.download_jobs)),
+        reserve_gb: args
+            .reserve_gb
+            .or_else(|| control.as_ref().map(|c| c.engine.reserve_gb)),
+        hf_endpoint: control.as_ref().map(|c| c.hf_endpoint(config)),
+        hf_token: control.as_ref().and_then(|c| c.hf_token(config)),
         cancel: None,
     };
     if args.dry_run {

@@ -1,7 +1,7 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.5.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.6.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -362,13 +362,23 @@ section adds:
 - **Manifest editor**: add, edit, or retire manifest items with a field-by-field
   diff, HF metadata inspection, budget and space checks, manifest backup, and
   audit. An upsert that would replace an existing item asks for confirmation.
-- **Engines**: connect an LLM provider once and pick models from the list it
-  exposes. Arca reads OpenAI-compatible `/v1/models` metadata and, on Ollama
-  hosts, the native `/api/tags` and `/api/show` endpoints. The normalized
-  catalog (context window, modalities, tools, reasoning, JSON, embeddings,
-  parameter size, quantization) is cached in `state\control.json`. Task model
-  rows are dropdowns with capability badges, and **Refresh models** updates the
-  cache on demand. Connecting or testing a provider saves its form first.
+- **AI providers** under **Settings**: connect an LLM provider once and pick
+  models from the list it exposes. Arca reads OpenAI-compatible `/v1/models`
+  metadata and, on Ollama hosts, the native `/api/tags` and `/api/show`
+  endpoints. The normalized catalog (context window, modalities, tools,
+  reasoning, JSON, embeddings, parameter size, quantization) is cached in
+  `state\control.json`. Task model rows are dropdowns with capability badges,
+  and **Refresh models** updates the cache on demand. Connecting or testing a
+  provider saves its form first.
+- **Settings**: a single configuration area with Access & security (bind,
+  runner and admin tokens), Hugging Face (endpoint and token), Download engine,
+  AI providers, Sharing, Documentation and Advanced. Tokens are write-only and
+  show whether they are set and where they come from. Access and Advanced edits
+  validate the complete TOML, back it up, and use a base hash; a restart is
+  requested where the runtime needs one. Rare settings stay visible in
+  **Advanced** instead of hidden menus. **Overview** starts with a setup
+  checklist: volume, optional Hugging Face token, engine/provider, optional
+  sharing, first import.
 - **Jobs**: a live queue with byte and file progress for download, verify,
   index, documentation, and import jobs, plus a status filter with counts and
   pause, resume, cancel, retry, and logs.
@@ -376,10 +386,10 @@ section adds:
   staged proposals; approve or reject each language separately.
 - **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
   opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
-  metainfo, download a fresh item from a magnet link or info hash, edit the
-  `[sharing]` configuration with a backup and restart hint, and inspect live
-  counters, reachability and bounded peer/endpoint detail. The header shows a
-  **P2P** chip only while the global switch is on.
+  metainfo, download a fresh item from a magnet link or info hash, and inspect
+  live counters, reachability and bounded peer/endpoint detail. The header shows
+  a **P2P** chip only while the global switch is on. Configuration lives under
+  **Settings > Sharing** (common keys) and **Advanced** (raw TOML).
 
 
 ## Hugging Face compatibility
@@ -471,7 +481,7 @@ installer remain on the roadmap.
 | [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
 | [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.5.0, operator surface and known limitations |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.6.0 and 0.5.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -479,26 +489,25 @@ installer remain on the roadmap.
 
 ## Status and roadmap
 
-The current release is **0.5.0**. It includes the empty-start portable layout,
-manifest and lock contracts, native Hugging Face downloads, local import and
-archive adoption, bulk import from a read-only source scan, multi-volume
-serving, the Hugging Face-compatible API, the read-only public server, the
-admin console, job queue, documentation pipeline, the folder browser, Linux and
+The current release line is **0.6.0**. It includes the empty-start portable
+layout, manifest and lock contracts, native Hugging Face downloads, local import
+and archive adoption, bulk import from a read-only source scan, multi-volume
+serving, the Hugging Face-compatible API, the read-only public server, the admin
+console, job queue, documentation pipeline, the folder browser, Linux and
 Raspberry Pi systemd packaging, and an opt-in sharing runtime with
 manifest-based redistribution guardrails.
 
-The **0.5.0** line reorganizes the admin console around the real workflow:
-overview, volumes, add & download, import, plan & operations and jobs, followed
-by the configuration and reference tabs. **Volumes** becomes a capacity view
-with free and total space per filesystem, archive composition by type as
-doughnut charts, storage totals computed from the index, largest items and
-direct management actions. The public catalog gains a volume filter, so a
-volume card can open the exact items it owns. **Jobs** gains a status filter
-with live counts. External sources and local scans move into **Import**, the
-manifest editor stays available as the advanced path, and every new surface is
-translated in English and Italian. The version decision is recorded in
-[RELEASE.md](RELEASE.md). The **0.4.0** line added volume management, the global
-sharing switch (off by default) and the review-first Add & download flow.
+The **0.6.0** line consolidates configuration in **Settings**: access and
+security, Hugging Face access, download engine, AI providers, sharing,
+documentation and a visible Advanced section. Tokens are write-only and report
+their source, the Hugging Face token and endpoint apply without a restart, and
+the CLI reads the same `state/control.json` as the console. Common sharing keys
+have a structured form, raw `[sharing]` TOML stays in Advanced, and Overview
+opens with a setup checklist. The **0.5.0** line reorganized the admin console
+around the real workflow and turned **Volumes** into a capacity view with a
+volume filter in the public catalog. The **0.4.0** line added volume management,
+the global sharing switch (off by default) and the review-first Add & download
+flow.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in

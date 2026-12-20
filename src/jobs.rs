@@ -758,6 +758,8 @@ impl JobManager {
             dry_run: false,
             jobs: Some(control.engine.download_jobs.clamp(1, 32)),
             reserve_gb: Some(control.engine.reserve_gb.max(0.0)),
+            hf_endpoint: Some(control.hf_endpoint(self.config.as_ref())),
+            hf_token: control.hf_token(self.config.as_ref()),
             cancel: Some(token),
         };
 

@@ -396,6 +396,44 @@ impl HfClient {
         finish_download(&part, target, file, hasher).await
     }
 
+    /// Validate the configured token. Returns the account name when the
+    /// endpoint implements `/api/whoami-v2`; mirrors may not, and `None`
+    /// still means the endpoint answered correctly.
+    pub async fn whoami(&self) -> Result<Option<String>> {
+        let url = self.url_with_segments(&["api", "whoami-v2"])?;
+        let response = self
+            .request(url)
+            .send()
+            .await
+            .context("Hugging Face request")?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            bail!(
+                "the Hugging Face token was rejected (HTTP {})",
+                status.as_u16()
+            );
+        }
+        if status == StatusCode::NOT_FOUND
+            || status == StatusCode::METHOD_NOT_ALLOWED
+            || status == StatusCode::NOT_IMPLEMENTED
+        {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!(
+                "Hugging Face returned HTTP {}: {}",
+                status.as_u16(),
+                truncate(&body, 300)
+            );
+        }
+        let value: Value = response.json().await.context("invalid whoami response")?;
+        Ok(value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string))
+    }
+
     fn request(&self, url: Url) -> reqwest::RequestBuilder {
         let mut request = self.http.get(url);
         if let Some(token) = &self.token {
