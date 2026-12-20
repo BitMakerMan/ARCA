@@ -199,6 +199,7 @@ async fn manifest_get(State(state): State<AppState>, Query(query): Query<VolumeQ
         "volumes": state.config.volumes.iter().map(|volume| json!({
             "id": volume.id,
             "root": volume.root.display().to_string(),
+            "read_only": volume.read_only,
         })).collect::<Vec<_>>(),
         "manifest": manifest,
         "sha256": manifest_sha(&manifest),

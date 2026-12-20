@@ -67,7 +67,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -264,8 +264,8 @@ described above. They are not reachable through the public read-only surface.
 | `GET` | `/jobs/{id}/log` | Job log tail; `?tail=400`, capped at 5000 lines. |
 | `GET` | `/docs` | Documentation status for indexed items, including per-language `published_langs`, `pending_langs`, `stale_langs`, and `missing_langs`. |
 | `POST` | `/docs/generate` | Enqueue documentation generation. |
-| `GET` | `/manifest` | Manifest, current `sha256`, summary, and lock annotations. `?volume=` selects a volume. |
-| `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. |
+| `GET` | `/manifest` | Manifest, current `sha256`, summary, lock annotations, and the configured volumes with their `read_only` flag. `?volume=` selects a volume. |
+| `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. Git and manual sources return `network: false`. |
 | `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
 | `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. |
 | `GET` | `/proposals` | List staged documentation proposals. |
@@ -278,8 +278,11 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
-| `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. |
+| `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. Finished paused sessions report `paused: true` from the persisted state. |
+| `GET` | `/sharing/settings` | Raw `[sharing]` TOML block, the full-file `sha256`, and the configuration path. |
+| `PUT` | `/sharing/settings` | Replace only the `[sharing]` table after validating the complete candidate; body `{"toml":"[sharing]...","base_sha256":"..."}`. Writes a timestamped backup and requires a restart. Returns `409` when the file changed. |
 | `GET` | `/sharing/metrics` | Prometheus/OpenMetrics text for the sharing runtime. |
+| `POST` | `/sharing/download` | Fetch metadata for a magnet link or info hash and start a download session; body `{"magnet":"magnet:?xt=urn:btih:...","id":"demo","target":"01_modelli/demo"}`. Waits up to 75 seconds. |
 | `POST` | `/sharing/enable` | Opt an item in; `{"id":"demo","mode":"auto","accept_license_risk":false}`; mode is `auto`, `seed`, or `download`. Returns `409 license_ack_required` or `409 sharing_blocked` when policy refuses it. |
 | `POST` | `/sharing/disable` | Opt an item out; `{"id":"demo"}`. |
 | `POST` | `/sharing/start` | Start one item (`{"id":"demo"}`) or every opted-in item (`{}`). |
@@ -474,6 +477,14 @@ preview. If the manifest changed in the meantime, it returns `409` and the
 preview must be repeated. A successful apply writes a backup under
 `00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
 
+The admin **Add & download** tab is a guided frontend over the same routes: it
+normalises a Hugging Face URL or `org/model`, or accepts a git remote, calls
+`inspect`, shows the manifest diff from `preview`, then lets the operator apply
+it and optionally queue a normal download job. A read-only volume disables the
+apply step. The JSON manifest editor remains available for bulk imports. The
+wizard never bypasses the manifest, lock, hash, budget, licence, backup or audit
+checks.
+
 ```powershell
 curl.exe -X POST `
   -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" `
@@ -546,6 +557,26 @@ session. `backfill` accepts `ids` or an empty body. `GET /sharing/metrics`
 returns `application/openmetrics-text` and is covered by the same admin
 authentication as every other route here.
 
+### Sharing configuration editor
+
+`GET /sharing/settings` returns the raw `[sharing]` block and the SHA-256 of the
+complete configuration file. `PUT /sharing/settings` accepts the edited block
+and that hash:
+
+```json
+{
+  "toml": "[sharing]\nenabled = false\nmode = \"lan\"\n...",
+  "base_sha256": "64 hex characters"
+}
+```
+
+Arca replaces only the `[sharing]` table and its sub-tables, leaving comments
+and every other section untouched. It validates the complete candidate through
+the normal configuration loader on a same-directory temporary file, writes a
+timestamped backup, replaces the file after validation, and verifies the bytes on
+disk. A stale hash returns `409`. The change takes effect after `arcad`
+restarts; the response reports `"restart_required": true`.
+
 ### Other admin bodies
 
 | Endpoint | Body |
@@ -560,6 +591,8 @@ authentication as every other route here.
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
 | `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items` (each with `exists`, `has_files`, `has_lock`, `importable`). |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
+| `/sharing/settings` | `{"toml":"[sharing]...","base_sha256":"..."}`. Replaces only the `[sharing]` block. |
+| `/sharing/download` | `{"magnet":"magnet:?xt=urn:btih:...","id":"demo","target":"01_modelli/demo"}`; `input` is accepted as an alias for `magnet`. |
 
 `/providers/test` and `/tasks/test` wait up to 15 minutes so a cold model load
 can finish. Ollama does not expose a load percentage; the admin console shows an

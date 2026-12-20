@@ -612,7 +612,14 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     let tmp = path.with_extension("tmp");
+    let permissions = std::fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
     std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display()))?;
+    if let Some(permissions) = permissions {
+        std::fs::set_permissions(&tmp, permissions)
+            .with_context(|| format!("cannot preserve permissions for {}", tmp.display()))?;
+    }
     if path.exists() {
         std::fs::remove_file(path).with_context(|| format!("cannot replace {}", path.display()))?;
     }

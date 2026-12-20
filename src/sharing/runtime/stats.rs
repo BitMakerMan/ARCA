@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Counts-only observability for the sharing runtime. Nothing here stores peer
-/// addresses, item ids or file contents; normal logs and status surfaces only
-/// expose aggregate numbers.
+/// Counts and bounded admin detail for the sharing runtime. Counts are
+/// complete; peer and endpoint lists are capped at 32 entries and are never
+/// written to normal logs. Runtime stats do not store item ids or file contents.
 #[derive(Debug)]
 pub struct RuntimeStats {
     started: Instant,
@@ -226,6 +226,23 @@ pub struct RuntimeStatsSnapshot {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub struct PeerDetail {
+    pub addr: String,
+    pub state: String,
+    pub quality: i64,
+    pub blocks_verified: u64,
+    pub timeouts: u64,
+    pub am_choking: bool,
+    pub peer_choking: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EndpointDetail {
+    pub addr: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SessionProgressSnapshot {
     pub state: String,
     pub pieces_present: u64,
@@ -238,6 +255,10 @@ pub struct SessionProgressSnapshot {
     pub peers_requesting: u64,
     pub peers_banned: u64,
     pub endpoints: u64,
+    /// Bounded details for the admin console: counts stay complete, lists are
+    /// capped so a hostile swarm cannot inflate status responses.
+    pub peer_details: Vec<PeerDetail>,
+    pub endpoint_details: Vec<EndpointDetail>,
 }
 
 #[derive(Debug, Default)]

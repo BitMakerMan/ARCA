@@ -44,8 +44,8 @@ Out of scope for the first release:
 - Built-in TLS.
 - A Windows service installer.
 - Docker images.
-- A second UI language (the 0.3.0 milestone in `PLAN.md` is separate and is not
-  part of 0.2.6).
+- A second UI language for the 0.2.6 packaging release. The bilingual interface
+  and documentation ship in 0.3.0, the milestone reserved in `PLAN.md`.
 
 Sharing code is present in the tree, but sharing remains **disabled by
 default** and is not part of the Phase 1 support promise. The Trust layer is
@@ -96,15 +96,16 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The version for this release is **0.2.6**. It contains fixes, hardening and
-packaging around 0.2.5, not a new feature milestone, so the patch number moves.
-Both maintainers selected it on 2026-12-19. The crate version in `Cargo.toml`
+The version for this release is **0.3.0**. It delivers the milestone that
+`PLAN.md` reserves for the bilingual interface and documentation, together with
+the completed sharing administration and the guided **Add & download** flow.
+Both maintainers selected it on 2026-12-20. The crate version in `Cargo.toml`
 and `Cargo.lock` and the release tag must match; the release workflow checks
 this and refuses a tag that does not.
 
-`PLAN.md` reserves **0.3.0** for the bilingual interface and documentation
-milestone. Linux and Raspberry Pi support is official in 0.2.6 and does not take
-the 0.3.0 number, so that milestone keeps its planned version.
+Linux and Raspberry Pi support became official in 0.2.6; that tag and its
+assets are final and do not move. The manifest, lock and wire contracts do not
+change in 0.3.0.
 
 The number and the public timing are product decisions, not packaging details.
 Both maintainers must agree before the release issue is opened. Do not tag a

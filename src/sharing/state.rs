@@ -60,6 +60,11 @@ pub struct SharingItem {
     pub mode: String,
     #[serde(default)]
     pub added_at: String,
+    /// A paused item stays opted in but no session runs until Resume. The
+    /// flag is persisted so a browser reload or process restart does not
+    /// silently turn a pause into a fresh start.
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_ack: Option<LicenseAck>,
 }
@@ -153,6 +158,7 @@ impl SharingState {
                     enabled: false,
                     mode: default_item_mode(),
                     added_at: Local::now().to_rfc3339(),
+                    paused: false,
                     license_ack: None,
                 });
                 self.items.last_mut().expect("item was just inserted")
@@ -160,8 +166,19 @@ impl SharingState {
         };
         item.enabled = true;
         item.mode = mode.as_str().to_string();
+        item.paused = false;
         self.enabled = true;
         Ok(())
+    }
+
+    pub fn set_paused(&mut self, id: &str, paused: bool) -> bool {
+        match self.item_mut(id) {
+            Some(item) => {
+                item.paused = paused;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn set_license_ack(&mut self, id: &str, ack: LicenseAck) -> bool {
@@ -178,6 +195,7 @@ impl SharingState {
         match self.item_mut(id) {
             Some(item) => {
                 item.enabled = false;
+                item.paused = false;
                 true
             }
             None => false,
@@ -226,6 +244,26 @@ mod tests {
         assert!(reloaded.is_enabled("demo"));
         assert_eq!(reloaded.item("demo").unwrap().mode, "seed");
         assert_eq!(reloaded.schema, SHARING_STATE_SCHEMA);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_is_persisted_and_cleared_by_enable_and_disable() {
+        let dir = temp_dir("pause");
+        let mut state = SharingState::default();
+        state.enable("demo", ItemMode::Auto).unwrap();
+        assert!(state.set_paused("demo", true));
+        state.save(&dir).unwrap();
+        let reloaded = SharingState::load(&dir).unwrap();
+        assert!(reloaded.item("demo").unwrap().paused);
+
+        let mut reloaded = reloaded;
+        reloaded.enable("demo", ItemMode::Seed).unwrap();
+        assert!(!reloaded.item("demo").unwrap().paused);
+        reloaded.set_paused("demo", true);
+        assert!(reloaded.disable("demo"));
+        assert!(!reloaded.item("demo").unwrap().paused);
+        assert!(!reloaded.set_paused("missing", true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

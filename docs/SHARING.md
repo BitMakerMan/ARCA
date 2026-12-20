@@ -35,6 +35,13 @@ enabled = false
 `require` fails closed: Arca never downgrades to plaintext. MSE/PE is
 obfuscation, **not** authentication or anonymity.
 
+The admin **Sharing** tab includes a raw editor for this block. It loads only
+the `[sharing]` table and its sub-tables, validates the complete configuration
+with the normal startup loader, writes a timestamped backup, and replaces the
+file after validation. Comments and every other section stay untouched; a hash guard
+refuses a save when the file changed on disk. Restart `arcad` to apply the new
+values.
+
 Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
 `[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
 
@@ -56,6 +63,8 @@ The same controls are additive admin routes:
 ```text
 GET  /api/admin/sharing/status
 GET  /api/admin/sharing/metrics
+GET  /api/admin/sharing/settings
+PUT  /api/admin/sharing/settings   {"toml":"[sharing]...","base_sha256":"..."}
 POST /api/admin/sharing/enable      {"id":"demo","mode":"auto","accept_license_risk":false}
 POST /api/admin/sharing/disable     {"id":"demo"}
 POST /api/admin/sharing/start       {"id":"demo"} or {}
@@ -64,6 +73,7 @@ POST /api/admin/sharing/pause       {"id":"demo"} or {}
 POST /api/admin/sharing/cancel      {"id":"demo"} or {}
 POST /api/admin/sharing/resume      {"id":"demo"} or {}
 POST /api/admin/sharing/backfill    {"ids":["demo"]} or {}
+POST /api/admin/sharing/download    {"magnet":"...","id":"demo","target":"01_modelli/demo"}
 ```
 
 ### License and redistribution policy
@@ -155,6 +165,12 @@ Retrying is safe: rerun the same command. Pieces already written are reused from
 the persisted resume bitmap and only missing pieces are requested; a valid lock
 appears only after every file verifies.
 
+The admin **Sharing** tab exposes the same action under **Download from a
+magnet**: paste a magnet link or 40-character info hash, choose the new item id
+and target, and Arca fetches the metadata (up to 75 seconds) before starting the
+session on the first writable volume. The id and target rules above still apply,
+and the action is the same explicit opt-in recorded in `state/sharing.json`.
+
 ## Running and stopping
 
 ```console
@@ -165,7 +181,14 @@ arcad share stop                  # asks a foreground start to stop
 
 `Ctrl+C` also stops the foreground process. Stopping never moves or rewrites
 files. Pausing or cancelling leaves the versioned resume bitmap and the
-`.incomplete` marker in place; the first partial run never writes a lock.
+`.incomplete` marker in place; the first partial run never writes a lock. A
+paused item is recorded as `paused = true` in `state/sharing.json`, so the admin
+console still shows **paused** after the session leaves the live list and after
+an `arcad` restart; resume starts a fresh session and clears the flag.
+
+The admin **Sharing** tab shows live peer and endpoint detail for each session
+(bounded to 32 entries of each kind) alongside the counts-only metrics. Per-item
+**Backfill** derives missing v1 piece metainfo without starting a session.
 
 ## Limits and resource bounds
 
@@ -181,13 +204,23 @@ The runtime enforces, per session and process:
 - peer timeouts, 3-strike/10-minute bans, hash mismatch penalties and
   disconnect-storm handling.
 
-## Counts-only observability
+One live session can own the `sharing.listen` address at a time. Starting a
+second item while a session is active fails with a bind error; stop the active
+session first, or run another `arcad` instance with a different listen address.
+Stopping now releases both the TCP and uTP sockets before the stop returns, so a
+following session can reuse the same address without restarting the process.
 
-`arcad share status` and `/api/admin/sharing/status` expose aggregate counts
-only: sessions started/stopped, peers by state, pieces present/missing/failed,
+## Observability
+
+`arcad share status` prints aggregate counts and a per-item state line:
+sessions started/stopped, peers by state, pieces present/missing/failed,
 download/upload rates, timeouts, cancellations, verification failures,
-bitmap saves, backoff/connect/receive errors and lock write outcomes. Normal
-logs never include peer lists, addresses or file contents.
+bitmap saves, backoff/connect/receive errors and lock write outcomes. The admin
+endpoint `/api/admin/sharing/status` returns the same counts plus, for each live
+session, up to 32 peer details (address, state, quality, verified blocks,
+timeouts and choking flags) and up to 32 known endpoints (address and source) for
+the admin console. Those lists are admin-only and bounded; normal logs never
+include peer lists, addresses or file contents.
 
 The CLI status process reads the persisted opt-ins and its own (usually empty)
 runtime; when the HTTP server is running, use `/api/admin/sharing/status` for
@@ -223,11 +256,12 @@ string. The renderer enforces a hard **100-series cap**, so a malformed or
 unexpected value cannot grow the scrape cardinality.
 
 The metrics contract is **counts-only**: no peer addresses, item ids, info
-hashes, file names, file contents or secrets. The existing
-`GET /api/admin/sharing/status` JSON is unchanged. It deliberately retains item
-and session ids plus optional external reachability endpoint addresses for
-operator display; it never includes file contents or secrets. That endpoint is
-an accepted operator-plane limitation, not a metrics source.
+hashes, file names, file contents or secrets. The separate
+`GET /api/admin/sharing/status` JSON is an operator surface, not a metrics
+source: it retains item and session ids, optional external reachability endpoint
+addresses, and (since 0.3.0) bounded peer and endpoint detail lists. It never
+includes file contents or secrets, but it does expose peer addresses, so treat
+it as sensitive and keep it off public proxies.
 
 ## Safe retry
 

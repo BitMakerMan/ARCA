@@ -34,6 +34,9 @@ pub struct AppState {
     /// Serializes manifest changes: preview and apply must not overlap,
     /// even with multiple admin tabs open.
     pub manifest_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes configuration edits so two admin tabs cannot replace the
+    /// same file from the same base hash.
+    pub config_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub fn router(state: AppState) -> Router {

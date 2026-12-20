@@ -1,7 +1,7 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.2.6-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.3.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -206,8 +206,8 @@ other public routes require `Authorization: Bearer <token>` or `?token=`.
 The admin console lives in the same web UI but has its own authentication. It
 is available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
 non-loopback bind and no admin token, the admin plane is disabled. Its tabs
-cover overview, planning, import, engines, jobs, proposals, documentation, and
-local sources.
+cover overview, add & download, planning, import, engines, jobs, proposals,
+documentation, sharing, and local sources.
 
 ### Documentation pipeline
 
@@ -241,6 +241,24 @@ A lock means the item is complete. Existing files with the right size are
 reused. Use `--update` to resolve a new upstream revision, or `--force` to
 ignore locks and space checks and replace bad files. Gated repositories need an
 Hugging Face token in `arca.toml` or in the configured environment variable.
+
+In the admin console, **Add & download** is the guided path: paste a Hugging
+Face model or dataset link, or an `org/model` shorthand, inspect the source,
+review the manifest diff, then add the item and start a normal download job.
+Git remotes use the same flow. The JSON manifest editor stays available for
+bulk imports.
+
+Example:
+
+1. Open `http://127.0.0.1:8080/#admin` and choose **Add & download**.
+2. Paste `https://huggingface.co/hf-internal-testing/tiny-random-bert/tree/main`.
+3. Check the suggested id `tiny-random-bert`, target
+   `01_modelli/01_llm/tiny-random-bert` and revision `main`, then press
+   **Inspect**.
+4. Review the commit, licence, size and manifest diff, then choose **Add and
+   download** to apply the change and queue the normal download job.
+5. For a git remote, paste the repository URL instead; Hugging Face inspection
+   is skipped and the same manifest review applies.
 
 Git items are cloned with `git`, which must be available in `PATH`. Manual
 items are catalog entries that are populated by import rather than download.
@@ -319,6 +337,10 @@ The public page is for browsing the catalog and downloading files. The admin
 section adds:
 
 - **Overview**: archive, provider, job, proposal, and documentation status.
+- **Add & download**: paste a Hugging Face model/dataset link or a git remote,
+  inspect commit, licence and size, review the manifest diff and budget, then add
+  the item and optionally queue the download. Bulk JSON imports remain under
+  Manifest.
 - **Manifest**: add, edit, or retire manifest items with a field-by-field diff,
   HF metadata inspection, budget and space checks, manifest backup, and audit.
 - **Plan & operations**: preview the `arcad plan` selection for a tier, kind,
@@ -338,6 +360,10 @@ section adds:
   logs.
 - **Proposals**: staged documentation proposals; approve or reject.
 - **Documentation**: per-item documentation status and generation.
+- **Sharing**: opt in per item, start, pause, resume, stop or cancel sessions,
+  backfill piece metainfo, download a fresh item from a magnet link or info hash,
+  edit the `[sharing]` configuration with a backup and restart hint, and inspect
+  live counters, reachability and bounded peer/endpoint detail.
 - **Sources**: read-only scans of local folders and Arca archives, with
   selectable archive items and draft suggestions for bulk import.
 
@@ -411,7 +437,7 @@ to start a portable instance. On Windows the binary uses the static CRT and
 does not require the Visual C++ Redistributable. On Linux, use the installer
 above so the service, paths and permissions are created correctly.
 
-Linux and Raspberry Pi packaging is included in 0.2.6; recorded
+Linux and Raspberry Pi packaging is included in 0.3.0; recorded
 validation is in [docs/VALIDATION.md](docs/VALIDATION.md) and the remaining
 release gates are in [RELEASE.md](RELEASE.md). Docker packaging and a Windows
 service installer remain on the roadmap.
@@ -430,7 +456,7 @@ service installer remain on the roadmap.
 | [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
 | [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.2.6, operator surface and known limitations |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.3.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -438,7 +464,7 @@ service installer remain on the roadmap.
 
 ## Status and roadmap
 
-The current release is **0.2.6**. It includes the empty-start portable layout,
+The current release is **0.3.0**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
 archive adoption, bulk import from a read-only source scan, multi-volume
 serving, the Hugging Face-compatible API, the read-only public server, the
@@ -446,19 +472,21 @@ admin console, job queue, documentation pipeline, the folder browser, Linux and
 Raspberry Pi systemd packaging, and an opt-in sharing runtime with
 manifest-based redistribution guardrails.
 
-The **0.3.0** line adds a full Italian/English interface switch and bilingual
-generated documentation, with per-language review in the admin console. English
-remains the default, existing English-only documents stay readable, and the
-public API falls back safely when a variant is missing. The version decision is
-recorded in [RELEASE.md](RELEASE.md).
+The **0.3.0** line adds the guided **Add & download** wizard, completed sharing
+administration (a `[sharing]` configuration editor, magnet/info-hash download,
+per-item backfill, persisted pause and bounded peer detail), and a full
+Italian/English interface switch with bilingual generated documentation and
+per-language review. English remains the default, existing English-only
+documents stay readable, and the public API falls back safely when a variant is
+missing. The version decision is recorded in [RELEASE.md](RELEASE.md).
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64, the Docker
-interoperability and crash-recovery matrices, and the native arm64 smoke pass;
-the physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak
-gates remain open and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.3.0 Windows E2E and browser run,
+plus the earlier Linux x86_64, Docker interoperability, crash-recovery and native
+arm64 smoke records. The physical Raspberry Pi, 10 TB disk, power-loss, restore
+and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 

@@ -1,8 +1,9 @@
-use super::stats::{RuntimeStats, SessionProgress};
+use super::stats::{EndpointDetail, PeerDetail, RuntimeStats, SessionProgress};
 use super::{
     EndpointSource, SessionOutcome, ShareMode, CONTROL_CANCEL, CONTROL_PAUSE, CONTROL_STOP,
 };
 use crate::archive::Lock;
+use crate::discovery::Source;
 use crate::metainfo::{self, Metainfo};
 use crate::sharing::piece::PeerId;
 use crate::sharing::reachability::ReachabilityHandle;
@@ -422,8 +423,13 @@ pub(crate) async fn run(
     peers.clear();
     if let Some(handle) = accept_handle {
         handle.abort();
+        // Wait for the task to be dropped so the listening sockets are
+        // released before the session is reported as stopped. Without this a
+        // following session can fail to bind the same sharing.listen port.
+        let _ = handle.await;
     }
     discovery_handle.abort();
+    let _ = discovery_handle.await;
     let _ = session.stop(Instant::now());
     if let Some(reachability) = &reachability {
         reachability.stop().await;
@@ -474,11 +480,13 @@ fn record_outcome(stats: &RuntimeStats, outcome: &SessionOutcome) {
 }
 
 fn update_progress(session: &SwarmSession, progress: &SessionProgress, state: &str) {
+    const DETAIL_LIMIT: usize = 32;
     let present = session.store().present().count();
     let failed = session.store().stats().pieces_rejected;
     let total = session.map().piece_count();
     let (mut connecting, mut connected, mut choked, mut interested, mut requesting, mut banned) =
         (0, 0, 0, 0, 0, 0);
+    let mut peer_details = Vec::new();
     for record in session.peers().peers() {
         match record.state {
             PeerState::Connecting => connecting += 1,
@@ -489,7 +497,28 @@ fn update_progress(session: &SwarmSession, progress: &SessionProgress, state: &s
             PeerState::Banned => banned += 1,
             PeerState::Closed => {}
         }
+        if peer_details.len() < DETAIL_LIMIT {
+            peer_details.push(PeerDetail {
+                addr: record.addr.to_string(),
+                state: peer_state_name(record.state).to_string(),
+                quality: record.quality,
+                blocks_verified: record.blocks_verified,
+                timeouts: record.timeouts,
+                am_choking: record.am_choking,
+                peer_choking: record.peer_choking,
+            });
+        }
     }
+    let endpoint_details: Vec<EndpointDetail> = session
+        .discovery()
+        .endpoints()
+        .into_iter()
+        .take(DETAIL_LIMIT)
+        .map(|endpoint| EndpointDetail {
+            addr: endpoint.addr.to_string(),
+            source: source_name(endpoint.source).to_string(),
+        })
+        .collect();
     let endpoints = session.discovery().len() as u64;
     progress.update(|value| {
         value.state = state.to_string();
@@ -503,7 +532,30 @@ fn update_progress(session: &SwarmSession, progress: &SessionProgress, state: &s
         value.peers_requesting = requesting;
         value.peers_banned = banned;
         value.endpoints = endpoints;
+        value.peer_details = peer_details;
+        value.endpoint_details = endpoint_details;
     });
+}
+
+fn peer_state_name(state: PeerState) -> &'static str {
+    match state {
+        PeerState::Connecting => "connecting",
+        PeerState::Connected => "connected",
+        PeerState::Choked => "choked",
+        PeerState::Interested => "interested",
+        PeerState::Requesting => "requesting",
+        PeerState::Banned => "banned",
+        PeerState::Closed => "closed",
+    }
+}
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::DnsSeed => "dns_seed",
+        Source::Dht => "dht",
+        Source::Pex => "pex",
+        Source::Static => "static",
+    }
 }
 
 fn control_outcome(control: &AtomicU8) -> Option<SessionOutcome> {
