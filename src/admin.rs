@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -46,6 +46,9 @@ pub fn router() -> Router<AppState> {
         .route("/sources/scan", post(source_scan))
         .route("/fs/list", post(fs_list))
         .route("/fs/usage", post(fs_usage))
+        .route("/volumes", get(volumes_list).post(volume_add))
+        .route("/volumes/check", post(volume_check))
+        .route("/volumes/{id}", patch(volume_update))
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
         .route("/sharing/status", get(sharing_status))
@@ -54,6 +57,7 @@ pub fn router() -> Router<AppState> {
             get(sharing_settings).put(sharing_settings_save),
         )
         .route("/sharing/download", post(sharing_download))
+        .route("/sharing/master", post(sharing_master))
         .route("/sharing/metrics", get(sharing_metrics))
         .route("/sharing/enable", post(sharing_enable))
         .route("/sharing/disable", post(sharing_disable))
@@ -945,6 +949,161 @@ async fn source_scan(State(state): State<AppState>, Json(body): Json<Value>) -> 
     }
 }
 
+async fn volumes_list(State(state): State<AppState>) -> Response {
+    let path = state.config_path.clone();
+    let config = state.config.clone();
+    let index = state.index.read().await.clone();
+    match tokio::task::spawn_blocking(move || {
+        let sha256 = crate::volumes::config_sha256(&path)?;
+        Ok::<_, anyhow::Error>((sha256, crate::volumes::list(&config, &index)))
+    })
+    .await
+    {
+        Ok(Ok((sha256, volumes))) => ok(json!({
+            "ok": true,
+            "config_path": state.config_path.display().to_string(),
+            "sha256": sha256,
+            "volumes": volumes,
+        })),
+        Ok(Err(err)) => internal(format!("cannot read volumes: {err:#}")),
+        Err(err) => internal(format!("volume task failed: {err}")),
+    }
+}
+
+async fn volume_check(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let root = body
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if root.is_empty() {
+        return bad("missing volume path");
+    }
+    let mode = match crate::volumes::VolumeMode::parse(
+        body.get("mode").and_then(Value::as_str).unwrap_or("new"),
+    ) {
+        Ok(mode) => mode,
+        Err(err) => return bad(format!("{err:#}")),
+    };
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    let create = body.get("create").and_then(Value::as_bool).unwrap_or(false);
+    let read_only = body
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(mode == crate::volumes::VolumeMode::Adopt);
+    let config = state.config.clone();
+    let root = std::path::PathBuf::from(root);
+    let id = id.to_string();
+    match tokio::task::spawn_blocking(move || {
+        crate::volumes::check(&config, &id, &root, mode, create, read_only)
+    })
+    .await
+    {
+        Ok(Ok(check)) => ok(json!({ "ok": true, "check": check })),
+        Ok(Err(err)) => bad(format!("{err:#}")),
+        Err(err) => internal(format!("volume check task failed: {err}")),
+    }
+}
+
+async fn volume_add(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if id.is_empty() {
+        return bad("missing volume id");
+    }
+    let root = body
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if root.is_empty() {
+        return bad("missing volume path");
+    }
+    let Some(base) = body
+        .get("base_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing base_sha256: reload the volumes before adding one");
+    };
+    let mode = match crate::volumes::VolumeMode::parse(
+        body.get("mode").and_then(Value::as_str).unwrap_or("new"),
+    ) {
+        Ok(mode) => mode,
+        Err(err) => return bad(format!("{err:#}")),
+    };
+    let create = body.get("create").and_then(Value::as_bool).unwrap_or(false);
+    let read_only = body
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(mode == crate::volumes::VolumeMode::Adopt);
+    let name = body
+        .get("archive_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let id = id.to_string();
+    let base = base.to_string();
+    let root = std::path::PathBuf::from(root);
+    let path = state.config_path.clone();
+    let _guard = state.config_lock.lock().await;
+    match tokio::task::spawn_blocking(move || {
+        crate::volumes::add(&path, &base, &id, &root, mode, create, read_only, &name)
+    })
+    .await
+    {
+        Ok(Ok(saved)) => ok(json!({ "ok": true, "restart_required": true, "saved": saved })),
+        Ok(Err(err)) => {
+            let message = format!("{err:#}");
+            if message.contains("changed on disk") {
+                return conflict(json!({ "error": message }));
+            }
+            bad(message)
+        }
+        Err(err) => internal(format!("volume add task failed: {err}")),
+    }
+}
+
+async fn volume_update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(base) = body
+        .get("base_sha256")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing base_sha256: reload the volumes before saving");
+    };
+    let Some(read_only) = body.get("read_only").and_then(Value::as_bool) else {
+        return bad("missing read_only");
+    };
+    let base = base.to_string();
+    let path = state.config_path.clone();
+    let _guard = state.config_lock.lock().await;
+    match tokio::task::spawn_blocking(move || {
+        crate::volumes::set_read_only(&path, &base, &id, read_only)
+    })
+    .await
+    {
+        Ok(Ok(saved)) => ok(json!({ "ok": true, "restart_required": true, "saved": saved })),
+        Ok(Err(err)) => {
+            let message = format!("{err:#}");
+            if message.contains("changed on disk") {
+                return conflict(json!({ "error": message }));
+            }
+            bad(message)
+        }
+        Err(err) => internal(format!("volume update task failed: {err}")),
+    }
+}
+
 async fn fs_list(Json(body): Json<Value>) -> Response {
     let requested = body
         .get("path")
@@ -1284,6 +1443,22 @@ fn share_result(result: anyhow::Result<Value>) -> Response {
 
 async fn sharing_status(State(state): State<AppState>) -> Response {
     ok(json!({ "ok": true, "sharing": state.jobs.sharing_status() }))
+}
+
+async fn sharing_master(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return bad("missing enabled: pass true or false");
+    };
+    match state.jobs.sharing_set_master(enabled).await {
+        Ok(report) => ok(json!({
+            "ok": true,
+            "enabled": enabled,
+            "stopped": report.requested,
+            "timed_out": report.timed_out,
+            "sharing": state.jobs.sharing_status(),
+        })),
+        Err(err) => internal(format!("cannot change the global sharing switch: {err:#}")),
+    }
 }
 
 async fn sharing_settings(State(state): State<AppState>) -> Response {
@@ -1878,6 +2053,9 @@ mod metrics_tests {
     fn status_fixture() -> SharingStatus {
         SharingStatus {
             enabled: true,
+            master_enabled: true,
+            config_enabled: true,
+            sessions_active: 1,
             state_path: "/tmp/secret-state/sharing.json".to_string(),
             items: vec![
                 ShareItemStatus {

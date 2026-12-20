@@ -67,7 +67,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -267,7 +267,11 @@ described above. They are not reachable through the public read-only surface.
 | `GET` | `/manifest` | Manifest, current `sha256`, summary, lock annotations, and the configured volumes with their `read_only` flag. `?volume=` selects a volume. |
 | `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. Git and manual sources return `network: false`. |
 | `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
-| `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. |
+| `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. A replacing upsert returns `409 replace_required` unless `confirm_replace` is true. |
+| `GET` | `/volumes` | Configured volumes, the configuration `sha256`, and per-volume availability, manifest, archive name, item counts and free space. |
+| `POST` | `/volumes/check` | Read-only dry run for a new or adopted volume; body `{"id":"cold","root":"E:\\arca-cold","mode":"new|adopt","create":true,"read_only":false}`. |
+| `POST` | `/volumes` | Append one validated `[[volumes]]` block after a backup and base-hash check. Requires `base_sha256`; returns `restart_required: true`. |
+| `PATCH` | `/volumes/{id}` | Set `read_only` on one volume; body `{"read_only":true,"base_sha256":"..."}`. Edits only that block and returns `restart_required: true`. |
 | `GET` | `/proposals` | List staged documentation proposals. |
 | `GET` | `/proposals/{id}` | One proposal with staleness information. |
 | `POST` | `/proposals/{id}/approve` | Approve and publish a proposal. |
@@ -278,7 +282,8 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
-| `GET` | `/sharing/status` | Sharing opt-ins, live sessions, counters, and reachability. Finished paused sessions report `paused: true` from the persisted state. |
+| `GET` | `/sharing/status` | Sharing opt-ins, the global master switch (`master_enabled`), the configured discovery flag (`config_enabled`), active-session count, live sessions, counters, and reachability. Finished paused sessions report `paused: true` from the persisted state. |
+| `POST` | `/sharing/master` | Turn the global sharing switch on or off; body `{"enabled":false}`. Turning it off stops live sessions with a bounded wait and preserves opt-ins. |
 | `GET` | `/sharing/settings` | Raw `[sharing]` TOML block, the full-file `sha256`, and the configuration path. |
 | `PUT` | `/sharing/settings` | Replace only the `[sharing]` table after validating the complete candidate; body `{"toml":"[sharing]...","base_sha256":"..."}`. Writes a timestamped backup and requires a restart. Returns `409` when the file changed. |
 | `GET` | `/sharing/metrics` | Prometheus/OpenMetrics text for the sharing runtime. |
@@ -472,9 +477,11 @@ Actions:
 | `import` | `items` array; optional `replace: true`. |
 
 `preview` returns `ok`, `base_sha256`, `diff`, `errors`, `warnings`,
-`selections`, and a summary. `apply` requires the `base_sha256` from the
-preview. If the manifest changed in the meantime, it returns `409` and the
-preview must be repeated. A successful apply writes a backup under
+`selections`, `will_replace`, and a summary. `apply` requires the `base_sha256`
+from the preview. If the manifest changed in the meantime, it returns `409` and
+the preview must be repeated. An upsert that would replace an existing id also
+returns `409 replace_required` with the existing item unless the body includes
+`"confirm_replace": true`; the console shows the replacement before applying. A successful apply writes a backup under
 `00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
 
 The admin **Add & download** tab is a guided frontend over the same routes: it
@@ -528,11 +535,53 @@ The response reports `bytes`, `files`, `dirs`, `skipped`, `errors`,
 `truncated`, and `elapsed_ms`. Empty folders are therefore visible before the
 much more expensive SHA-256 preview.
 
+### Volume administration
+
+`GET /volumes` returns the configured volumes and the SHA-256 of the complete
+configuration file. Each volume carries `id`, `root`, `read_only`,
+`available`, `manifest`, `archive_name`, `items`, `complete`, `free_bytes`,
+`total_bytes` and an `error` string when the root is missing.
+
+`POST /volumes/check` is a read-only dry run. The body is
+`{"id":"cold","root":"E:\\arca-cold","mode":"new","create":true,"read_only":false}`.
+It resolves the absolute path, refuses a duplicate or nested root, verifies that
+a new folder is empty (or can be created), and verifies that an adopted folder
+contains a valid `manifest.json`. The response repeats the normalized path and
+adds `will_create`, `empty`, `manifest`, `archive_name`, `items`, free space and
+`warnings`. UNC paths are accepted; credentials are supplied by the operating
+system and are never stored by Arca.
+
+`POST /volumes` appends one `[[volumes]]` block. It requires `base_sha256` from
+`GET /volumes`, validates the complete candidate through the normal
+configuration loader, writes a timestamped backup, replaces the file atomically
+and returns `restart_required: true`. A new volume is created with
+`manifest.json` and `00_meta/` and is always writable; an adopted archive
+defaults to read-only. A stale hash returns `409`. The stored root drops the
+Windows `\\?\` or `\\?\UNC\` verbatim prefix while the running process keeps the
+canonical form.
+
+`PATCH /volumes/{id}` changes only `read_only`, with the same hash guard, backup
+and restart requirement. Neither route reloads the running process; stop and
+start `arcad` to mount the new or changed volume.
+
 ### Sharing controls
 
-Sharing is opt-in and does not start when the server starts. The admin console
-exposes the same controls as the CLI; the full runtime contract is in
+Sharing is opt-in and does not start when the server starts. Two permissions
+are required: the persisted global switch and the per-item opt-in. The admin
+console exposes the same controls as the CLI; the full runtime contract is in
 [SHARING.md](SHARING.md).
+
+```json
+{"enabled": true}
+```
+
+`POST /sharing/master` is the global switch. It is off by default and after a
+schema 1 upgrade. Turning it on is only a permission: it never starts a session.
+Turning it off persists the change, stops live sessions with a bounded wait and
+preserves opt-ins and resumable partial data. The response repeats `enabled`,
+`stopped`, `timed_out` and the fresh `sharing` status. While the switch is off,
+start, resume, magnet metadata fetch, discovery and reachability probes are
+refused.
 
 ```json
 {"id": "demo", "mode": "auto"}
@@ -591,6 +640,10 @@ restarts; the response reports `"restart_required": true`.
 | `/fs/usage` | `{"path":"E:\\downloads\\my-model"}` returns a metadata-only recursive size. |
 | `/sources/scan` | `{"path":"E:\\downloads","depth":12,"max_entries":200000}`; the result has `candidates` and, for an Arca archive, `archive_items` (each with `exists`, `has_files`, `has_lock`, `importable`). |
 | `/manifest/inspect` | A draft item plus an optional `volume`. |
+| `/volumes/check` | `{"id":"cold","root":"E:\\arca-cold","mode":"new","create":true,"read_only":false}`. Read-only dry run. |
+| `/volumes` | The same body plus `base_sha256` and an optional `archive_name`. Appends one volume. |
+| `/volumes/{id}` | `{"read_only":true,"base_sha256":"..."}`. |
+| `/sharing/master` | `{"enabled":true}` or `{"enabled":false}`. |
 | `/sharing/settings` | `{"toml":"[sharing]...","base_sha256":"..."}`. Replaces only the `[sharing]` block. |
 | `/sharing/download` | `{"magnet":"magnet:?xt=urn:btih:...","id":"demo","target":"01_modelli/demo"}`; `input` is accepted as an alias for `magnet`. |
 
@@ -608,7 +661,7 @@ indeterminate progress bar, the model, and the elapsed time instead.
 | `401` | Missing or invalid token. |
 | `403` | Admin disabled, loopback-only violation, origin mismatch, or path outside a volume. |
 | `404` | Item, repository, file, document, job, or proposal not found. |
-| `409` | Item not complete, or the manifest base hash is stale. |
+| `409` | Item not complete, a manifest or configuration base hash is stale, a replacing upsert needs `confirm_replace`, or sharing policy refuses the operation. |
 | `500` | Server-side failure; details may be in the server log. |
 
 Error responses use JSON with an `error` string. Validation failures may also

@@ -26,6 +26,7 @@ use tracing::warn;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub config_path: std::path::PathBuf,
     pub index: Arc<RwLock<Arc<ArchiveIndex>>>,
     pub control: Arc<RwLock<Control>>,
     pub jobs: Arc<JobManager>,

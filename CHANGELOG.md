@@ -3,6 +3,73 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## 0.4.0 - 2026-12-20
+
+A safer admin experience: a global sharing switch, volume management from the
+console, a review-first Add & download flow, and consistent confirmation and
+toast feedback. The manifest, lock and public wire contracts do not change.
+Sharing state moves to schema 2 and starts **off** after an upgrade.
+
+### Added
+
+- **Global sharing switch**: a persisted master permission in
+  `state/sharing.json` (schema 2), off by default. It gates starting and
+  resuming sessions, magnet metadata fetches, discovery, reachability probes and
+  session start-up races. Turning it off persists first, stops live sessions with
+  a bounded wait and preserves opt-ins and resumable partial data. The header
+  shows a **P2P** chip only while it is on. `arcad share on` and `arcad share
+  off` persist the switch for scripts and foreground runs;
+  `POST /api/admin/sharing/master` applies it to the running server.
+- **Fail-closed migration**: a schema 1 state file keeps its item opt-ins but
+  upgrades with the master switch off. Running sessions are not resumed by the
+  upgrade; an operator must turn sharing on again.
+- **Volume management**: the **Volumes & sources** tab lists every configured
+  volume with availability, manifest, item counts and free space. **Add volume**
+  browses the disk, runs a read-only check, then appends a validated
+  `[[volumes]]` block. New volumes are created writable with an empty
+  `manifest.json` and `00_meta`; adopted archives start read-only. Writes use a
+  base SHA-256 guard, a timestamped backup and an atomic replace. A styled
+  restart prompt and banner explain that the running `arcad` keeps its previous
+  configuration.
+- **Read-only toggle**: switch a volume between writable and read-only from its
+  card. The change edits only that `[[volumes]]` block, keeps other configuration
+  text and comments, and still requires a restart.
+- **Availability guards**: planning, manifest preview/apply and download start
+  refuse a configured root that is not a directory instead of treating it as an
+  empty archive.
+- **Review-first Add & download**: deterministic item id from the repository
+  tail, deterministic target from kind and category, category dropdown with a
+  custom option, explicit replacement confirmation when the id already exists,
+  and clearer inspect/review outcomes. No LLM is involved in naming or placement.
+- **Admin UX cleanup**: ten consolidated tabs, every native `confirm()` replaced
+  by the styled dialog (async callers now await it), success and error feedback
+  through toasts, a merged restart banner, and Italian coverage for the new
+  volume, sharing and review strings.
+- **Tests**: volume check/add/adopt/read-only and hash guards; sharing schema 2,
+  master independence, fail-closed migration, gating and kill-switch behaviour;
+  manifest replace confirmation; unavailable-root guards; and browser checks for
+  the master switch, P2P chip, add-volume dialog, restart prompt, read-only
+  toggle, deterministic targets and the Italian audit.
+
+### Changed
+
+- `POST /api/admin/manifest/apply` returns `409 replace_required` when an upsert
+  would replace an existing item and `confirm_replace` is not set.
+- `GET /api/admin/sharing/status` reports `master_enabled`, `config_enabled` and
+  `sessions_active`; `enabled` now mirrors the master switch.
+- Volume and configuration changes are never hot-reloaded. The response reports
+  `restart_required: true`, and the console asks whether to restart now or later.
+- The vendored web assets remain compiled into `arcad`; no runtime or build step
+  was added.
+
+### Fixed
+
+- Composed strings that mixed English and Italian in the Plan & operations,
+  Download and volume dialogs are translated, including counted rows and the
+  verify button.
+- Confirmation handlers no longer race the dialog: download, import, sharing and
+  documentation actions wait for the answer before continuing.
+
 ## 0.3.0 - 2026-12-20
 
 Bilingual Italian/English interface and generated documentation, completed

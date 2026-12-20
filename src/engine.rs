@@ -217,6 +217,13 @@ pub fn volume_root(config: &Config, requested: Option<&str>) -> Result<(String, 
     let volume = config
         .volume(&id)
         .ok_or_else(|| anyhow!("volume {id} not configured"))?;
+    if !volume.root.is_dir() {
+        bail!(
+            "volume {} is not available: {} is not a directory; check the mount and retry",
+            volume.id,
+            volume.root.display()
+        );
+    }
     Ok((volume.id.clone(), volume.root.clone()))
 }
 

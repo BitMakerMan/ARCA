@@ -96,16 +96,18 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The version for this release is **0.3.0**. It delivers the milestone that
-`PLAN.md` reserves for the bilingual interface and documentation, together with
-the completed sharing administration and the guided **Add & download** flow.
-Both maintainers selected it on 2026-12-20. The crate version in `Cargo.toml`
-and `Cargo.lock` and the release tag must match; the release workflow checks
-this and refuses a tag that does not.
+The version for this release is **0.4.0**. It delivers the approved admin
+experience: volume check/create/adopt and read-only management, a persisted
+global sharing switch with a fail-closed schema upgrade, the review-first
+**Add & download** flow, and consistent confirmation and toast feedback. The
+target was selected on 2026-12-20. The crate version in `Cargo.toml` and
+`Cargo.lock` and the release tag must match; the release workflow checks this
+and refuses a tag that does not.
 
 Linux and Raspberry Pi support became official in 0.2.6; that tag and its
-assets are final and do not move. The manifest, lock and wire contracts do not
-change in 0.3.0.
+assets are final and do not move. The manifest, lock and public wire contracts
+do not change in 0.4.0. `state/sharing.json` moves to schema 2 and upgrades with
+the master switch off, so sharing must be turned on explicitly after an upgrade.
 
 The number and the public timing are product decisions, not packaging details.
 Both maintainers must agree before the release issue is opened. Do not tag a

@@ -2,7 +2,7 @@
 
 Sharing is **opt-in and disabled by default**. The runtime does not start at
 startup, does not bind a port and does not make any network access until an
-operator explicitly enables an item and starts a session.
+operator turns on the global switch, opts an item in and starts a session.
 
 ## Configuration
 
@@ -35,6 +35,10 @@ enabled = false
 `require` fails closed: Arca never downgrades to plaintext. MSE/PE is
 obfuscation, **not** authentication or anonymity.
 
+`[sharing] enabled` is the configuration flag for live DNS/DHT/PEX discovery. It
+is separate from the persisted global switch in `state/sharing.json`: both must
+allow an action before discovery or a session can run.
+
 The admin **Sharing** tab includes a raw editor for this block. It loads only
 the `[sharing]` table and its sub-tables, validates the complete configuration
 with the normal startup loader, writes a timestamped backup, and replaces the
@@ -45,12 +49,42 @@ values.
 Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
 `[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
 
-## Per-item opt-in
+## Global switch
 
-Opt-in lives in `state/sharing.json` (versioned schema 1, written atomically)
-and never in the manifest:
+The persisted master switch lives in `state/sharing.json` and is **off by
+default**. It is a permission, not an auto-start: turning it on does not start a
+session, opt an item in or bind a socket. With it off, Arca refuses to start or
+resume sessions, fetch magnet/info-hash metadata, start discovery or probe
+reachability.
 
 ```console
+arcad share on        # allow P2P actions; nothing starts yet
+arcad share off       # persist off, then ask a foreground start to stop
+```
+
+The CLI and the HTTP server are separate processes. While `arcad serve` is
+running, use the admin **Sharing** tab or `POST /api/admin/sharing/master`: that
+path changes the server's in-memory state immediately, stops its live sessions
+with a bounded wait and preserves item opt-ins, pause state and resumable partial
+data. A session that is starting concurrently is stopped and reported as an
+error rather than left running. The header shows a **P2P** chip only while the
+switch is on.
+
+### Upgrade from schema 1
+
+`state/sharing.json` is now schema 2. A schema 1 file keeps its item opt-ins but
+upgrades **fail-closed** with the master switch off. This is deliberate: the old
+sticky `enabled` flag was not a trustworthy global permission. After an upgrade,
+turn sharing on explicitly with `arcad share on` or the admin switch before
+starting sessions.
+
+## Per-item opt-in
+
+Opt-in lives in the same `state/sharing.json` (schema 2, written atomically) and
+never in the manifest:
+
+```console
+arcad share on
 arcad share enable demo --mode auto      # auto = seed if files exist, else download
 arcad share enable demo --mode seed
 arcad share enable demo --mode download
@@ -63,6 +97,7 @@ The same controls are additive admin routes:
 ```text
 GET  /api/admin/sharing/status
 GET  /api/admin/sharing/metrics
+POST /api/admin/sharing/master      {"enabled":true|false}
 GET  /api/admin/sharing/settings
 PUT  /api/admin/sharing/settings   {"toml":"[sharing]...","base_sha256":"..."}
 POST /api/admin/sharing/enable      {"id":"demo","mode":"auto","accept_license_risk":false}
@@ -142,6 +177,8 @@ arcad share download "magnet:?xt=urn:btih:...&dn=demo" --id demo --target 01_mod
   must be a safe relative path on the first writable volume and must not be used
   by another lock or active session. Duplicates are refused before any item file
   is written.
+- The global switch must be on (`arcad share on` or the admin switch); otherwise
+  the command refuses before any network access.
 - This explicit action is the opt-in: it persists the item in
   `state/sharing.json` with `mode = download` and starts one session in the
   foreground. Constructing the server or `SharingManager` never starts metadata
@@ -174,12 +211,15 @@ and the action is the same explicit opt-in recorded in `state/sharing.json`.
 ## Running and stopping
 
 ```console
+arcad share on                    # global permission, persisted
 arcad share start                 # all opted-in items, foreground
 arcad share start --id demo       # only one item
 arcad share stop                  # asks a foreground start to stop
 ```
 
-`Ctrl+C` also stops the foreground process. Stopping never moves or rewrites
+`share start` exits non-zero with "global sharing is off" when the master switch
+is off; `share stop` does not change the master switch. `Ctrl+C` also stops the
+foreground process. Stopping never moves or rewrites
 files. Pausing or cancelling leaves the versioned resume bitmap and the
 `.incomplete` marker in place; the first partial run never writes a lock. A
 paused item is recorded as `paused = true` in `state/sharing.json`, so the admin
@@ -216,10 +256,11 @@ following session can reuse the same address without restarting the process.
 sessions started/stopped, peers by state, pieces present/missing/failed,
 download/upload rates, timeouts, cancellations, verification failures,
 bitmap saves, backoff/connect/receive errors and lock write outcomes. The admin
-endpoint `/api/admin/sharing/status` returns the same counts plus, for each live
+endpoint `/api/admin/sharing/status` returns the same counts plus
+`master_enabled`, `config_enabled`, `sessions_active`, and, for each live
 session, up to 32 peer details (address, state, quality, verified blocks,
 timeouts and choking flags) and up to 32 known endpoints (address and source) for
-the admin console. Those lists are admin-only and bounded; normal logs never
+the admin console. `enabled` mirrors `master_enabled` for older clients. Those lists are admin-only and bounded; normal logs never
 include peer lists, addresses or file contents.
 
 The CLI status process reads the persisted opt-ins and its own (usually empty)

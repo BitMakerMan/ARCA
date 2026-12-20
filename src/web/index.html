@@ -43,6 +43,9 @@
           <span class="pulse" aria-hidden="true"></span>
           <span id="headerStatusText">connecting…</span>
         </span>
+        <span class="header-p2p" id="headerP2P" hidden title="Peer-to-peer sharing is on">
+          <span class="p2p-dot" aria-hidden="true"></span>P2P
+        </span>
         <button class="token-btn" id="tokenBtn" type="button" hidden title="Enter or replace the token">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           <span>Token</span>
@@ -389,15 +392,14 @@ snapshot_download(
           <div class="admin-tabs" id="adminTabs" role="tablist" aria-label="Administration sections">
             <button class="admin-tab is-active" type="button" data-admin-tab="overview" role="tab" aria-selected="true">Overview</button>
             <button class="admin-tab" type="button" data-admin-tab="download" role="tab" aria-selected="false">Add &amp; download</button>
-            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest</button>
+            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest editor</button>
             <button class="admin-tab" type="button" data-admin-tab="operations" role="tab" aria-selected="false">Plan &amp; operations</button>
             <button class="admin-tab" type="button" data-admin-tab="sharing" role="tab" aria-selected="false">Sharing</button>
             <button class="admin-tab" type="button" data-admin-tab="import" role="tab" aria-selected="false">Import</button>
+            <button class="admin-tab" type="button" data-admin-tab="sources" role="tab" aria-selected="false">Volumes &amp; sources</button>
             <button class="admin-tab" type="button" data-admin-tab="engines" role="tab" aria-selected="false">Engines</button>
             <button class="admin-tab" type="button" data-admin-tab="jobs" role="tab" aria-selected="false">Jobs</button>
-            <button class="admin-tab" type="button" data-admin-tab="proposals" role="tab" aria-selected="false">Proposals</button>
-            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Documentation</button>
-            <button class="admin-tab" type="button" data-admin-tab="sources" role="tab" aria-selected="false">Sources</button>
+            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Docs &amp; proposals</button>
           </div>
           <div class="admin-toolbar-actions">
             <span id="adminRefreshState" class="panel-note">—</span>
@@ -468,6 +470,53 @@ snapshot_download(
         </div>
       </footer>
     </div>
+  </dialog>
+
+  <dialog id="confirmDialog" class="confirm" aria-labelledby="confirmTitle">
+    <form method="dialog" class="confirm-shell" id="confirmForm">
+      <h2 id="confirmTitle">Confirm</h2>
+      <p id="confirmMessage"></p>
+      <div class="confirm-actions">
+        <button class="btn btn-ghost" type="submit" value="cancel" id="confirmCancel">Cancel</button>
+        <button class="btn btn-primary" type="submit" value="ok" id="confirmOk">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="volumeDialog" class="volume-dialog" aria-labelledby="volumeDialogTitle">
+    <form id="volumeForm" class="volume-shell" autocomplete="off">
+      <header class="volume-head">
+        <div>
+          <h2 id="volumeDialogTitle">Add a volume</h2>
+          <p class="panel-caption">A volume is an independent Arca archive: its own manifest, locks and checksums.</p>
+        </div>
+        <button class="detail-close" type="button" data-volume-close aria-label="Close the volume dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="admin-form-grid">
+        <label class="field"><span>Mode</span><select class="form-input" id="volumeMode" data-volume-field="mode">
+          <option value="new">New empty volume</option>
+          <option value="adopt">Adopt an existing archive</option>
+        </select></label>
+        <label class="field"><span>Volume id</span><input class="form-input" id="volumeId" data-volume-field="id" spellcheck="false" placeholder="secondo"></label>
+        <label class="field wide"><span>Folder</span><div class="field-with-btn">
+          <input class="form-input" id="volumeRoot" data-volume-field="root" spellcheck="false" placeholder="D:\Arca or \\NAS\arca">
+          <button class="btn btn-ghost btn-sm" type="button" data-volume-browse>Browse…</button>
+        </div></label>
+        <label class="field"><span>Archive name</span><input class="form-input" id="volumeName" data-volume-field="archive_name" placeholder="Folder name"></label>
+        <label class="checkline"><input type="checkbox" id="volumeCreate" data-volume-field="create" checked> Create the folder if it does not exist</label>
+        <label class="checkline"><input type="checkbox" id="volumeReadOnly" data-volume-field="read_only"> Read-only (recommended for adopted archives)</label>
+      </div>
+      <div id="volumeCheck" class="volume-check" hidden></div>
+      <p id="volumeError" class="form-error" role="alert" hidden></p>
+      <p class="panel-caption">Arca validates the folder, checks for path conflicts, writes a timestamped backup of <code>arca.toml</code> and replaces it atomically. The running server keeps its configuration: restart arcad to mount the new volume.</p>
+      <div class="admin-actions">
+        <button class="btn btn-primary" type="submit" id="volumeSave">Add volume</button>
+        <button class="btn btn-ghost" type="button" data-volume-check>Check folder</button>
+        <button class="btn btn-ghost" type="button" data-volume-close>Cancel</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="tokenGate" class="gate" hidden>

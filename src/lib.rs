@@ -20,3 +20,4 @@ pub mod planning;
 pub mod scan;
 pub mod server;
 pub mod sharing;
+pub mod volumes;
