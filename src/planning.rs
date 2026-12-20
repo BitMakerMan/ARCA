@@ -83,6 +83,20 @@ fn volume_for<'a>(config: &'a Config, requested: &str) -> Result<&'a VolumeConfi
     }
 }
 
+/// A configured root that is not a directory is an unavailable mount, not an
+/// empty archive. Refuse to read or write through it instead of falling back to
+/// an empty manifest.
+fn require_available(volume: &VolumeConfig) -> Result<()> {
+    if !volume.root.is_dir() {
+        bail!(
+            "volume {} is not available: {} is not a directory; check the mount and retry",
+            volume.id,
+            volume.root.display()
+        );
+    }
+    Ok(())
+}
+
 fn manifest_sha(manifest: &Manifest) -> String {
     let bytes = serde_json::to_vec(manifest).unwrap_or_default();
     let mut hasher = Sha256::new();
@@ -167,6 +181,9 @@ async fn manifest_get(State(state): State<AppState>, Query(query): Query<VolumeQ
         Ok(volume) => volume,
         Err(err) => return bad(format!("{err:#}")),
     };
+    if let Err(err) = require_available(volume) {
+        return bad(format!("{err:#}"));
+    }
     let manifest = match Manifest::load(&volume.root) {
         Ok(manifest) => manifest,
         Err(err) => return internal(format!("manifest read failed: {err:#}")),
@@ -241,6 +258,9 @@ async fn manifest_inspect(State(state): State<AppState>, Json(body): Json<Value>
         Ok(volume) => volume,
         Err(err) => return bad(format!("{err:#}")),
     };
+    if let Err(err) = require_available(volume) {
+        return bad(format!("{err:#}"));
+    }
     let manifest = match Manifest::load(&volume.root) {
         Ok(manifest) => manifest,
         Err(err) => return internal(format!("manifest read failed: {err:#}")),
@@ -536,6 +556,9 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
         Ok(volume) => volume,
         Err(err) => return bad(format!("{err:#}")),
     };
+    if let Err(err) = require_available(volume) {
+        return bad(format!("{err:#}"));
+    }
     let current = match Manifest::load(&volume.root) {
         Ok(manifest) => manifest,
         Err(err) => return internal(format!("manifest read failed: {err:#}")),
@@ -565,6 +588,14 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
             "file preview limited to the first {MAX_PREVIEW_ITEMS} changed items"
         ));
     }
+    let existing = if action == "upsert" {
+        ids.first()
+            .and_then(|id| current.items.iter().find(|item| &item.id == id))
+            .cloned()
+    } else {
+        None
+    };
+    let will_replace = existing.is_some();
     let mut selections = Vec::new();
     for id in changed.iter().take(MAX_PREVIEW_ITEMS) {
         let Some(item) = candidate.items.iter().find(|item| &item.id == id) else {
@@ -616,12 +647,23 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
         "volume": volume.id,
         "read_only": volume.read_only,
         "base_sha256": manifest_sha(&current),
+        "will_replace": will_replace,
+        "existing": existing,
         "diff": diff,
         "errors": errors,
         "warnings": warnings,
         "selections": selections,
         "summary": summary(&candidate, &volume.root, &state.config),
     }))
+}
+
+/// Replacement is allowed only when the operator explicitly confirms it.
+fn replacement_confirmed(body: &Value, existing: Option<&ManifestItem>) -> bool {
+    existing.is_none()
+        || body
+            .get("confirm_replace")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 async fn manifest_apply(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -633,6 +675,9 @@ async fn manifest_apply(State(state): State<AppState>, Json(body): Json<Value>) 
         Ok(volume) => volume,
         Err(err) => return bad(format!("{err:#}")),
     };
+    if let Err(err) = require_available(volume) {
+        return bad(format!("{err:#}"));
+    }
     if volume.read_only {
         return bad(format!(
             "volume {} is read-only: enable writing in the configuration",
@@ -659,6 +704,23 @@ async fn manifest_apply(State(state): State<AppState>, Json(body): Json<Value>) 
         Ok(prepared) => prepared,
         Err(err) => return bad(format!("{err:#}")),
     };
+    if action == "upsert" {
+        let existing = ids
+            .first()
+            .and_then(|id| current.items.iter().find(|item| &item.id == id));
+        if !replacement_confirmed(&body, existing) {
+            let existing = existing.expect("an unconfirmed replacement has an existing item");
+            return conflict(json!({
+                "error": "replace_required",
+                "message": format!(
+                    "item {} already exists: confirm that the manifest entry may be replaced",
+                    existing.id
+                ),
+                "id": existing.id,
+                "existing": existing,
+            }));
+        }
+    }
     let (mut errors, mut warnings) =
         check_candidate(&candidate, &current, &state.config, &volume.root);
     for id in changed_ids(&current, &candidate) {
@@ -810,6 +872,39 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("duplicate target")));
+    }
+
+    #[test]
+    fn replacing_an_existing_item_needs_confirmation() {
+        let mut current = Manifest::empty(Path::new("D:/tmp/arca"), "Test");
+        current.items.push(item("a", "a", 1.0));
+        let body = json!({
+            "action": "upsert",
+            "item": {
+                "id": "a",
+                "kind": "model",
+                "repo": "demo/model",
+                "target": "a",
+                "size_gb": 2.0
+            }
+        });
+        let (candidate, action, ids) = prepare(&current, &body).unwrap();
+        assert_eq!(action, "upsert");
+        let existing = ids
+            .first()
+            .and_then(|id| current.items.iter().find(|entry| &entry.id == id));
+        assert!(existing.is_some());
+        assert!(!replacement_confirmed(&json!({}), existing));
+        assert!(!replacement_confirmed(
+            &json!({ "confirm_replace": false }),
+            existing
+        ));
+        assert!(replacement_confirmed(
+            &json!({ "confirm_replace": true }),
+            existing
+        ));
+        assert!(replacement_confirmed(&json!({}), None));
+        assert_eq!(candidate.items.len(), 1);
     }
 
     #[test]

@@ -161,9 +161,11 @@ jobs use them. If you use both CLI and admin downloads, set both places.
 Sharing has an additive, optional `[sharing]` block. It is disabled by default
 and is not required to archive or serve models. Enabling an item and starting a
 session are separate explicit actions; no listener or discovery traffic starts
-before both. Keys, discovery, reachability, limits and the licence gate are
-documented in [SHARING.md](SHARING.md#configuration). The token and volume rules
-above still apply.
+before both. A persisted global switch in `state/sharing.json` is a third
+permission and is off by default; a schema 1 file upgrades fail-closed. Keys,
+discovery, reachability, limits and the licence gate are documented in
+[SHARING.md](SHARING.md#configuration). The token and volume rules above still
+apply.
 
 ## [[volumes]]
 
@@ -196,7 +198,8 @@ read_only = true
 Restart Arca after changing the configuration. If a volume root is unavailable
 when the index is rebuilt, it contributes no items to that catalog. If a volume
 disappears after indexing, file requests fail until it is reconnected and the
-index is rebuilt.
+index is rebuilt. Planning, import, manifest and download routes refuse an
+unavailable root instead of treating it as an empty archive.
 
 ### Read-only volumes
 
@@ -408,6 +411,7 @@ state/
   control.json       providers, tasks, admin engine settings, docs settings, sources
   jobs.json          persistent job queue
   curation.json      approved curation overlay
+  sharing.json       sharing schema 2: global switch, opt-ins, pause and licence acknowledgements
   server.lock        single-instance lock
   logs/              job logs
   proposals/
@@ -484,8 +488,25 @@ nothing in the adopted root. Restart to load it. Set `read_only = false` (or use
 
 ### Add another volume
 
+From the console, use **Admin → Volumes & sources → Add volume**:
+
+1. Choose **New volume** for an empty disk or folder, or **Adopt existing
+   archive** for a folder that already has `manifest.json`.
+2. Browse to an absolute local path or a UNC share, then run **Check folder**.
+   The dry run validates the path, rejects duplicates and nested volumes, checks
+   write access and, for adoption, validates the manifest.
+3. Save. Arca validates the complete candidate through the normal loader, writes
+   a timestamped backup of `arca.toml`, replaces the file atomically and guards
+   the write with the file SHA-256.
+4. Read the restart prompt: the running server keeps its previous configuration.
+   Stop and start `arcad`, then reload the page.
+
+A new volume receives `manifest.json` and the `00_meta\` layout and is writable.
+An adopted archive starts read-only; confirm that no other process writes to it
+before enabling writes from the volume card. To add the block by hand instead:
+
 1. Stop the server.
-2. Add a `[[volumes]]` block with a unique `id` and a `root`.
+2. Add a `[[volumes]]` block with a unique `id` and an absolute `root`.
 3. Restart the server.
 4. Optionally set `read_only = true` for a volume that should only be served.
 
@@ -495,6 +516,11 @@ id = "cold"
 root = 'E:\arca-cold'
 read_only = true
 ```
+
+The same rules apply to a NAS or shared folder: use the UNC path
+(`\\server\share\arca`), mount it with the operating system account that runs
+`arcad`, and do not store SMB credentials in `arca.toml`. Windows verbatim
+prefixes (`\\?\` and `\\?\UNC\`) are accepted and stripped from the stored path.
 
 ### Move a volume
 

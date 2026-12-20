@@ -5,7 +5,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SHARING_STATE_SCHEMA: u32 = 1;
+pub const SHARING_STATE_SCHEMA: u32 = 2;
 pub const DEFAULT_ITEM_MODE: &str = "auto";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +77,11 @@ fn default_item_mode() -> String {
 pub struct SharingState {
     #[serde(default = "default_schema")]
     pub schema: u32,
+    /// Global permission for every P2P action. This is intentionally separate
+    /// from per-item opt-in: an opted-in item still cannot start when the
+    /// master switch is off.
     #[serde(default)]
-    pub enabled: bool,
+    pub master_enabled: bool,
     #[serde(default)]
     pub items: Vec<SharingItem>,
 }
@@ -91,7 +94,7 @@ impl Default for SharingState {
     fn default() -> Self {
         Self {
             schema: SHARING_STATE_SCHEMA,
-            enabled: false,
+            master_enabled: false,
             items: Vec::new(),
         }
     }
@@ -112,7 +115,13 @@ impl SharingState {
         let raw = raw.trim_start_matches('\u{feff}');
         let mut state: Self = serde_json::from_str(raw)
             .with_context(|| format!("invalid sharing state: {}", path.display()))?;
-        if state.schema != SHARING_STATE_SCHEMA {
+        if state.schema == 1 {
+            // Schema 1 stored a sticky `enabled` flag that was set by the first
+            // item opt-in and never cleared. It is not a trustworthy master
+            // switch, so upgrade fail-closed: items are preserved, P2P is off.
+            state.schema = SHARING_STATE_SCHEMA;
+            state.master_enabled = false;
+        } else if state.schema != SHARING_STATE_SCHEMA {
             anyhow::bail!(
                 "unsupported sharing state schema {} (expected {})",
                 state.schema,
@@ -145,6 +154,10 @@ impl SharingState {
         self.item(id).map(|item| item.enabled).unwrap_or(false)
     }
 
+    pub fn set_master(&mut self, enabled: bool) {
+        self.master_enabled = enabled;
+    }
+
     pub fn enable(&mut self, id: &str, mode: ItemMode) -> Result<()> {
         let id = id.trim();
         if id.is_empty() {
@@ -167,7 +180,6 @@ impl SharingState {
         item.enabled = true;
         item.mode = mode.as_str().to_string();
         item.paused = false;
-        self.enabled = true;
         Ok(())
     }
 
@@ -230,21 +242,33 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_disabled_and_writes_atomically() {
+    fn defaults_to_off_and_writes_atomically() {
         let dir = temp_dir("defaults");
         let state = SharingState::load(&dir).unwrap();
-        assert!(!state.enabled);
+        assert!(!state.master_enabled);
         assert!(state.items.is_empty());
 
         let mut state = state;
         state.enable("demo", ItemMode::Seed).unwrap();
         state.save(&dir).unwrap();
         let reloaded = SharingState::load(&dir).unwrap();
-        assert!(reloaded.enabled);
+        assert!(!reloaded.master_enabled);
         assert!(reloaded.is_enabled("demo"));
         assert_eq!(reloaded.item("demo").unwrap().mode, "seed");
         assert_eq!(reloaded.schema, SHARING_STATE_SCHEMA);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn master_switch_is_independent_from_item_opt_in() {
+        let mut state = SharingState::default();
+        state.enable("demo", ItemMode::Auto).unwrap();
+        assert!(!state.master_enabled);
+        state.set_master(true);
+        assert!(state.master_enabled);
+        state.disable("demo");
+        assert!(state.master_enabled);
+        assert!(!state.is_enabled("demo"));
     }
 
     #[test]
@@ -298,6 +322,8 @@ mod tests {
         let state = SharingState::load(&dir).unwrap();
         assert_eq!(state.items.len(), 1);
         assert!(state.is_enabled("a"));
+        assert!(!state.master_enabled);
+        assert_eq!(state.schema, SHARING_STATE_SCHEMA);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -326,6 +352,8 @@ mod tests {
         .unwrap();
         let loaded = SharingState::load(&legacy).unwrap();
         assert!(loaded.item("demo").unwrap().license_ack.is_none());
+        assert!(!loaded.master_enabled);
+        assert!(loaded.is_enabled("demo"));
         let _ = std::fs::remove_dir_all(&legacy);
     }
 

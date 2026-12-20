@@ -209,6 +209,13 @@ docker run --rm --network none \
     -v "$BASE:$BASE" \
     -w "$BASE" \
     --entrypoint /usr/local/bin/arcad "$ARCA_IMAGE" \
+    --config "$ARCA_CONFIG" share on >/dev/null
+docker run --rm --network none \
+    -u "$(id -u):$(id -g)" \
+    -v "$ARCAD:/usr/local/bin/arcad:ro" \
+    -v "$BASE:$BASE" \
+    -w "$BASE" \
+    --entrypoint /usr/local/bin/arcad "$ARCA_IMAGE" \
     --config "$ARCA_CONFIG" share enable demo --mode seed >/dev/null
 docker run -d --name "$ARCA_CONTAINER" --network "$NETWORK" \
     -u "$(id -u):$(id -g)" \

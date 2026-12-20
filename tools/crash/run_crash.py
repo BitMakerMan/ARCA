@@ -738,6 +738,14 @@ def run_download_scenario(arcad, scenario, workdir, log, args):
         30,
         log=log,
     )
+    # A session start and a metadata download both require the persisted global
+    # switch, exactly like the Sharing tab toggle.
+    for config_path in (seed_config, leech_config):
+        run_cmd(
+            [arcad, "--config", config_path, "share", "on"],
+            30,
+            log=log,
+        )
     seed_proc = None
     seed_log = None
     leech_proc = None
@@ -936,7 +944,7 @@ def run_download_scenario(arcad, scenario, workdir, log, args):
             invariants["no_path_escape"] and not final_state["partial_outside_item_root"]
         )
         code, status_text = share_status(arcad, leech_config)
-        invariants["restart_healthy"] = code == 0 and "Sharing:" in status_text
+        invariants["restart_healthy"] = code == 0 and "Global:" in status_text
         log.write(status_text.strip())
         log.write(
             "completion verified: %d files, %d pieces, %d bytes"
@@ -1030,6 +1038,30 @@ class MappingContext:
             sanitize(config_text), encoding="utf-8"
         )
         self.log.section("enable seed item")
+        docker(
+            [
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-u",
+                "%d:%d" % (os.getuid(), os.getgid()),
+                "-v",
+                "%s:/usr/local/bin/arcad:ro" % self.arcad,
+                "-v",
+                "%s:%s" % (self.workdir, self.workdir),
+                "-w",
+                str(self.workdir),
+                "--entrypoint",
+                "/usr/local/bin/arcad",
+                self.image,
+                "--config",
+                str(self.config),
+                "share",
+                "on",
+            ],
+            log=self.log,
+        )
         docker(
             [
                 "run",
@@ -1316,7 +1348,7 @@ def run_mapping_scenario(arcad, scenario, workdir, log, args):
         )
         invariants["lock_and_pieces_verify"] = True
         code, status_text = ctx.status()
-        invariants["restart_healthy"] = code == 0 and "Sharing:" in status_text
+        invariants["restart_healthy"] = code == 0 and "Global:" in status_text
         log.write(status_text.strip())
         log.write(
             "mapping removed and port refuses connections; seed verified: %d files, %d pieces"

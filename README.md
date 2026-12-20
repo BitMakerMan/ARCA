@@ -1,7 +1,7 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.3.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.4.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -193,6 +193,9 @@ volume, Arca prefers the complete copy; ties go to the volume listed first in
 
 A volume can be marked `read_only = true`. Arca indexes and serves it but
 refuses downloads, imports, and manifest changes until writes are enabled.
+**Admin → Volumes & sources → Add volume** creates a new empty volume or adopts
+an existing archive after a read-only check; the configuration write is backed
+up, hash-guarded and requires an `arcad` restart.
 
 ### Public plane
 
@@ -206,8 +209,8 @@ other public routes require `Authorization: Bearer <token>` or `?token=`.
 The admin console lives in the same web UI but has its own authentication. It
 is available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
 non-loopback bind and no admin token, the admin plane is disabled. Its tabs
-cover overview, add & download, planning, import, engines, jobs, proposals,
-documentation, sharing, and local sources.
+cover overview, add & download, the manifest editor, plan & operations, sharing,
+import, volumes & sources, engines, jobs, and docs & proposals.
 
 ### Documentation pipeline
 
@@ -341,8 +344,9 @@ section adds:
   inspect commit, licence and size, review the manifest diff and budget, then add
   the item and optionally queue the download. Bulk JSON imports remain under
   Manifest.
-- **Manifest**: add, edit, or retire manifest items with a field-by-field diff,
-  HF metadata inspection, budget and space checks, manifest backup, and audit.
+- **Manifest editor**: add, edit, or retire manifest items with a field-by-field
+  diff, HF metadata inspection, budget and space checks, manifest backup, and
+  audit. An upsert that would replace an existing item asks for confirmation.
 - **Plan & operations**: preview the `arcad plan` selection for a tier, kind,
   category, or explicit IDs, inspect free space and budget, then queue download
   or verification for exactly those items. Force, git update, and SHA256
@@ -358,14 +362,17 @@ section adds:
 - **Jobs**: a live queue with byte and file progress for download, verify,
   index, documentation, and import jobs, plus pause, resume, cancel, retry, and
   logs.
-- **Proposals**: staged documentation proposals; approve or reject.
-- **Documentation**: per-item documentation status and generation.
-- **Sharing**: opt in per item, start, pause, resume, stop or cancel sessions,
-  backfill piece metainfo, download a fresh item from a magnet link or info hash,
-  edit the `[sharing]` configuration with a backup and restart hint, and inspect
-  live counters, reachability and bounded peer/endpoint detail.
-- **Sources**: read-only scans of local folders and Arca archives, with
-  selectable archive items and draft suggestions for bulk import.
+- **Docs & proposals**: per-item documentation status and generation beside the
+  staged proposals; approve or reject each language separately.
+- **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
+  opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
+  metainfo, download a fresh item from a magnet link or info hash, edit the
+  `[sharing]` configuration with a backup and restart hint, and inspect live
+  counters, reachability and bounded peer/endpoint detail. The header shows a
+  **P2P** chip only while the global switch is on.
+- **Volumes & sources**: add, adopt and inspect volumes; toggle a volume between
+  writable and read-only; run read-only scans of local folders and Arca archives,
+  with selectable archive items and draft suggestions for bulk import.
 
 ## Hugging Face compatibility
 
@@ -437,7 +444,7 @@ to start a portable instance. On Windows the binary uses the static CRT and
 does not require the Visual C++ Redistributable. On Linux, use the installer
 above so the service, paths and permissions are created correctly.
 
-Linux and Raspberry Pi packaging is included in 0.3.0; recorded
+Linux and Raspberry Pi packaging is included in 0.4.0; recorded
 validation is in [docs/VALIDATION.md](docs/VALIDATION.md) and the remaining
 release gates are in [RELEASE.md](RELEASE.md). Docker packaging and a Windows
 service installer remain on the roadmap.
@@ -456,7 +463,7 @@ service installer remain on the roadmap.
 | [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
 | [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.3.0, operator surface and known limitations |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.4.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -464,7 +471,7 @@ service installer remain on the roadmap.
 
 ## Status and roadmap
 
-The current release is **0.3.0**. It includes the empty-start portable layout,
+The current release is **0.4.0**. It includes the empty-start portable layout,
 manifest and lock contracts, native Hugging Face downloads, local import and
 archive adoption, bulk import from a read-only source scan, multi-volume
 serving, the Hugging Face-compatible API, the read-only public server, the
@@ -472,21 +479,26 @@ admin console, job queue, documentation pipeline, the folder browser, Linux and
 Raspberry Pi systemd packaging, and an opt-in sharing runtime with
 manifest-based redistribution guardrails.
 
-The **0.3.0** line adds the guided **Add & download** wizard, completed sharing
-administration (a `[sharing]` configuration editor, magnet/info-hash download,
-per-item backfill, persisted pause and bounded peer detail), and a full
-Italian/English interface switch with bilingual generated documentation and
-per-language review. English remains the default, existing English-only
-documents stay readable, and the public API falls back safely when a variant is
-missing. The version decision is recorded in [RELEASE.md](RELEASE.md).
+The **0.4.0** line focuses on operator safety. Volumes can be checked, created,
+adopted and switched between writable and read-only from the console, with a
+base-hash guard, a configuration backup and an explicit restart prompt.
+Peer-to-peer sharing gains a persisted global switch, off by default, that gates
+every start, resume, metadata fetch and discovery path; the header shows **P2P**
+only while it is on. The **Add & download** wizard uses deterministic ids and targets,
+confirms replacements and keeps review before apply. Confirmations are styled
+dialogs, feedback uses toasts, and the new surfaces are translated in English
+and Italian. Sharing state upgrades to schema 2 **fail-closed**: opt-ins are
+kept, but an operator must run `arcad share on` or use the Sharing tab to resume
+sharing. The version decision is recorded in [RELEASE.md](RELEASE.md).
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): the 0.3.0 Windows E2E and browser run,
-plus the earlier Linux x86_64, Docker interoperability, crash-recovery and native
-arm64 smoke records. The physical Raspberry Pi, 10 TB disk, power-loss, restore
-and 72-hour soak gates remain open and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.4.0 Windows E2E and browser run
+plus the full Rust suite, and the earlier Linux x86_64, Docker interoperability,
+crash-recovery, native arm64 smoke and 0.3.0 network-flow records. The physical
+Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak gates remain open
+and are not claimed.
 
 Not implemented yet:
 

@@ -154,6 +154,7 @@ PY
 
 log ""
 log "=== Direction A1 (transport): qBittorrent downloads an Arca-shared item ==="
+"$ARCAD" --config "$BASE/seed/arca.toml" share on >/dev/null
 "$ARCAD" --config "$BASE/seed/arca.toml" share enable demo --mode seed >/dev/null
 "$ARCAD" --config "$BASE/seed/arca.toml" share start --id demo > "$BASE/seed.log" 2>&1 &
 SEED_PID=$!
@@ -216,6 +217,7 @@ qbt_add_torrent "/downloads/b"
 wait_progress || fail "qBittorrent did not finish checking the seed data"
 
 rm -f "$BASE/down/archive/01_modelli/demo/"* 2>/dev/null || true
+"$ARCAD" --config "$BASE/down/arca.toml" share on >/dev/null
 "$ARCAD" --config "$BASE/down/arca.toml" share enable demo --mode download >/dev/null
 "$ARCAD" --config "$BASE/down/arca.toml" share start --id demo > "$BASE/down.log" 2>&1 &
 DOWN_PID=$!

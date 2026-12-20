@@ -260,6 +260,15 @@ impl JobManager {
         self.sharing.download_metadata(input, id, target).await
     }
 
+    pub async fn sharing_set_master(
+        &self,
+        enabled: bool,
+    ) -> Result<crate::sharing::manager::StopReport> {
+        self.sharing
+            .set_master(enabled, Duration::from_secs(5))
+            .await
+    }
+
     pub async fn sharing_start(&self, requested: Option<Vec<String>>) -> Result<Vec<ShareStart>> {
         let ids = match requested.clone() {
             Some(ids) if !ids.is_empty() => ids,
@@ -643,11 +652,16 @@ impl JobManager {
         if self.config.volume(&volume).is_none() {
             return Outcome::Failed(format!("volume {volume} not configured"));
         }
-        if download {
-            if let Some(volume_cfg) = self.config.volume(&volume) {
-                if volume_cfg.read_only {
-                    return Outcome::Failed(format!("volume {} is read-only", volume_cfg.id));
-                }
+        if let Some(volume_cfg) = self.config.volume(&volume) {
+            if !volume_cfg.root.is_dir() {
+                return Outcome::Failed(format!(
+                    "volume {} is not available: {} is not a directory",
+                    volume_cfg.id,
+                    volume_cfg.root.display()
+                ));
+            }
+            if download && volume_cfg.read_only {
+                return Outcome::Failed(format!("volume {} is read-only", volume_cfg.id));
             }
         }
         let log_path = PathBuf::from(&job.log_path);

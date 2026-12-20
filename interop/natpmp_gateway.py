@@ -141,14 +141,19 @@ class Gateway:
         return response
 
     def remove_mapping(self, external):
-        forward = None
         with self.lock:
-            forward = self.mappings.pop(external, None)
-            if forward is not None:
+            forward = self.mappings.get(external)
+        if forward is not None:
+            # Close the listener before the mapping leaves the dictionary.
+            # Forward.serve() saves the state file as it copies bytes, and the
+            # acceptance script treats that file as the source of truth: it
+            # must never report a port as removed while the port still accepts
+            # connections.
+            forward.stop()
+        with self.lock:
+            if self.mappings.pop(external, None) is not None:
                 self.deletes += 1
                 print(f"gateway: removed port {external}", flush=True)
-        if forward is not None:
-            forward.stop()
         self.save()
 
     def external_response(self):

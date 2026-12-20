@@ -480,6 +480,8 @@ status, and index totals. It does not write to the archive.
 ## share
 
 ```text
+arcad.exe share on
+arcad.exe share off
 arcad.exe share enable <ID> [--mode auto|seed|download] [--accept-license-risk]
 arcad.exe share disable <ID>
 arcad.exe share status
@@ -491,14 +493,18 @@ arcad.exe share cleanup [--id <ID,...>]
 arcad.exe share download <INFO_HASH|MAGNET> --id <ID> --target <PATH>
 ```
 
-Sharing is opt-in, per item and disabled by default. `enable` only records the
-choice in `state/sharing.json`; it does not start a listener, discovery or any
-network traffic. A foreground `start` owns the sessions until `Ctrl+C` or
-`share stop`. The public server remains read-only and sharing never starts with
-it. Configuration and protocol details are in [SHARING.md](SHARING.md).
+Sharing is opt-in, per item and disabled by default. Two permissions are
+required: the persisted global switch (`share on`) and a per-item opt-in
+(`share enable`). `enable` only records the choice in `state/sharing.json`; it
+does not start a listener, discovery or any network traffic. A foreground
+`start` owns the sessions until `Ctrl+C` or `share stop`. The public server
+remains read-only and sharing never starts with it. Configuration and protocol
+details are in [SHARING.md](SHARING.md).
 
 | Command | Meaning |
 |---|---|
+| `on` | Persist the global sharing switch on for the next process or foreground session. This is a permission only: it starts nothing. |
+| `off` | Persist the global switch off, then ask a foreground `share start` to stop. Opt-ins and partial data stay. |
 | `enable` | Persist an opt-in. `--mode auto` (default) seeds when a complete lock exists and downloads otherwise; `seed` and `download` force one direction. |
 | `disable` | Remove the opt-in and stop that item's runtime session. |
 | `status` | Show persisted opt-ins and counts-only runtime state. |
@@ -510,8 +516,12 @@ it. Configuration and protocol details are in [SHARING.md](SHARING.md).
 | `download` | Fetch metadata for a v1 info hash or magnet, verify it and download; this explicit command is the opt-in. |
 
 `--id` on `start`, `backfill`, `reprobe` and `cleanup` accepts a comma-separated
-list or repeated flags. `share start` exits non-zero when no session starts;
-`share backfill` exits non-zero when an item reports an error.
+list or repeated flags. `share start` exits non-zero when no session starts or
+when the global switch is off; `share backfill` exits non-zero when an item
+reports an error. A schema 1 state file upgrades fail-closed, so run `share on`
+once after upgrading before starting sessions. While `arcad serve` is running,
+change the switch in the Sharing tab or with `POST /api/admin/sharing/master`;
+the CLI and the server keep separate in-memory state.
 
 ### Licence and redistribution gate
 
@@ -533,7 +543,8 @@ contract, including `409 license_ack_required` and `409 sharing_blocked`, is in
 [SHARING.md](SHARING.md#license-and-redistribution-policy).
 
 ```powershell
-.\arcad.exe share enable demo --mode auto
+.\arcad.exe --config .\config\arca.toml share on
+.\arcad.exe --config .\config\arca.toml share enable demo --mode auto
 .\arcad.exe --config .\config\arca.toml share start
 
 # Another terminal asks the foreground session to stop.

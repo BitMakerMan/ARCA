@@ -57,6 +57,9 @@
   const gateClose = $("#gateClose");
   const headerStatus = $("#headerStatus");
   const headerStatusText = $("#headerStatusText");
+  const headerP2P = $("#headerP2P");
+  const confirmDialog = $("#confirmDialog");
+  const volumeDialog = $("#volumeDialog");
 
   let token = readToken();
   let adminToken = readAdminToken();
@@ -119,7 +122,8 @@
         revision: "main",
         target: "",
         family: "",
-        category: "",
+        categoryPick: "",
+        categoryCustom: "",
         tier: "core",
         format: "",
         role: "",
@@ -139,6 +143,21 @@
       },
     },
     providerBusy: false,
+    volumeData: null,
+    volumeSha256: "",
+    volumeBusy: "",
+    volumeError: "",
+    volumeNotice: "",
+    volumeRestartPending: false,
+    volumeCheck: null,
+    volumeForm: {
+      mode: "new",
+      id: "",
+      root: "",
+      archive_name: "",
+      create: true,
+      read_only: false,
+    },
     jobs: [],
     summary: null,
     proposals: [],
@@ -466,6 +485,7 @@
     renderCatalog();
     renderVolumes();
     updateHeaderStatus();
+    loadSharingSummary();
   }
 
   function paintHealth() {
@@ -1245,7 +1265,10 @@
   }
 
   function isTrue(value) {
-    return value === true || value === "true";
+    if (value === true) return true;
+    if (typeof value !== "string") return false;
+    const text = value.trim().toLowerCase();
+    return text !== "" && text !== "false" && text !== "0" && text !== "no";
   }
 
   /* ------------------------------------------------------------------------
@@ -1481,7 +1504,13 @@
     const goto = target.closest("[data-admin-goto]");
     if (goto) {
       event.preventDefault();
+      const volumeId = goto.dataset.volumeDownload || "";
       switchAdminTab(goto.dataset.adminGoto);
+      if (volumeId) {
+        admin.download.volume = volumeId;
+        admin.download.form.volume = volumeId;
+        loadDownloadPlan(volumeId);
+      }
       return;
     }
     if (target.closest("[data-ops-preview]")) {
@@ -1615,7 +1644,13 @@
     }
     if (target.closest("[data-doc-generate-all]")) {
       event.preventDefault();
-      if (window.confirm(t("Generate documentation for all complete items in the selected languages?"))) generateDoc(null);
+      askConfirm({
+        title: "Generate documentation",
+        message: "Generate documentation for all complete items in the selected languages?",
+        confirmLabel: "Generate",
+      }).then(function (confirmed) {
+        if (confirmed) generateDoc(null);
+      });
       return;
     }
     const docOpen = target.closest("[data-doc-open]");
@@ -1628,6 +1663,37 @@
     if (sourceRemove) {
       event.preventDefault();
       removeSource(Number(sourceRemove.dataset.sourceRemove));
+      return;
+    }
+    if (target.closest("[data-volume-add]")) {
+      event.preventDefault();
+      openVolumeDialog();
+      return;
+    }
+    if (target.closest("[data-volume-close]")) {
+      event.preventDefault();
+      closeVolumeDialog();
+      return;
+    }
+    if (target.closest("[data-volume-browse]")) {
+      event.preventDefault();
+      openBrowseDialog("volume");
+      return;
+    }
+    if (target.closest("[data-volume-check]")) {
+      event.preventDefault();
+      checkVolumeFolder();
+      return;
+    }
+    if (target.closest("[data-volume-reload]")) {
+      event.preventDefault();
+      window.location.reload();
+      return;
+    }
+    const volumeToggle = target.closest("[data-volume-toggle]");
+    if (volumeToggle) {
+      event.preventDefault();
+      toggleVolumeReadOnly(volumeToggle.dataset.volumeToggle, volumeToggle.dataset.volumeReadOnly === "true");
       return;
     }
     if (target.closest("[data-import-browse]")) {
@@ -1755,6 +1821,11 @@
       addSource(event);
       return;
     }
+    if (event.target.id === "volumeForm") {
+      event.preventDefault();
+      addVolume();
+      return;
+    }
     if (event.target.id === "manifestForm") {
       previewManifestItem(event);
       return;
@@ -1814,6 +1885,10 @@
       admin.sharingDownloadTarget = event.target.value || "";
       return;
     }
+    if (event.target.closest("#volumeForm")) {
+      rememberVolumeField(event.target);
+      return;
+    }
     if (event.target.closest("#downloadForm")) {
       rememberDownloadField(event.target);
       return;
@@ -1850,6 +1925,14 @@
       admin.sharingMode = event.target.value || "auto";
       return;
     }
+    if (event.target.id === "sharingMaster") {
+      setSharingMaster(!!event.target.checked);
+      return;
+    }
+    if (event.target.closest("#volumeForm")) {
+      rememberVolumeField(event.target);
+      return;
+    }
     if (event.target.id === "manifestRepo") {
       normaliseManifestRepoField();
       markManifestDirty();
@@ -1868,6 +1951,16 @@
       if (event.target.id === "downloadKind") {
         admin.download.inspect = null;
         if (!String(admin.download.form.id || "").trim()) suggestDownloadIdentity();
+        refreshDownloadTarget();
+        return;
+      }
+      if (event.target.id === "downloadCategoryPick") {
+        refreshDownloadCategoryField();
+        refreshDownloadTarget();
+        return;
+      }
+      if (event.target.id === "downloadCategoryCustom") {
+        refreshDownloadTarget();
         return;
       }
       return;
@@ -2086,6 +2179,9 @@
       calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
+    if (admin.tab === "sources" && !admin.volumeBusy) {
+      calls.push(loadVolumeData(true, true));
+    }
     if (admin.tab === "plan") {
       if (!admin.planDirty && !admin.planPreview) {
         calls.push(reloadPlan(admin.planVolume));
@@ -2102,6 +2198,9 @@
     if (admin.tab === "docs") {
       calls.push(adminApi("/api/admin/docs").then(function (value) {
         admin.docs = Array.isArray(value.items) ? value.items : [];
+      }));
+      calls.push(adminApi("/api/admin/proposals").then(function (value) {
+        admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
       }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
@@ -2266,6 +2365,19 @@
       "</div>";
   }
 
+  async function loadVolumeData(silent, keepNotice) {
+    try {
+      const data = await adminApi("/api/admin/volumes");
+      admin.volumeData = data;
+      admin.volumeError = "";
+      return data;
+    } catch (err) {
+      admin.volumeError = (err && err.message) || "Volume list unavailable";
+      if (!silent) throw err;
+      return null;
+    }
+  }
+
   async function loadSharingSummary() {
     try {
       const value = await adminApi("/api/admin/sharing/status");
@@ -2278,6 +2390,8 @@
 
   function applySharingStatus(status) {
     admin.sharing = status || null;
+    const masterOn = !!(status && (status.master_enabled || status.enabled));
+    if (headerP2P) headerP2P.hidden = !masterOn;
     const map = Object.create(null);
     const pausedMap = Object.create(null);
     const items = status && Array.isArray(status.items) ? status.items : [];
@@ -2352,9 +2466,14 @@
   }
 
   async function reloadSharingSettings() {
-    if (admin.sharingSettingsDirty &&
-        !window.confirm(t("Discard the unsaved [sharing] changes and reload from disk?"))) {
-      return;
+    if (admin.sharingSettingsDirty) {
+      const confirmed = await askConfirm({
+        title: "Reload from disk?",
+        message: "Discard the unsaved [sharing] changes and reload from disk?",
+        confirmLabel: "Discard and reload",
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     admin.sharingSettingsDirty = false;
     admin.sharingSettingsError = "";
@@ -2459,7 +2578,8 @@
       revision: "main",
       target: "",
       family: "",
-      category: "",
+      categoryPick: "",
+      categoryCustom: "",
       tier: "core",
       format: "",
       role: "",
@@ -2523,7 +2643,9 @@
         const repo = parts[0] + "/" + parts[1];
         let revision = "";
         if (parts[2] === "tree" || parts[2] === "blob" || parts[2] === "resolve") {
-          revision = parts.slice(3).join("/");
+          // The revision is exactly the first segment after the verb. A file
+          // path (blob/main/model.gguf) must not become "main/model.gguf".
+          revision = parts[3] || "";
         }
         return { repo: repo, kind: kind, revision: revision, network: true, hf: true, git: false };
       }
@@ -2571,15 +2693,105 @@
     return slug.slice(0, 72).replace(/[^a-z0-9]+$/g, "") || "item";
   }
 
-  function downloadIdFor(repo, kind) {
-    const name = String(repo || "").split(/[\/:]/).filter(Boolean).pop() || "item";
-    return downloadSlug(name);
+  function downloadRepoParts(repo) {
+    let raw = String(repo || "").trim()
+      .replace(/^git@([^:]+):/i, "https://$1/")
+      .replace(/\.git$/i, "")
+      .replace(/[?#].*$/, "");
+    const parts = [];
+    if (/^[a-z]+:\/\//i.test(raw)) {
+      try {
+        const url = new URL(raw);
+        parts.push.apply(parts, url.pathname.split("/").filter(Boolean));
+      } catch (err) {
+        raw = raw.replace(/^[a-z]+:\/\//i, "");
+      }
+    }
+    if (!parts.length) {
+      raw.split("/").filter(Boolean).forEach(function (part) { parts.push(part); });
+    }
+    const tail = parts.length ? parts[parts.length - 1] : "";
+    const org = parts.length > 1 ? parts[parts.length - 2] : "";
+    return { org: org, tail: tail, repo: org ? org + "/" + tail : tail };
   }
 
-  function downloadTargetFor(id, kind) {
+  function downloadRepoKey(repo) {
+    return downloadRepoParts(repo).repo.toLowerCase();
+  }
+
+  function downloadIdFor(repo, kind) {
+    const parts = downloadRepoParts(repo);
+    return downloadSlug(parts.tail || parts.repo || "item");
+  }
+
+  function downloadManifestItems() {
+    const plan = admin.download.plan || {};
+    const manifest = plan.manifest || {};
+    return Array.isArray(manifest.items) ? manifest.items : [];
+  }
+
+  function downloadUniqueId(repo, kind) {
+    const base = downloadIdFor(repo, kind);
+    const items = downloadManifestItems();
+    const key = downloadRepoKey(repo);
+    const sameSource = items.filter(function (item) {
+      return item && item.repo && downloadRepoKey(item.repo) === key;
+    });
+    if (sameSource.length) return sameSource[0].id;
+    const used = Object.create(null);
+    items.forEach(function (item) { if (item && item.id) used[item.id] = true; });
+    if (!used[base]) return base;
+    const parts = downloadRepoParts(repo);
+    const stem = (parts.org ? parts.org + "-" : "") + parts.tail;
+    let candidate = downloadSlug(stem);
+    let suffix = 2;
+    while (used[candidate]) {
+      candidate = downloadSlug(stem + "-" + suffix);
+      suffix += 1;
+    }
+    return candidate;
+  }
+
+  function downloadCategoryFor(item) {
+    if (!item) return "";
+    const declared = String(item.category || "").trim();
+    if (declared) return declared;
+    const match = /^01_modelli\/([^/]+)\/[^/]+$/.exec(String(item.target || ""));
+    return match ? match[1] : "";
+  }
+
+  function downloadCategories() {
+    const seen = Object.create(null);
+    downloadManifestItems().forEach(function (item) {
+      if (!item || item.kind === "dataset" || item.kind === "git") return;
+      const category = downloadCategoryFor(item);
+      if (category) seen[category] = true;
+    });
+    return Object.keys(seen).sort();
+  }
+
+  function selectedDownloadCategory(form) {
+    const pick = String(form.categoryPick || "").trim();
+    return pick === "__custom" ? String(form.categoryCustom || "").trim() : pick;
+  }
+
+  function cleanDownloadCategory(value) {
+    const category = String(value || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!category) return "";
+    const parts = category.split("/");
+    for (let i = 0; i < parts.length; i++) {
+      if (!/^[A-Za-z0-9._-]+$/.test(parts[i]) || parts[i] === "." || parts[i] === "..") {
+        return null;
+      }
+    }
+    return category;
+  }
+
+  function downloadTargetFor(id, kind, category) {
     if (kind === "git") return "03_software/" + id;
     if (kind === "dataset") return "02_dataset/" + id;
-    return "01_modelli/01_llm/" + id;
+    const clean = String(category || "").trim().replace(/^\/+|\/+$/g, "");
+    return "01_modelli/" + (clean ? clean + "/" : "") + id;
   }
 
   function suggestDownloadIdentity() {
@@ -2588,8 +2800,9 @@
     if (parsed.error || !parsed.repo) return;
     const kind = parsed.kind === "git" ? "git" :
       (form.kind === "auto" ? (parsed.kind || "model") : form.kind);
-    const id = downloadIdFor(parsed.repo, kind);
-    const target = downloadTargetFor(id, kind);
+    const id = downloadUniqueId(parsed.repo, kind);
+    const category = selectedDownloadCategory(form);
+    const target = downloadTargetFor(id, kind, category);
     const previousId = admin.download.autoId;
     const previousTarget = admin.download.autoTarget;
     if (!String(form.id || "").trim() || form.id === previousId) {
@@ -2618,16 +2831,26 @@
       admin.download.error = parsed.error;
       return false;
     }
-    if (!parsed.repo) return true;
+    if (!parsed.repo) {
+      if (!String(form.source || "").trim()) {
+        if (!form.id || form.id === admin.download.autoId) form.id = "";
+        if (!form.target || form.target === admin.download.autoTarget) form.target = "";
+        admin.download.autoId = "";
+        admin.download.autoTarget = "";
+        admin.download.lastSource = "";
+        admin.download.inspect = null;
+      }
+      admin.download.error = "";
+      return true;
+    }
     const source = String(form.source || "").trim();
     const changed = source !== admin.download.lastSource;
     admin.download.lastSource = source;
     form.repo = parsed.repo;
     setDownloadField("downloadRepo", parsed.repo);
     if (changed) {
-      // A new source is a new intent: never keep a revision picked for the
-      // previous repository. An empty value falls back to the default branch
-      // when the item is built.
+      // A new source is a new intent: never keep a revision, gated flag or
+      // size/licence estimate picked for the previous repository.
       form.revision = parsed.revision || "";
       setDownloadField("downloadRevision", form.revision);
       if (parsed.kind) {
@@ -2635,7 +2858,19 @@
         const field = $("#downloadKind");
         if (field) field.value = parsed.kind;
       }
+      form.gated = false;
+      form.size_gb = "";
+      form.license = "";
+      form.format = "";
+      const gated = $("#downloadGated");
+      if (gated) gated.checked = false;
+      setDownloadField("downloadSize", "");
+      setDownloadField("downloadLicense", "");
+      setDownloadField("downloadFormat", "");
       admin.download.inspect = null;
+      admin.download.preview = null;
+      admin.download.pending = null;
+      admin.download.stale = false;
     }
     admin.download.error = "";
     suggestDownloadIdentity();
@@ -2690,6 +2925,38 @@
     }
   }
 
+  function refreshDownloadCategoryField() {
+    const form = admin.download.form;
+    const field = $("#downloadCategoryCustomField");
+    if (field) field.hidden = String(form.categoryPick || "") !== "__custom";
+  }
+
+  function refreshDownloadTarget() {
+    const form = admin.download.form;
+    const category = cleanDownloadCategory(selectedDownloadCategory(form));
+    if (category === null) return;
+    const parsed = downloadSourceParts(form.source, form.kind);
+    let kind = String(form.kind || "auto");
+    if (parsed.git) kind = "git";
+    else if (kind === "auto") kind = parsed.kind || "model";
+    if (kind !== "git" && kind !== "dataset" && kind !== "model") kind = "model";
+    let id = String(form.id || "").trim();
+    if (!id || id === admin.download.autoId) {
+      id = downloadUniqueId(parsed.repo || form.repo, kind);
+      form.id = id;
+      const idField = $("#downloadId");
+      if (idField) idField.value = id;
+    }
+    const target = downloadTargetFor(id, kind, category);
+    if (!String(form.target || "").trim() || form.target === admin.download.autoTarget) {
+      form.target = target;
+      admin.download.autoTarget = target;
+      const field = $("#downloadTarget");
+      if (field) field.value = target;
+    }
+    markDownloadStale();
+  }
+
   function markDownloadStale() {
     if (!admin.download.preview && !admin.download.pending) return;
     admin.download.stale = true;
@@ -2712,13 +2979,29 @@
     if (kind !== "git" && repo.indexOf("/") === -1) {
       return { error: "A Hugging Face repository must use the org/model form." };
     }
-    const autoId = downloadIdFor(repo, kind);
-    const autoTarget = downloadTargetFor(autoId, kind);
+    const category = cleanDownloadCategory(selectedDownloadCategory(form));
+    if (category === null) {
+      return { error: "Category may only contain letters, numbers, dot, hyphen, underscore or path separators." };
+    }
+    const autoId = downloadUniqueId(repo, kind);
+    const autoTarget = downloadTargetFor(autoId, kind, category);
     let id = String(form.id || "").trim();
     let target = String(form.target || "").trim();
-    if (!id) id = autoId;
-    if (!target) target = downloadTargetFor(id, kind);
+    if (!id || id === admin.download.autoId) id = autoId;
+    if (!target || target === admin.download.autoTarget) target = downloadTargetFor(id, kind, category);
     if (!id || !target) return { error: "Enter an item id and a target folder." };
+    const existing = downloadManifestItems().find(function (item) { return item && item.id === id; });
+    if (existing && (!existing.repo || downloadRepoKey(existing.repo) !== downloadRepoKey(repo))) {
+      return {
+        error: "Item id " + id + " already belongs to " + (existing.repo || "another item") +
+          ". Choose a different id or edit the existing entry in the manifest.",
+        conflictId: id,
+      };
+    }
+    if (/^([A-Za-z]:[\\/]|[\\/])/.test(target) ||
+        target.split(/[\\/]/).some(function (part) { return part === ".."; })) {
+      return { error: "The target folder must stay inside the volume: use a relative path without '..'." };
+    }
     const item = {
       id: id,
       kind: kind,
@@ -2727,13 +3010,13 @@
         (String(form.revision || "").trim() || parsed.revision || "main"),
       target: target,
       family: String(form.family || "").trim(),
-      category: String(form.category || "").trim(),
+      category: category,
       tier: String(form.tier || "core"),
       format: String(form.format || "").trim(),
       role: String(form.role || "").trim(),
       size_gb: Math.max(0, Number(form.size_gb) || 0),
       license: String(form.license || "").trim(),
-      gated: !!form.gated,
+      gated: isTrue(form.gated),
       redistributable: !!form.redistributable,
       notes: String(form.notes || "").trim(),
       tags: splitManifestList(form.tags),
@@ -2787,6 +3070,34 @@
     }
   }
 
+  function applyDownloadInspectInfo(info) {
+    if (!info) return;
+    const form = admin.download.form;
+    if (info.repo) {
+      form.repo = info.repo;
+      setDownloadField("downloadRepo", info.repo);
+    }
+    if (info.kind) {
+      form.kind = info.kind === "git" ? "git" : info.kind;
+      setDownloadField("downloadKind", form.kind);
+    }
+    if (info.revision_requested) {
+      form.revision = info.revision_requested;
+      setDownloadField("downloadRevision", info.revision_requested);
+    }
+    if (info.license && !String(form.license || "").trim()) {
+      form.license = info.license;
+      setDownloadField("downloadLicense", info.license);
+    }
+    form.gated = isTrue(info.gated);
+    const gated = $("#downloadGated");
+    if (gated) gated.checked = form.gated;
+    if (info.suggested_size_gb != null && !String(form.size_gb || "").trim()) {
+      form.size_gb = info.suggested_size_gb;
+      setDownloadField("downloadSize", info.suggested_size_gb);
+    }
+  }
+
   async function inspectDownload() {
     if (admin.download.busy) return;
     syncDownloadForm();
@@ -2827,27 +3138,7 @@
         });
       }
       admin.download.inspect = info;
-      if (info && info.repo) {
-        form.repo = info.repo;
-        setDownloadField("downloadRepo", info.repo);
-      }
-      if (info && info.kind) {
-        form.kind = info.kind === "git" ? "git" : info.kind;
-        setDownloadField("downloadKind", form.kind);
-      }
-      if (info && info.revision_requested) {
-        form.revision = info.revision_requested;
-        setDownloadField("downloadRevision", info.revision_requested);
-      }
-      if (info && info.license && !String(form.license || "").trim()) {
-        form.license = info.license;
-        setDownloadField("downloadLicense", info.license);
-      }
-      if (info && info.gated != null) form.gated = !!info.gated;
-      if (info && info.suggested_size_gb != null && !String(form.size_gb || "").trim()) {
-        form.size_gb = info.suggested_size_gb;
-        setDownloadField("downloadSize", info.suggested_size_gb);
-      }
+      applyDownloadInspectInfo(info);
       suggestDownloadIdentity();
       admin.download.notice = info && info.network
         ? "Source inspected at commit " + (info.commit ? info.commit.slice(0, 12) : "unknown") + "."
@@ -2898,16 +3189,35 @@
     admin.download.stale = false;
     renderAdmin();
     try {
+      let item = built.item;
+      const inspected = admin.download.inspect;
+      if (item.kind !== "git" &&
+          (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo))) {
+        try {
+          const info = await adminApi("/api/admin/manifest/inspect", {
+            method: "POST",
+            body: { volume: volume, item: item },
+          });
+          admin.download.inspect = info;
+          applyDownloadInspectInfo(info);
+          const rebuilt = downloadItemFromForm(true);
+          if (!rebuilt.error) item = rebuilt.item;
+        } catch (inspectErr) {
+          admin.download.inspect = null;
+        }
+      }
       const preview = await adminApi("/api/admin/manifest/preview", {
         method: "POST",
-        body: { volume: volume, action: "upsert", item: built.item },
+        body: { volume: volume, action: "upsert", item: item },
       });
       admin.download.preview = preview;
-      admin.download.pending = { volume: volume, action: "upsert", item: built.item };
+      admin.download.pending = { volume: volume, action: "upsert", item: item };
       admin.download.stale = false;
       admin.download.error = preview && preview.ok ? "" : "The preview found problems: fix them and review again.";
       if (preview && preview.ok) {
-        admin.download.notice = "Review ready: the manifest change is shown below. Nothing has been saved yet.";
+        admin.download.notice = preview.will_replace
+          ? "Review ready: this will update the existing item " + item.id + ". Nothing has been saved yet."
+          : "Review ready: the manifest change is shown below. Nothing has been saved yet.";
       }
     } catch (err) {
       admin.download.preview = null;
@@ -2939,6 +3249,17 @@
       renderAdmin();
       return;
     }
+    if (preview.will_replace) {
+      const confirmed = await askConfirm({
+        title: "Replace the existing item?",
+        message: "Item " + itemId + " already exists on volume " + volume +
+          ". The manifest entry will be updated and the existing files stay on disk." +
+          "\n\nContinue?",
+        confirmLabel: "Replace item",
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     admin.download.busy = true;
     admin.download.error = "";
     admin.download.notice = "";
@@ -2947,7 +3268,10 @@
     try {
       await adminApi("/api/admin/manifest/apply", {
         method: "POST",
-        body: Object.assign({}, pending, { base_sha256: preview.base_sha256 }),
+        body: Object.assign({}, pending, {
+          base_sha256: preview.base_sha256,
+          confirm_replace: !!preview.will_replace,
+        }),
       });
       admin.download.preview = null;
       admin.download.pending = null;
@@ -2994,7 +3318,9 @@
         admin.download.preview = null;
         admin.download.pending = null;
         admin.download.stale = false;
-        admin.download.error = "The manifest changed on disk after the review: review again for a fresh preview.";
+        admin.download.error = err.data && err.data.error === "replace_required"
+          ? "The item already exists: review again and confirm the replacement."
+          : "The manifest changed on disk after the review: review again for a fresh preview.";
       } else {
         admin.download.error = (err && err.message) || "Cannot apply the manifest change";
       }
@@ -3004,11 +3330,16 @@
     }
   }
 
-  function resetDownload() {
+  async function resetDownload() {
     if (admin.download.busy) return;
-    if ((admin.download.preview || admin.download.pending) &&
-        !window.confirm(t("Discard this review and clear the form?"))) {
-      return;
+    if (admin.download.preview || admin.download.pending) {
+      const confirmed = await askConfirm({
+        title: "Clear the review?",
+        message: "Discard this review and clear the form?",
+        confirmLabel: "Discard review",
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     const volume = admin.download.volume;
     admin.download.form = blankDownloadForm(volume);
@@ -3054,6 +3385,7 @@
     const item = pending.item || {};
     const readOnly = !!(downloadVolumeInfo(pending.volume) && downloadVolumeInfo(pending.volume).read_only);
     const disabled = admin.download.busy || admin.download.stale || !preview.ok || readOnly;
+    const replacing = !!preview.will_replace;
     const changes = changed.map(function (entry) {
       const fields = (entry.fields || []).map(function (field) {
         return field.field + ": " + manifestValue(field.from) + " → " + manifestValue(field.to);
@@ -3076,17 +3408,22 @@
       "<div><dt>Volume</dt><dd>" + esc(pending.volume || "—") + "</dd></div>" +
       "<div><dt>Item</dt><dd><code>" + esc(item.id || "—") + "</code> · " + esc(item.kind || "model") + "</dd></div>" +
       "<div><dt>Repository</dt><dd>" + esc(item.repo || "—") + "</dd></div>" +
+      "<div><dt>Category</dt><dd>" + esc(item.category || "—") + "</dd></div>" +
       "<div><dt>Target</dt><dd><code>" + esc(item.target || "—") + "</code></dd></div>" +
       "<div><dt>Declared size</dt><dd>" + esc(item.size_gb == null ? "—" : item.size_gb + " GB") + "</dd></div>" +
       "<div><dt>License</dt><dd>" + esc(item.license || "not declared") + (item.gated ? " · gated" : "") + "</dd></div>" +
       "</dl>" +
+      (replacing ? '<div class="callout admin-notice"><strong>Existing item</strong><p>This review updates <code>' +
+        esc(item.id || "") + '</code> instead of creating a second entry. Existing files stay on disk.</p></div>' : "") +
       (added.length ? '<p class="panel-caption"><strong>Added:</strong> ' + esc(added.join(", ")) + "</p>" : "") +
       changes + selected +
       (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
       (warnings.length ? '<div class="callout admin-notice"><strong>Warnings</strong><p>' + esc(warnings.join(" · ")) + "</p></div>" : "") +
       '<div class="admin-actions">' +
-      '<button class="btn btn-primary" type="button" data-download-action="apply-run" data-download-apply' + (disabled ? " disabled" : "") + ">Add &amp; download</button>" +
-      '<button class="btn btn-ghost" type="button" data-download-action="apply-only" data-download-apply' + (disabled ? " disabled" : "") + ">Add only</button>" +
+      '<button class="btn btn-primary" type="button" data-download-action="apply-run" data-download-apply' + (disabled ? " disabled" : "") + ">" +
+        (replacing ? "Update &amp; download" : "Add &amp; download") + "</button>" +
+      '<button class="btn btn-ghost" type="button" data-download-action="apply-only" data-download-apply' + (disabled ? " disabled" : "") + ">" +
+        (replacing ? "Update list" : "Add to list") + "</button>" +
       '<button class="btn btn-ghost" type="button" data-download-action="reset">Cancel</button>' +
       "</div>" +
       (!preview.ok ? '<p class="panel-caption">Fix the errors above, then review again. Nothing was saved.</p>' : "") +
@@ -3115,7 +3452,20 @@
       return '<option value="' + value + '"' + (String(form.tier || "core") === value ? " selected" : "") + ">" +
         esc(value) + "</option>";
     };
+    const categories = downloadCategories();
+    const pick = String(form.categoryPick || "");
+    const categoryOptions = ['<option value="">No category</option>']
+      .concat(categories.map(function (category) {
+        return '<option value="' + esc(category) + '"' + (pick === category ? " selected" : "") + ">" +
+          esc(category) + "</option>";
+      }))
+      .concat(['<option value="__custom"' + (pick === "__custom" ? " selected" : "") + ">Custom…</option>"])
+      .join("");
     return '<form id="downloadForm" autocomplete="off">' +
+      (volumes.length ? "" :
+        '<div class="callout admin-notice"><strong>No volume configured</strong>' +
+        "<p>A download needs a writable volume. Add one now; arcad must be restarted before the volume appears here.</p>" +
+        '<button class="btn btn-primary btn-sm" type="button" data-volume-add>Add volume</button></div>') +
       '<div class="admin-form-grid">' +
       '<label class="field wide"><span>Source</span>' +
       '<input class="form-input" id="downloadSource" data-download-field="source" value="' + esc(form.source) +
@@ -3126,15 +3476,20 @@
       "</select></label>" +
       '<label class="field"><span>Item id</span><input class="form-input" id="downloadId" data-download-field="id" value="' +
       esc(form.id) + '" spellcheck="false" placeholder="qwen3-8b"></label>' +
+      '<label class="field"><span>Category</span><select class="form-input" id="downloadCategoryPick" data-download-field="categoryPick">' +
+      categoryOptions + "</select></label>" +
+      '<label class="field wide" id="downloadCategoryCustomField"' + (pick === "__custom" ? "" : " hidden") + '><span>Custom category</span>' +
+      '<input class="form-input" id="downloadCategoryCustom" data-download-field="categoryCustom" value="' + esc(form.categoryCustom) +
+      '" spellcheck="false" placeholder="vision"></label>' +
+      "</div>" +
+      '<details class="doc-details"><summary>Advanced fields</summary><div class="admin-form-grid">' +
       '<label class="field"><span>Revision</span><input class="form-input" id="downloadRevision" data-download-field="revision" value="' +
       esc(form.revision) + '" placeholder="main"></label>' +
       '<label class="field wide"><span>Repository</span><input class="form-input" id="downloadRepo" data-download-field="repo" value="' +
       esc(form.repo) + '" spellcheck="false" placeholder="Qwen/Qwen3-8B"></label>' +
       '<label class="field wide"><span>Target folder</span><input class="form-input" id="downloadTarget" data-download-field="target" value="' +
-      esc(form.target) + '" spellcheck="false" placeholder="01_modelli/01_llm/qwen3-8b"></label>' +
+      esc(form.target) + '" spellcheck="false" placeholder="01_modelli/qwen3-8b"></label>' +
       '<label class="field"><span>Family</span><input class="form-input" id="downloadFamily" data-download-field="family" value="' + esc(form.family) + '"></label>' +
-      '<label class="field"><span>Category</span><input class="form-input" id="downloadCategory" data-download-field="category" value="' +
-      esc(form.category) + '" placeholder="01_llm"></label>' +
       '<label class="field"><span>Tier</span><select class="form-input" id="downloadTier" data-download-field="tier">' +
       tierOption("core") + tierOption("extended") + tierOption("optional") + "</select></label>" +
       '<label class="field"><span>Size (GB)</span><input class="form-input" type="number" min="0" step="0.000001" id="downloadSize" data-download-field="size_gb" value="' +
@@ -3145,8 +3500,6 @@
       '<div class="field wide"><span>Flags</span>' +
       '<label class="checkline"><input type="checkbox" id="downloadGated" data-download-field="gated"' + (form.gated ? " checked" : "") + "> Gated repository</label>" +
       '<label class="checkline"><input type="checkbox" id="downloadRedistributable" data-download-field="redistributable"' + (form.redistributable ? " checked" : "") + "> Redistributable</label></div>" +
-      "</div>" +
-      '<details class="doc-details"><summary>Advanced fields</summary><div class="admin-form-grid">' +
       '<label class="field"><span>Role</span><input class="form-input" id="downloadRole" data-download-field="role" value="' + esc(form.role) + '"></label>' +
       '<label class="field"><span>Tags</span><input class="form-input" id="downloadTags" data-download-field="tags" value="' + esc(form.tags) + '" placeholder="chat, italian"></label>' +
       '<label class="field wide"><span>Notes</span><textarea class="form-input" id="downloadNotes" data-download-field="notes" rows="2">' + esc(form.notes) + "</textarea></label>" +
@@ -3163,10 +3516,9 @@
       "</div></details>" +
       '<div class="admin-actions">' +
       '<button class="btn btn-primary" type="submit"' + (admin.download.busy ? " disabled" : "") + ">Review &amp; add</button>" +
-      '<button class="btn btn-ghost" type="button" data-download-action="inspect"' + (admin.download.busy ? " disabled" : "") + ">Inspect source</button>" +
       '<button class="btn btn-ghost" type="button" data-download-action="reset"' + (admin.download.busy ? " disabled" : "") + ">Reset</button>" +
       "</div>" +
-      '<p class="form-note">Arca fetches only the metadata first. After the review it updates the manifest with a backup and an audit line, then queues a normal download job: locks, hashes, budgets and licences stay in force.</p>' +
+      '<p class="form-note">Arca fetches the repository metadata, builds a manifest preview and checks budget, licenses and locks. Nothing is written until you approve the review.</p>' +
       "</form>";
   }
 
@@ -3196,18 +3548,18 @@
     const manifestItems = (plan.manifest && plan.manifest.items) || [];
     const volume = plan.volume || {};
     return notice + jobHTML +
-      '<div class="admin-grid">' +
+      '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Add a model, dataset or repository</h2><span class="panel-note">' +
       esc(volume.id || "") + (volume.read_only ? " · read-only" : "") + "</span></div>" +
       '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then download. The JSON manifest box remains available under Manifest for bulk imports.</p>' +
       downloadFormHTML() +
       "</section>" +
       '<section class="panel"><div class="panel-head"><h2>How it works</h2><span class="panel-note">safe by default</span></div>' +
-      '<dl class="meta-list">' +
-      "<div><dt>1 · Inspect</dt><dd>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</dd></div>" +
-      "<div><dt>2 · Review</dt><dd>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</dd></div>" +
-      "<div><dt>3 · Download</dt><dd>A normal download job is queued on the chosen volume. The manifest edit keeps its backup and audit line.</dd></div>" +
-      "</dl>" +
+      '<ol class="steps-list">' +
+      '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</p></div></li>' +
+      '<li><span class="step-index">2</span><div><strong>Review</strong><p>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</p></div></li>' +
+      '<li><span class="step-index">3</span><div><strong>Download</strong><p>A normal download job is queued on the chosen volume. The manifest edit keeps its backup and audit line.</p></div></li>' +
+      "</ol>" +
       '<p class="panel-caption">Planned items: ' + fmtNum(manifestItems.length) + ". Use Manifest to edit or remove existing entries.</p></section>" +
       "</div>" +
       downloadInspectHTML() +
@@ -3248,11 +3600,56 @@
       esc(label) + "</button>";
   }
 
-  function sharingLink(action, id, label, danger, mode) {
+  function sharingLink(action, id, label, danger, mode, disabled) {
     return '<button class="link-btn' + (danger ? " danger" : "") + '" type="button" data-sharing-action="' +
       esc(action) + '"' + (id ? ' data-sharing-id="' + esc(id) + '"' : "") +
       (mode ? ' data-sharing-mode="' + esc(mode) + '"' : "") +
-      (admin.sharingBusy ? " disabled" : "") + ">" + esc(label) + "</button>";
+      (admin.sharingBusy || disabled ? " disabled" : "") + ">" + esc(label) + "</button>";
+  }
+
+  async function setSharingMaster(enabled) {
+    if (admin.sharingBusy) return;
+    const s = admin.sharing || {};
+    const sessions = Array.isArray(s.sessions) ? s.sessions : [];
+    const active = sessions.filter(function (session) { return !session.finished; }).length;
+    if (!enabled && active > 0) {
+      const confirmed = await askConfirm({
+        title: "Turn off peer-to-peer sharing?",
+        message: "This stops " + fmtNum(active) + " active session" + (active === 1 ? "" : "s") +
+          ". Partial downloads stay on disk and resumable. Item opt-ins are preserved.\n\nContinue?",
+        confirmLabel: "Turn off sharing",
+        danger: true,
+      });
+      if (!confirmed) {
+        renderAdmin();
+        return;
+      }
+    }
+    admin.sharingBusy = "master";
+    admin.sharingError = "";
+    admin.sharingNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/sharing/master", {
+        method: "POST",
+        body: { enabled: !!enabled },
+      });
+      if (data && data.sharing) applySharingStatus(data.sharing);
+      const message = enabled
+        ? "Peer-to-peer sharing enabled. No session starts by itself."
+        : data && data.timed_out
+          ? "Peer-to-peer sharing disabled; some sessions are still stopping."
+          : "Peer-to-peer sharing disabled.";
+      admin.sharingNotice = message;
+      showToast(message, enabled ? "success" : data && data.timed_out ? "error" : "success");
+      await refreshAdminData(true);
+    } catch (err) {
+      admin.sharingError = (err && err.message) || "Cannot change the global sharing switch";
+      showToast(admin.sharingError, "error");
+    } finally {
+      admin.sharingBusy = "";
+      renderAdmin();
+    }
   }
 
   async function shareAction(action, id, mode) {
@@ -3280,12 +3677,24 @@
       renderAdmin();
       return;
     }
-    if (action === "cancel" && !window.confirm(t("Cancel the selected sharing sessions? Partial downloads stay resumable."))) {
-      return;
+    if (action === "cancel") {
+      const confirmed = await askConfirm({
+        title: "Cancel the selected sessions?",
+        message: "Cancel the selected sharing sessions? Partial downloads stay resumable.",
+        confirmLabel: "Cancel sessions",
+        cancelLabel: "Keep running",
+        danger: true,
+      });
+      if (!confirmed) return;
     }
-    if (action === "disable" && targetId && sharingItems[targetId] && sharingItems[targetId].active &&
-        !window.confirm(t("Opt out " + targetId + " and stop its sharing session?"))) {
-      return;
+    if (action === "disable" && targetId && sharingItems[targetId] && sharingItems[targetId].active) {
+      const confirmed = await askConfirm({
+        title: "Opt out and stop?",
+        message: "Opt out " + targetId + " and stop its sharing session?",
+        confirmLabel: "Opt out",
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     const paths = {
       enable: "/api/admin/sharing/enable",
@@ -3334,8 +3743,14 @@
         const info = err.data.item || {};
         const warnings = Array.isArray(info.warnings) ? info.warnings : [];
         const details = warnings.length ? "\n\n" + warnings.join("\n") : "";
-        if (!window.confirm(t("Sharing " + body.id + " may conflict with its license or access terms." + details +
-            "\n\nConfirm that you have the right to redistribute this item?"))) {
+        const confirmed = await askConfirm({
+          title: "Confirm the licence risk",
+          message: "Sharing " + body.id + " may conflict with its license or access terms." + details +
+            "\n\nConfirm that you have the right to redistribute this item?",
+          confirmLabel: "Confirm and enable",
+          danger: true,
+        });
+        if (!confirmed) {
           admin.sharingError = "Opt-in cancelled: the license risk was not accepted.";
           return;
         }
@@ -3422,7 +3837,8 @@
     const runtime = s.stats || {};
     const metadata = s.metadata || {};
     const reachSessions = Array.isArray(reach.sessions) ? reach.sessions : [];
-    const canStart = enabledItems.some(function (item) {
+    const masterOn = !!(s.master_enabled || s.enabled);
+    const canStart = masterOn && enabledItems.some(function (item) {
       return !item.active || !!item.paused;
     });
     const canControl = activeSessions.length > 0;
@@ -3460,10 +3876,10 @@
         : "—";
       const actions = [];
       if (item.enabled && paused) {
-        actions.push(sharingLink("resume", item.id, "Resume"));
+        actions.push(sharingLink("resume", item.id, "Resume", false, "", !masterOn));
         actions.push(sharingLink("stop", item.id, "Stop"));
       } else if (item.enabled && !active) {
-        actions.push(sharingLink("start", item.id, "Start"));
+        actions.push(sharingLink("start", item.id, "Start", false, "", !masterOn));
       }
       if (item.enabled && active) {
         actions.push(sharingLink("pause", item.id, "Pause"));
@@ -3533,8 +3949,22 @@
         esc(sharingModeLabel(mode)) + "</option>";
     }).join("");
 
+    const masterPanel = '<section class="panel master-panel"><div class="master-row">' +
+      '<div class="master-copy"><h2>Peer-to-peer sharing</h2>' +
+      '<p class="panel-caption">' +
+      (masterOn
+        ? "Sharing is on. Opted-in items can start or resume sessions; nothing starts by itself."
+        : "Sharing is off. Discovery, metadata fetches and sessions are blocked until you turn it on.") +
+      "</p></div>" +
+      '<label class="switch"><input type="checkbox" id="sharingMaster" role="switch"' + (masterOn ? " checked" : "") +
+      (admin.sharingBusy ? " disabled" : "") + '><span class="switch-track" aria-hidden="true"></span>' +
+      '<span class="switch-label">' + (masterOn ? "On" : "Off") + "</span></label>" +
+      "</div>" +
+      (masterOn ? "" : '<p class="panel-caption master-note">Item opt-ins are preserved while sharing is off. Turning it off stops active sessions with a bounded wait.</p>') +
+      "</section>";
+
     const summaryPanel = '<section class="panel"><div class="panel-head"><h2>Sharing</h2><span class="panel-note">' +
-      (s.enabled ? "enabled" : "disabled") + "</span></div>" +
+      (masterOn ? "enabled" : "disabled") + "</span></div>" +
       '<dl class="meta-list">' +
       "<div><dt>Opted in</dt><dd>" + fmtNum(enabledItems.length) + "</dd></div>" +
       "<div><dt>Active</dt><dd>" + fmtNum(activeSessions.length) + "</dd></div>" +
@@ -3664,6 +4094,7 @@
       : "";
 
     return notice +
+      masterPanel +
       '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
       settingsPanel +
       '<section class="panel"><div class="panel-head"><h2>Items</h2><span class="panel-note">' +
@@ -4116,8 +4547,14 @@
     }, null);
   }
 
-  function removeManifestItem(id) {
-    if (!window.confirm(t("Remove " + id + " from the manifest? The files stay on disk and the lock may still show them."))) return;
+  async function removeManifestItem(id) {
+    const confirmed = await askConfirm({
+      title: "Remove from the manifest?",
+      message: "Remove " + id + " from the manifest? The files stay on disk and the lock may still show them.",
+      confirmLabel: "Remove from manifest",
+      danger: true,
+    });
+    if (!confirmed) return;
     admin.planEditing = "";
     admin.planDraft = null;
     admin.planInspect = null;
@@ -4587,7 +5024,12 @@
     const noun = ids.length === 1 ? "item" : "items";
     const question = label + " " + fmtNum(ids.length) + " " + noun + " on volume " + params.volume +
       (warnings.length ? "?\n\nWarning: " + warnings.join("; ") : "") + "\n\nContinue?";
-    if (!window.confirm(t(question))) return;
+    const confirmed = await askConfirm({
+      title: label + " " + fmtNum(ids.length) + " " + noun,
+      message: question,
+      confirmLabel: label,
+    });
+    if (!confirmed) return;
     admin.ops.busy = true;
     admin.ops.error = "";
     admin.ops.notice = "";
@@ -5012,7 +5454,13 @@
   }
 
   async function rejectProposal(id) {
-    if (!window.confirm(t("Reject this proposal?"))) return;
+    const confirmed = await askConfirm({
+      title: "Reject this proposal?",
+      message: "The proposal is marked as rejected and stays in the log. Nothing on disk is deleted.",
+      confirmLabel: "Reject",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await adminApi("/api/admin/proposals/" + encodeURIComponent(id) + "/reject", {
         method: "POST",
@@ -5080,7 +5528,8 @@
       '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all' + (selected.length ? "" : " disabled") + ">Generate for all complete items</button></div>" +
       '<p class="admin-muted">' + fmtNum(pendingVariants) + " <span>pending</span> · " +
       fmtNum(staleVariants) + " <span>stale</span> · " + fmtNum(missingVariants) + " <span>missing</span></p>" +
-      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Languages</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>";
+      '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Languages</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
+      adminProposalsHTML();
   }
 
   async function generateDoc(id) {
@@ -5358,7 +5807,13 @@
       const question = payload.mode === "move"
         ? "Move the files to " + payload.target + "?\nThe source is emptied only after verification."
         : "Import " + payload.source + " into " + payload.target + "?";
-      if (!window.confirm(t(question))) return;
+      const confirmed = await askConfirm({
+        title: payload.mode === "move" ? "Move and import?" : "Import this item?",
+        message: question,
+        confirmLabel: payload.mode === "move" ? "Move and import" : "Import",
+        danger: payload.mode === "move",
+      });
+      if (!confirmed) return;
     }
     try {
       const result = await adminApi(dryRun ? "/api/admin/import/preview" : "/api/admin/import/apply", {
@@ -5377,17 +5832,31 @@
 
   function openBrowseDialog(purpose) {
     if (!admin.browse) admin.browse = { purpose: "", path: "", parent: "", roots: [], entries: [], loading: false, error: "", usage: null, usageLoading: false, usageError: "" };
-    admin.browse.purpose = purpose === "scan" || purpose === "source-path" ? purpose : "source";
+    admin.browse.purpose = purpose === "scan" || purpose === "source-path" || purpose === "volume" ? purpose : "source";
     admin.browse.error = "";
     admin.browse.usage = null;
     admin.browse.usageError = "";
     admin.browse.usageLoading = false;
+    const browseTitle = $("#browseTitle");
+    if (browseTitle) {
+      browseTitle.textContent = admin.browse.purpose === "volume"
+        ? "Choose the volume folder"
+        : "Browse the disk";
+    }
+    const browseSub = $(".browse-sub");
+    if (browseSub) {
+      browseSub.textContent = admin.browse.purpose === "volume"
+        ? "Pick an empty folder for a new volume, or an existing Arca archive to adopt."
+        : "Choose the folder that contains the model, dataset or repository you already downloaded.";
+    }
     if (!browseDialog.open) browseDialog.showModal();
     const initial = admin.browse.purpose === "scan"
       ? String((($("#scanPath") || {}).value || admin.scanPath || "")).trim()
       : admin.browse.purpose === "source-path"
         ? String((($("#sourcePath") || {}).value || "")).trim()
-        : String(((admin.importForm || {}).source) || "").trim();
+        : admin.browse.purpose === "volume"
+          ? String((($("#volumeRoot") || {}).value || admin.volumeForm.root || "")).trim()
+          : String(((admin.importForm || {}).source) || "").trim();
     loadBrowsePath(initial);
   }
 
@@ -5595,14 +6064,27 @@
       showToast("Choose an accessible folder");
       return;
     }
-    if (browse.purpose === "scan" || browse.purpose === "source-path") {
+    if (browse.purpose === "scan" || browse.purpose === "source-path" || browse.purpose === "volume") {
       if (browse.purpose === "scan") {
         const scanInput = $("#scanPath");
         if (scanInput) scanInput.value = browse.path;
         admin.scanPath = browse.path;
-      } else {
+      } else if (browse.purpose === "source-path") {
         const sourceInput = $("#sourcePath");
         if (sourceInput) sourceInput.value = browse.path;
+      } else {
+        admin.volumeForm.root = browse.path;
+        const volumeInput = $("#volumeRoot");
+        if (volumeInput) volumeInput.value = browse.path;
+        const idInput = $("#volumeId");
+        if (idInput && !idInput.value.trim()) {
+          const guess = guessIdFromPath(browse.path);
+          if (guess) {
+            idInput.value = guess;
+            admin.volumeForm.id = guess;
+          }
+        }
+        admin.volumeCheck = null;
       }
       browseDialog.close();
       showToast("Folder set");
@@ -5799,7 +6281,13 @@
         ? "Hardlink creates no copies and leaves the source in place."
         : "Move removes each source folder only after verification.") +
       "\nEach item is hashed and queued as a separate job.";
-    if (!window.confirm(t(question))) return;
+    const confirmed = await askConfirm({
+      title: "Import " + fmtNum(entries.length) + " " + noun,
+      message: question,
+      confirmLabel: mode === "hardlink" ? "Hardlink and import" : "Move and import",
+      danger: mode !== "hardlink",
+    });
+    if (!confirmed) return;
     admin.scanBusy = true;
     const button = document.querySelector("[data-scan-import-selected]");
     if (button) {
@@ -5836,15 +6324,337 @@
     }
   }
 
+  function volumeBadges(volume) {
+    const badges = [];
+    if (volume.available === false) badges.push('<span class="admin-badge error">unavailable</span>');
+    else if (volume.available === true) badges.push('<span class="admin-badge ok">available</span>');
+    if (volume.read_only) badges.push('<span class="admin-badge paused">read-only</span>');
+    if (volume.manifest === false) badges.push('<span class="admin-badge off">no manifest</span>');
+    return badges.join(" ");
+  }
+
+  function volumeCardHTML(volume, index) {
+    const free = Number(volume.free_bytes) || 0;
+    const total = Number(volume.total_bytes) || 0;
+    const hasSpace = total > 0;
+    const space = hasSpace
+      ? t(fmtBytes(free) + " free of " + fmtBytes(total))
+      : t(volume.available === false ? "disk not mounted" : "space unavailable");
+    const nextReadOnly = !volume.read_only;
+    return '<article class="volume-card admin-volume-card" data-volume-card="' + esc(volume.id) + '">' +
+      '<div class="volume-head"><span class="volume-icon" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+      '<path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>' +
+      "</span><div><h3>" + esc(volume.id) + (index === 0 ? ' <span class="admin-badge">primary</span>' : "") + "</h3>" +
+      '<code title="' + esc(volume.root) + '">' + esc(volume.root) + "</code></div></div>" +
+      '<div class="volume-stats">' + volumeBadges(volume) +
+      (volume.archive_name ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>" : "") + "</div>" +
+      '<div class="volume-metrics">' +
+      "<span><strong>" + fmtNum(volume.items || 0) + "</strong> items</span>" +
+      "<span><strong>" + fmtNum(volume.complete || 0) + "</strong> ready</span>" +
+      "<span>" + esc(space) + "</span>" +
+      "</div>" +
+      (volume.error ? '<p class="form-error">' + esc(volume.error) + "</p>" : "") +
+      '<div class="admin-volume-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-toggle="' + esc(volume.id) +
+      '" data-volume-read-only="' + (nextReadOnly ? "true" : "false") + '"' + (admin.volumeBusy ? " disabled" : "") + ">" +
+      (volume.read_only ? "Allow writes" : "Make read-only") + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download" data-volume-download="' +
+      esc(volume.id) + '"' + (volume.read_only || volume.available === false ? " disabled" : "") + ">Add an item</button>" +
+      "</div></article>";
+  }
+
+  function volumeCheckHTML(check) {
+    if (!check) return "";
+    const warnings = Array.isArray(check.warnings) ? check.warnings : [];
+    const flags = [
+      check.will_create ? t("folder will be created") : t(check.available ? "reachable" : "not reachable"),
+      check.empty ? t("empty") : "",
+      check.manifest ? t("manifest found") : "",
+      t(check.read_only ? "read-only" : "writable"),
+    ].filter(Boolean);
+    return '<strong>' + esc(check.id || "volume") + "</strong> · " + esc(flags.join(" · ")) +
+      '<div class="admin-muted">' + esc(check.root || "") + "</div>" +
+      '<div class="admin-muted">' + fmtNum(check.items || 0) + " items · " +
+      (Number(check.total_bytes) ? fmtBytes(check.free_bytes || 0) + " free of " + fmtBytes(check.total_bytes) : "space unavailable") +
+      (check.archive_name ? " · " + esc(check.archive_name) : "") + "</div>" +
+      (warnings.length ? '<ul class="volume-warnings">' + warnings.map(function (warning) {
+        return "<li>" + esc(t(warning)) + "</li>";
+      }).join("") + "</ul>" : "");
+  }
+
+  function openVolumeDialog() {
+    admin.volumeForm = {
+      mode: "new",
+      id: "",
+      root: "",
+      archive_name: "",
+      create: true,
+      read_only: false,
+    };
+    admin.volumeCheck = null;
+    admin.volumeError = "";
+    const check = $("#volumeCheck");
+    if (check) { check.hidden = true; check.innerHTML = ""; }
+    const error = $("#volumeError");
+    if (error) { error.hidden = true; error.textContent = ""; }
+    const values = {
+      volumeMode: "new",
+      volumeId: "",
+      volumeRoot: "",
+      volumeName: "",
+    };
+    Object.keys(values).forEach(function (id) {
+      const field = $("#" + id);
+      if (field) field.value = values[id];
+    });
+    const create = $("#volumeCreate");
+    if (create) create.checked = true;
+    const readOnly = $("#volumeReadOnly");
+    if (readOnly) readOnly.checked = false;
+    if (volumeDialog && typeof volumeDialog.showModal === "function") {
+      if (!volumeDialog.open) volumeDialog.showModal();
+      window.setTimeout(function () {
+        const field = $("#volumeId");
+        if (field) field.focus();
+      }, 30);
+    }
+  }
+
+  function closeVolumeDialog() {
+    if (volumeDialog && volumeDialog.open) volumeDialog.close();
+    admin.volumeCheck = null;
+  }
+
+  function rememberVolumeField(target) {
+    const key = target && target.dataset ? target.dataset.volumeField : "";
+    if (!key) return;
+    admin.volumeForm[key] = target.type === "checkbox" ? !!target.checked : target.value;
+    if (key === "mode") {
+      const readOnly = $("#volumeReadOnly");
+      if (readOnly) {
+        readOnly.checked = target.value === "adopt";
+        admin.volumeForm.read_only = target.value === "adopt";
+      }
+      const create = $("#volumeCreate");
+      if (create) create.checked = target.value === "new";
+      admin.volumeForm.create = target.value === "new";
+    }
+    admin.volumeCheck = null;
+  }
+
+  function syncVolumeForm() {
+    const root = $("#volumeForm");
+    if (!root) return;
+    const fields = root.querySelectorAll("[data-volume-field]");
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i];
+      const key = field.dataset.volumeField;
+      if (!key) continue;
+      admin.volumeForm[key] = field.type === "checkbox" ? !!field.checked : field.value;
+    }
+  }
+
+  function volumeError(message) {
+    admin.volumeError = message;
+    const error = $("#volumeError");
+    if (error) {
+      error.hidden = !message;
+      error.textContent = message || "";
+    }
+  }
+
+  function showVolumeCheck(check, isError) {
+    admin.volumeCheck = check || null;
+    const box = $("#volumeCheck");
+    if (!box) return;
+    box.hidden = false;
+    box.classList.toggle("is-error", !!isError);
+    box.innerHTML = isError ? esc(check || "Check failed") : volumeCheckHTML(check);
+  }
+
+  async function checkVolumeFolder() {
+    if (admin.volumeBusy) return;
+    syncVolumeForm();
+    const form = admin.volumeForm;
+    if (!String(form.root || "").trim()) {
+      volumeError("Choose the volume folder first.");
+      return;
+    }
+    admin.volumeBusy = "check";
+    volumeError("");
+    try {
+      const data = await adminApi("/api/admin/volumes/check", {
+        method: "POST",
+        body: {
+          id: String(form.id || "").trim(),
+          root: String(form.root || "").trim(),
+          mode: String(form.mode || "new"),
+          create: !!form.create,
+          read_only: !!form.read_only,
+        },
+      });
+      showVolumeCheck(data.check || null, false);
+    } catch (err) {
+      showVolumeCheck((err && err.message) || "The folder cannot be used", true);
+    } finally {
+      admin.volumeBusy = "";
+    }
+  }
+
+  async function promptVolumeRestart(message) {
+    admin.volumeRestartPending = true;
+    admin.volumeNotice = message;
+    const confirmed = await askConfirm({
+      title: "Restart arcad",
+      message: message + "\n\nStop arcad and start it again (Ctrl+C in its terminal, then arcad serve; on Linux: systemctl restart arcad). The page reconnects when the new process is listening.\n\nRestart now?",
+      confirmLabel: "Restart now",
+      cancelLabel: "Later",
+    });
+    if (confirmed) {
+      showToast("Restart arcad, then reload this page.", "success");
+    }
+    renderAdmin();
+  }
+
+  async function addVolume() {
+    if (admin.volumeBusy) return;
+    syncVolumeForm();
+    const form = admin.volumeForm;
+    const id = String(form.id || "").trim();
+    const root = String(form.root || "").trim();
+    if (!id) {
+      volumeError("Enter a volume id.");
+      return;
+    }
+    if (!root) {
+      volumeError("Choose the volume folder.");
+      return;
+    }
+    if (!admin.volumeData || !admin.volumeData.sha256) {
+      await loadVolumeData(true, true);
+    }
+    if (!admin.volumeData || !admin.volumeData.sha256) {
+      volumeError("Reload the volume list before adding a volume.");
+      return;
+    }
+    admin.volumeBusy = "add";
+    volumeError("");
+    const button = $("#volumeSave");
+    if (button) button.disabled = true;
+    try {
+      const data = await adminApi("/api/admin/volumes", {
+        method: "POST",
+        body: {
+          id: id,
+          root: root,
+          mode: String(form.mode || "new"),
+          create: !!form.create,
+          read_only: !!form.read_only,
+          archive_name: String(form.archive_name || "").trim(),
+          base_sha256: admin.volumeData.sha256,
+        },
+      });
+      if (data && data.saved && data.saved.sha256) admin.volumeData.sha256 = data.saved.sha256;
+      closeVolumeDialog();
+      admin.volumeNotice = "Volume " + id + " saved to arca.toml.";
+      showToast("Volume " + id + " saved · restart required", "success");
+      await loadVolumeData(true, true);
+      await promptVolumeRestart("Volume " + id + " is saved. arcad must be restarted before it can use the new volume.");
+    } catch (err) {
+      const message = (err && err.message) || "The volume was not added";
+      if (err && err.status === 409) {
+        await loadVolumeData(true, true);
+        volumeError("The configuration changed on disk while you were editing. The volume list was reloaded: review it and try again.");
+      } else {
+        volumeError(message);
+      }
+      showToast(message, "error");
+    } finally {
+      admin.volumeBusy = "";
+      if (button) button.disabled = false;
+      renderAdmin();
+    }
+  }
+
+  async function toggleVolumeReadOnly(id, readOnly) {
+    if (!id || admin.volumeBusy) return;
+    const volume = ((admin.volumeData && admin.volumeData.volumes) || []).find(function (entry) {
+      return entry.id === id;
+    });
+    if (!volume) return;
+    const confirmed = await askConfirm({
+      title: readOnly ? "Make this volume read-only?" : "Allow writes on this volume?",
+      message: readOnly
+        ? "Arca will stop accepting new downloads and imports on this volume after a restart. Existing files and the manifest stay untouched."
+        : "Arca will accept downloads and imports on this volume after a restart. Make sure the disk is healthy and only Arca writes to it.",
+      confirmLabel: readOnly ? "Make read-only" : "Allow writes",
+    });
+    if (!confirmed) return;
+    if (!admin.volumeData.sha256) {
+      await loadVolumeData(true, true);
+      if (!admin.volumeData || !admin.volumeData.sha256) {
+        showToast("Reload the volume list first", "error");
+        return;
+      }
+    }
+    admin.volumeBusy = "toggle";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/volumes/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: { base_sha256: admin.volumeData.sha256, read_only: !!readOnly },
+      });
+      if (data && data.saved && data.saved.sha256) admin.volumeData.sha256 = data.saved.sha256;
+      showToast("Volume " + id + (readOnly ? " is read-only" : " accepts writes") + " after restart", "success");
+      await loadVolumeData(true, true);
+      await promptVolumeRestart("The access mode of " + id + " is saved. arcad must be restarted to apply it.");
+    } catch (err) {
+      const message = (err && err.message) || "The volume was not updated";
+      if (err && err.status === 409) {
+        await loadVolumeData(true, true);
+        showToast("The configuration changed on disk: review the volume list and try again.", "error");
+      } else {
+        showToast(message, "error");
+      }
+    } finally {
+      admin.volumeBusy = "";
+      renderAdmin();
+    }
+  }
+
+  function volumePanelHTML() {
+    const data = admin.volumeData;
+    const volumes = data && Array.isArray(data.volumes) ? data.volumes : (state.volumes || []);
+    const notice = !admin.volumeRestartPending && admin.volumeError
+      ? '<div class="callout admin-notice"><strong>Volumes</strong><p>' + esc(admin.volumeError) + "</p></div>"
+      : !admin.volumeRestartPending && admin.volumeNotice
+        ? '<div class="callout admin-notice"><strong>Volumes</strong><p>' + esc(t(admin.volumeNotice)) + "</p></div>"
+        : "";
+    const restart = admin.volumeRestartPending
+      ? '<div class="callout admin-notice volume-restart"><strong>Restart required</strong>' +
+        "<p>" + (admin.volumeNotice ? esc(t(admin.volumeNotice)) + " " : "") +
+        esc(t("arcad is still using its previous configuration. Stop and start arcad, then reload this page.")) + "</p>" +
+        '<button class="btn btn-ghost btn-sm" type="button" data-volume-reload>Reload page</button></div>'
+      : "";
+    const cards = volumes.length
+      ? '<div class="volumes-grid">' + volumes.map(volumeCardHTML).join("") + "</div>"
+      : '<div class="empty-files"><strong>No volumes yet</strong><p>Add the first volume to create an archive, or adopt an existing Arca folder. Downloads need a writable volume.</p>' +
+        '<button class="btn btn-primary btn-sm" type="button" data-volume-add>Add the first volume</button></div>';
+    return '<section class="panel"><div class="panel-head"><h2>Volumes</h2>' +
+      '<div class="panel-head-actions"><span class="panel-note">' + fmtNum(volumes.length) + (volumes.length === 1 ? " volume" : " volumes") + "</span>" +
+      '<button class="btn btn-primary btn-sm" type="button" data-volume-add>Add volume</button></div></div>' +
+      notice + restart + cards +
+      '<p class="panel-caption">A volume is an independent archive with its own manifest, locks and checksums. An item lives entirely on one volume. Adding or changing a volume edits <code>arca.toml</code> with a backup and requires an arcad restart.</p></section>';
+  }
+
   function adminSourcesHTML() {
     const control = admin.control || {};
     const sources = Array.isArray(control.sources) ? control.sources : [];
-    const volumes = state.volumes || [];
-    const volumesHTML = volumes.length
-      ? volumes.map(function (volume) {
-          return '<div class="admin-line"><strong>' + esc(volume.id) + "</strong><code>" + esc(volume.root) + "</code><span class=\"admin-muted\">" + fmtNum(volume.items) + " items · " + fmtNum(volume.complete) + " complete" + (volume.read_only ? " · read-only" : "") + "</span></div>";
-        }).join("")
-      : '<p class="panel-caption">Catalog not loaded.</p>';
+    const volumeList = admin.volumeData && Array.isArray(admin.volumeData.volumes)
+      ? admin.volumeData.volumes
+      : (state.volumes || []);
+    const volumes = volumeList;
     const sourcesHTML = sources.length
       ? sources.map(function (source, index) {
           return '<div class="admin-line"><span class="admin-badge">' + esc(source.kind || "local") + "</span><strong>" + esc(source.id) + "</strong><code>" + esc(source.path || source.url || "") + "</code>" +
@@ -5868,9 +6678,7 @@
         archiveHTML +
         scanBatchHTML(result, archiveItems, candidates)
       : '<p class="panel-caption">' + (admin.scanJobId ? "Scanning… the result appears here when the job finishes." : "The scan is read-only and queues a job. The result appears here when it finishes.") + "</p>";
-    return '<div class="admin-grid">' +
-      '<section class="panel"><div class="panel-head"><h2>Volumes</h2><span class="panel-note">' + fmtNum(volumes.length) + "</span></div>" + volumesHTML +
-      '<p class="panel-caption">An item lives entirely on one volume. No JBOD, no spanning.</p></section>' +
+    return volumePanelHTML() +
       '<section class="panel"><div class="panel-head"><h2>Sources</h2><span class="panel-note">' + fmtNum(sources.length) + "</span></div>" + sourcesHTML +
       '<form id="sourceForm" class="admin-form-grid" autocomplete="off">' +
       '<label class="field"><span>ID</span><input class="form-input" id="sourceId" placeholder="external-hdd"></label>' +
@@ -5882,7 +6690,6 @@
       '<label class="field"><span>Arca volume</span><select class="form-input" id="sourceVolume"><option value="">—</option>' + volumes.map(function (v) { return '<option value="' + esc(v.id) + '">' + esc(v.id) + "</option>"; }).join("") + "</select></label>" +
       '<button class="btn btn-ghost btn-sm" type="submit">Add source</button>' +
       "</form></section>" +
-      "</div>" +
       '<section class="panel"><div class="panel-head"><h2>Local scan</h2><span class="panel-note">read-only</span></div>' +
       '<form id="scanForm" class="admin-inline" autocomplete="off"><input class="form-input" id="scanPath" placeholder="E:\\models" value="' + esc(admin.scanPath || "") + '" required>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-scan-browse>Browse</button>' +
@@ -6264,15 +7071,45 @@
     }
   }
 
-  function showToast(message) {
+  function showToast(message, tone) {
     const toast = $("#toast");
     if (!toast) return;
-    toast.textContent = message;
+    toast.classList.remove("is-error", "is-success");
+    if (tone) toast.classList.add(tone === "error" ? "is-error" : "is-success");
+    toast.textContent = translateText(String(message == null ? "" : message), true);
     toast.classList.add("show");
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(function () {
       toast.classList.remove("show");
-    }, 1900);
+    }, tone === "error" ? 4200 : 2400);
+  }
+
+  /**
+   * Styled yes/no dialog. Native confirm blocks the whole page and cannot be
+   * translated consistently across browsers, so every destructive action goes
+   * through this single promise-based dialog.
+   */
+  function askConfirm(options) {
+    const opts = options || {};
+    if (!confirmDialog || typeof confirmDialog.showModal !== "function") {
+      return Promise.resolve(window.confirm(t(String(opts.message || ""))));
+    }
+    if (confirmDialog.open) confirmDialog.close("cancel");
+    $("#confirmTitle").textContent = t(String(opts.title || "Confirm"));
+    const message = $("#confirmMessage");
+    message.textContent = t(String(opts.message || ""));
+    $("#confirmOk").textContent = t(String(opts.confirmLabel || "Continue"));
+    $("#confirmCancel").textContent = t(String(opts.cancelLabel || "Cancel"));
+    confirmDialog.classList.toggle("danger", !!opts.danger);
+    confirmDialog.returnValue = "";
+    confirmDialog.showModal();
+    return new Promise(function (resolve) {
+      const onClose = function () {
+        confirmDialog.removeEventListener("close", onClose);
+        resolve(confirmDialog.returnValue === "ok");
+      };
+      confirmDialog.addEventListener("close", onClose);
+    });
   }
 
   /* ------------------------------------------------------------------------
@@ -6465,8 +7302,22 @@
       [/^Source inspected at commit (.+)\.$/, function (m) {
         return "Sorgente ispezionata al commit " + m[1] + ".";
       }],
+      [/^([\d.,]+) rows$/, function (m) { return m[1] + " " + items(m[1], "riga", "righe"); }],
+
       [/^Volume (.+) is read-only: choose a writable volume\.$/, function (m) {
         return "Il volume " + m[1] + " è in sola lettura: scegli un volume scrivibile.";
+      }],
+      [/^Volume (.+) is saved\. arcad must be restarted before it can use the new volume\.$/, function (m) {
+        return "Il volume " + m[1] + " è stato salvato. arcad deve essere riavviato prima di poter usare il nuovo volume.";
+      }],
+      [/^The access mode of (.+) is saved\. arcad must be restarted to apply it\.$/, function (m) {
+        return "La modalità di accesso di " + m[1] + " è stata salvata. arcad deve essere riavviato per applicarla.";
+      }],
+      [/^Volume (.+) saved · restart required$/, function (m) {
+        return "Volume " + m[1] + " salvato · riavvio necessario";
+      }],
+      [/^(.+) free of (.+)$/, function (m) {
+        return m[1] + " liberi su " + m[2];
       }],
       [/^Volume (.+) is read-only\.$/, function (m) {
         return "Il volume " + m[1] + " è in sola lettura.";

@@ -5,6 +5,108 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.4.0 — 2026-12-20
+
+- **Date:** 2026-12-20
+- **Code:** `feature/0.4.0-admin-experience`, validated before merge
+- **Version:** `0.4.0`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Chrome 159.0.8154.58
+  headless (Playwright), isolated loopback server
+- **CI:** the pull-request checks on the release head
+- **Documentation:** user-facing notes are in
+  [RELEASE-NOTES.md](RELEASE-NOTES.md)
+
+### Result summary
+
+| Target | What ran | Result |
+|---|---|---|
+| Windows 11 x86_64 | Format, clippy, 537 tests per test binary, web syntax, release build | Pass |
+| Admin browser flow | 36 Playwright checks against a live isolated server | Pass |
+| Italian interface | Audit of every admin tab | Pass |
+| Volume administration | Unit and browser checks for check, create, adopt, read-only and hash guards | Pass |
+| Sharing master switch | Unit checks for schema 2, migration, start/metadata gating and the live-session kill switch | Pass |
+| Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
+
+The Raspberry Pi row stays red. Packaging is supported; physical hardware
+validation is still an open release gate and is not claimed here.
+
+### Windows checks
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | Pass |
+| Lints | `cargo clippy --locked --all-targets -- -D warnings` | Pass; Cargo still warns that `package.homepage` duplicates `package.repository` |
+| Tests | `cargo test --locked --all-targets` | 537 passed per test binary, 0 failed |
+| Web syntax | `node --check src/web/app.js` and `node --check src/web/i18n.js` | Pass |
+| Release build | `cargo build --locked --release` | `arcad 0.4.0` |
+
+### Isolated browser run
+
+The browser run used a separate configuration, state directory and archive under
+`%TEMP%\arca-ui-040`, served by the debug binary on `127.0.0.1:8099`. It did not
+touch `D:\ARCA_SERVER`, the production archive, existing models or the live
+`arcad.exe`.
+
+Playwright with headless Chrome ran 36 checks against the real server:
+
+- the catalog loaded and all ten consolidated admin tabs were present, with no
+  duplicate Proposals tab;
+- the P2P chip appeared while the master switch was on, disappeared when it was
+  turned off, and returned when it was turned back on; the off toast appeared;
+- the existing volume card rendered, the Add volume dialog opened, a nested
+  folder was rejected, a valid folder passed the read-only check and reported
+  `will_create` and `empty`;
+- the restart prompt showed the title, the manual-restart explanation and both
+  buttons; after saving, exactly one restart banner named the new volume;
+- the Italian pass translated the tabs, the Add volume button, the restart
+  banner and the free-space line;
+- the volume dropdown offered the configured volume; the item id was derived
+  from the repository tail; the default, dataset and custom-category targets
+  were deterministic; an invalid source produced an explicit error;
+- no page errors were recorded.
+
+The screenshots were reviewed for the volume dialog, the restart prompt, the
+resulting volume page and the Add & download tab.
+
+### Italian audit
+
+A separate Playwright pass visited all ten admin tabs with the interface set to
+Italian and collected the rendered text. Overview, Add & download, Manifest
+editor, Plan & operations, Sharing, Import, Volumes & sources, Engines, Jobs and
+Docs & proposals had no remaining English function words. The audit also covered
+composed plan rows, counted rows, the verify button, the volume and restart
+dialogs, and the three-step **How it works** panel.
+
+### Volume and sharing checks
+
+- Rust tests create a new volume with `manifest.json` and `00_meta`, adopt an
+  existing archive as read-only, toggle `read_only` in place, refuse duplicate
+  roots and non-empty new folders, and reject a stale base SHA-256. The browser
+  run covers nested-root rejection and the restart-required flow.
+- Sharing tests cover schema 2 atomic persistence, the master switch independent
+  from item opt-ins, a schema 1 upgrade that keeps opt-ins but starts with the
+  master off, refusal of `start` and magnet metadata while the master is off,
+  and `set_master(false)` stopping a live seed session within the timeout while
+  preserving the opt-in.
+- Manifest tests cover the preview diff and the replacement gate: an upsert of
+  an existing id needs `confirm_replace` before the apply step continues.
+- The full configuration loader validates the candidate volume file before the
+  admin route replaces it; the route writes a timestamped backup and returns
+  `restart_required: true`.
+
+### Not verified
+
+- Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
+  backup restore and a 72-hour soak.
+- A live UNC or NAS mount. UNC and verbatim Windows paths are handled in the
+  code, but no network share was mounted for this run.
+- An external security audit and cryptographic signing of tags or assets.
+- Safari, Firefox and physical mobile devices; the browser evidence is headless
+  Chrome only.
+- Hugging Face, git-clone, magnet-transfer and local-LLM documentation runs.
+  The manifest, lock and public wire contracts are unchanged from 0.3.0, so the
+  0.3.0 records below remain the evidence for those flows.
+
 ## 0.3.0 — 2026-12-20
 
 - **Date:** 2026-12-20

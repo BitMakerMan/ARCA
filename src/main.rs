@@ -19,6 +19,7 @@ mod planning;
 mod scan;
 mod server;
 mod sharing;
+mod volumes;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -224,6 +225,10 @@ struct ShareArgs {
 
 #[derive(Subcommand)]
 enum ShareCommand {
+    /// Turn global peer-to-peer sharing on (permission only; nothing starts)
+    On,
+    /// Turn global peer-to-peer sharing off and stop foreground sessions
+    Off,
     /// Opt an item into sharing and persist it in state/sharing.json
     Enable {
         /// Item id
@@ -815,6 +820,21 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
     let manager =
         crate::sharing::manager::SharingManager::new(std::sync::Arc::new(config.clone()))?;
     match args.command {
+        ShareCommand::On => {
+            manager.set_master(true, Duration::from_secs(0)).await?;
+            println!("Global sharing is on.");
+            println!("Opt-ins are unchanged. Run `arcad share start` to serve them.");
+        }
+        ShareCommand::Off => {
+            manager.set_master(false, Duration::from_secs(0)).await?;
+            let path = manager.state_dir_path().join("sharing.stop");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, b"stop\n")?;
+            println!("Global sharing is off. Foreground sessions will stop within a second.");
+            println!("Opt-ins are preserved; partial downloads stay resumable.");
+        }
         ShareCommand::Enable {
             id,
             mode,
@@ -826,7 +846,9 @@ async fn cmd_share(config: &Config, args: ShareArgs) -> Result<()> {
             if recorded {
                 println!("License risk acknowledged and recorded for this item.");
             }
-            println!("Sharing stays inert until you run `arcad share start`.");
+            println!(
+                "Sharing stays inert until global sharing is on and you run `arcad share start`."
+            );
         }
         ShareCommand::Disable { id } => {
             let removed = manager.disable(&id)?;
@@ -1010,11 +1032,15 @@ fn read_share_signal(path: &Path) -> Option<Vec<String>> {
 
 fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
     println!(
-        "Sharing: {}",
-        if status.enabled {
-            "enabled"
+        "Global:  {}",
+        if status.master_enabled { "on" } else { "off" }
+    );
+    println!(
+        "Discovery: {}",
+        if status.config_enabled {
+            "enabled in [sharing]"
         } else {
-            "disabled"
+            "disabled in [sharing]"
         }
     );
     println!("State:   {}", status.state_path);
@@ -1238,6 +1264,7 @@ async fn cmd_serve(
 
     let state = AppState {
         config: config.clone(),
+        config_path: config_path.to_path_buf(),
         index: index_state,
         control: control_state,
         jobs,

@@ -37,15 +37,7 @@ pub fn init(options: &InitOptions) -> Result<InitResult> {
     }
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("cannot create {}", data_dir.display()))?;
-    for dir in [
-        "00_meta/locks",
-        "00_meta/checksums",
-        "00_meta/selections",
-        "00_meta/logs",
-    ] {
-        std::fs::create_dir_all(data_dir.join(dir))
-            .with_context(|| format!("cannot create {}", data_dir.join(dir).display()))?;
-    }
+    let created_manifest = ensure_archive_layout(&data_dir, &options.name)?;
 
     let created_config = if config_path.exists() && !options.force {
         false
@@ -65,13 +57,6 @@ pub fn init(options: &InitOptions) -> Result<InitResult> {
     };
 
     let manifest_path = Manifest::path(&data_dir);
-    let created_manifest = if manifest_path.exists() {
-        false
-    } else {
-        let mut manifest = Manifest::empty(&data_dir, &options.name);
-        manifest.save(&data_dir)?;
-        true
-    };
 
     Ok(InitResult {
         config_path,
@@ -80,6 +65,28 @@ pub fn init(options: &InitOptions) -> Result<InitResult> {
         created_config,
         created_manifest,
     })
+}
+
+/// Create the directory layout every volume needs. Returns true when the
+/// manifest was created; an existing manifest is never overwritten.
+pub fn ensure_archive_layout(root: &Path, name: &str) -> Result<bool> {
+    std::fs::create_dir_all(root).with_context(|| format!("cannot create {}", root.display()))?;
+    for dir in [
+        "00_meta/locks",
+        "00_meta/checksums",
+        "00_meta/selections",
+        "00_meta/logs",
+    ] {
+        std::fs::create_dir_all(root.join(dir))
+            .with_context(|| format!("cannot create {}", root.join(dir).display()))?;
+    }
+    let manifest_path = Manifest::path(root);
+    if manifest_path.exists() {
+        return Ok(false);
+    }
+    let mut manifest = Manifest::empty(root, name);
+    manifest.save(root)?;
+    Ok(true)
 }
 
 fn config_toml(data_dir: &Path) -> String {

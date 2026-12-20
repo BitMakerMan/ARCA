@@ -63,7 +63,12 @@ pub struct ShareItemStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SharingStatus {
+    /// Effective master switch. Kept as `enabled` for API compatibility.
     pub enabled: bool,
+    pub master_enabled: bool,
+    /// Whether live DNS/DHT/PEX discovery is enabled in the configuration.
+    pub config_enabled: bool,
+    pub sessions_active: usize,
     pub state_path: String,
     pub items: Vec<ShareItemStatus>,
     pub sessions: Vec<ShareSessionStatus>,
@@ -221,6 +226,35 @@ impl SharingManager {
         self.state().clone()
     }
 
+    pub fn master_enabled(&self) -> bool {
+        self.state().master_enabled
+    }
+
+    /// Global kill switch. Turning it off is persisted first, then any live
+    /// session is asked to stop. Turning it on is only a permission: it never
+    /// starts a session or opts an item in by itself.
+    pub async fn set_master(&self, enabled: bool, timeout: Duration) -> Result<StopReport> {
+        {
+            let mut state = self.state();
+            state.set_master(enabled);
+            state.save(&self.state_dir)?;
+        }
+        if enabled {
+            return Ok(StopReport::default());
+        }
+        self.stop_and_wait(None, timeout).await
+    }
+
+    fn require_master(&self) -> Result<()> {
+        if self.master_enabled() {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "global sharing is off: turn it on in the Sharing tab or run `arcad share on`"
+            )
+        }
+    }
+
     pub fn state_dir_path(&self) -> &std::path::Path {
         &self.state_dir
     }
@@ -297,8 +331,12 @@ impl SharingManager {
             stats: self.reachability_stats.snapshot(),
             mapping: self.mapping_metrics.snapshot(),
         };
+        let sessions_active = sessions.iter().filter(|session| !session.finished).count();
         SharingStatus {
-            enabled: state.enabled,
+            enabled: state.master_enabled,
+            master_enabled: state.master_enabled,
+            config_enabled: self.config.sharing.enabled,
+            sessions_active,
             state_path: SharingState::path(&self.state_dir).display().to_string(),
             items,
             sessions,
@@ -313,6 +351,9 @@ impl SharingManager {
     }
 
     pub fn reprobe_reachability(&self, requested: Option<Vec<String>>) -> usize {
+        if !self.master_enabled() {
+            return 0;
+        }
         self.reachability_action(requested, |handle| handle.reprobe())
     }
 
@@ -501,8 +542,10 @@ impl SharingManager {
 
     pub async fn start(&self, requested: Option<Vec<String>>) -> Result<Vec<ShareStart>> {
         let state = self.state_snapshot();
-        if !state.enabled {
-            anyhow::bail!("sharing is disabled: run `arcad share enable <id>` first");
+        if !state.master_enabled {
+            anyhow::bail!(
+                "global sharing is off: turn it on in the Sharing tab or run `arcad share on`"
+            );
         }
         let ids: Vec<String> = match requested {
             Some(ids) if !ids.is_empty() => ids,
@@ -581,6 +624,7 @@ impl SharingManager {
     }
 
     async fn start_one(&self, id: &str, state: &SharingState) -> Result<(String, Vec<String>)> {
+        self.require_master()?;
         let item = state
             .item(id)
             .ok_or_else(|| anyhow!("item {id} is not in the sharing state"))?;
@@ -694,6 +738,10 @@ impl SharingManager {
             let _ = handle.stop();
             anyhow::bail!("a sharing session for {id} is already active");
         }
+        if !self.master_enabled() {
+            let _ = handle.stop();
+            anyhow::bail!("global sharing was turned off while the session was starting");
+        }
         handles.insert(id.to_string(), handle);
         Ok((mode_name(mode).to_string(), warnings))
     }
@@ -704,6 +752,7 @@ impl SharingManager {
         id: &str,
         target: &str,
     ) -> Result<MetadataDownloadReport> {
+        self.require_master()?;
         let info_hash = parse_info_hash(input)?;
         let id = id.trim();
         if id.is_empty() {
@@ -890,6 +939,7 @@ impl SharingManager {
     }
 
     fn endpoints(&self) -> Result<Box<dyn crate::sharing::runtime::EndpointSource>> {
+        self.require_master()?;
         let mut static_peers = Vec::new();
         for peer in &self.config.sharing.peers {
             let addr = peer
@@ -1169,6 +1219,11 @@ mod tests {
     use tokio::net::{TcpListener, UdpSocket};
     use tokio::task::JoinHandle;
 
+    fn master_on(manager: &SharingManager) {
+        let mut state = manager.state();
+        state.master_enabled = true;
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "arca-sharing-manager-{}-{name}",
@@ -1328,6 +1383,7 @@ mod tests {
         state.enable("demo", ItemMode::Seed).unwrap();
         state.save(&root.join("state")).unwrap();
         let manager = SharingManager::new(Arc::new(config)).unwrap();
+        master_on(&manager);
 
         let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
         assert_eq!(results.len(), 1);
@@ -1345,9 +1401,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn master_switch_gates_start_and_metadata_download() {
+        let root = temp_dir("master-gate");
+        let manager = SharingManager::new(Arc::new(config(&root))).unwrap();
+        manager.enable("demo", ItemMode::Auto, true).unwrap();
+
+        let error = manager
+            .start(Some(vec!["demo".to_string()]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("global sharing is off"),
+            "{error}"
+        );
+        let error = manager
+            .download_metadata("", "fresh", "01_modelli/fresh")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("global sharing is off"),
+            "{error}"
+        );
+
+        assert!(manager.active_item_ids().is_empty());
+        assert!(!manager.master_enabled());
+        let persisted = SharingState::load(&root.join("state")).unwrap();
+        assert!(persisted.is_enabled("demo"));
+        assert!(!persisted.master_enabled);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn turning_the_master_switch_off_stops_a_live_session() {
+        let root = temp_dir("master-stop");
+        let config = config_for(&root, false, &[]);
+        let archive = root.join("archive");
+        write_lock_for(&archive, "demo", "01_modelli/demo");
+        std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        let manager = SharingManager::new(Arc::new(config)).unwrap();
+        manager.enable("demo", ItemMode::Seed, true).unwrap();
+        manager.set_master(true, Duration::ZERO).await.unwrap();
+
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].started, "{}", results[0].error);
+
+        let report = manager
+            .set_master(false, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(report.requested, 1);
+        assert!(report.timed_out.is_empty());
+        assert!(manager.active_item_ids().is_empty());
+        assert!(!manager.master_enabled());
+        let persisted = SharingState::load(&root.join("state")).unwrap();
+        assert!(!persisted.master_enabled);
+        assert!(persisted.is_enabled("demo"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn start_without_a_lock_fails_cleanly() {
         let root = temp_dir("no-lock");
         let manager = SharingManager::new(Arc::new(config(&root))).unwrap();
+        master_on(&manager);
         manager.enable("demo", ItemMode::Auto, true).unwrap();
         let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
         assert_eq!(results.len(), 1);
@@ -1793,6 +1911,7 @@ mod tests {
     async fn metadata_download_rejects_duplicate_id_and_target() {
         let root = temp_dir("download-duplicate");
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        master_on(&manager);
         write_lock_for(&root.join("archive"), "existing", "01_modelli/existing");
         assert!(manager
             .download_metadata(VALID_HASH, "existing", "01_modelli/new")
@@ -1810,6 +1929,7 @@ mod tests {
     async fn pending_metadata_downloads_reserve_the_id_and_target() {
         let root = temp_dir("download-reservation");
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        master_on(&manager);
         manager
             .pending_downloads
             .lock()
@@ -1843,6 +1963,7 @@ mod tests {
     async fn metadata_download_rejects_unsafe_input_before_writing() {
         let root = temp_dir("download-unsafe");
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        master_on(&manager);
         assert!(manager
             .download_metadata("not-an-info-hash", "demo", "01_modelli/demo")
             .await
@@ -1872,6 +1993,7 @@ mod tests {
     async fn metadata_download_requires_a_writable_volume() {
         let root = temp_dir("download-read-only");
         let manager = SharingManager::new(Arc::new(config_for(&root, true, &[]))).unwrap();
+        master_on(&manager);
         assert!(manager
             .download_metadata(VALID_HASH, "demo", "01_modelli/demo")
             .await
@@ -1927,6 +2049,7 @@ mod tests {
         std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
         std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
         manager.enable("demo", ItemMode::Seed, true).unwrap();
+        master_on(&manager);
 
         let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
         assert!(results[0].started, "{}", results[0].error);
@@ -1975,6 +2098,7 @@ mod tests {
         let (addr, fixture) = spawn_metadata_peer(metadata, info_hash, false).await;
         let manager =
             SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        master_on(&manager);
         assert!(manager
             .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
             .await
@@ -1995,6 +2119,7 @@ mod tests {
         let (addr, fixture) = spawn_metadata_then_pieces(metadata.clone(), data.clone(), 2).await;
         let manager =
             SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        master_on(&manager);
         let report = manager
             .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
             .await
@@ -2045,6 +2170,7 @@ mod tests {
     async fn metadata_download_fails_without_peers_and_writes_nothing() {
         let root = temp_dir("download-no-peers");
         let manager = SharingManager::new(Arc::new(config_for(&root, false, &[]))).unwrap();
+        master_on(&manager);
         let error = manager
             .download_metadata(VALID_HASH, "demo", "01_modelli/demo")
             .await
@@ -2066,6 +2192,7 @@ mod tests {
         let (addr, fixture) = spawn_metadata_peer(metadata, info_hash, true).await;
         let manager =
             SharingManager::new(Arc::new(config_for(&root, false, &[addr.to_string()]))).unwrap();
+        master_on(&manager);
         let error = manager
             .download_metadata(&hex::encode(info_hash), "demo", "01_modelli/demo")
             .await
