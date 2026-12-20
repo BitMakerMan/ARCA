@@ -3551,7 +3551,7 @@
       "</div>" +
       '<p class="panel-caption">Sharing is opt-in and inert at startup. Stop and cancel keep resumable pieces; cancel abandons the current download.</p></section>';
 
-    const countersPanel = '<section class="panel"><div class="panel-head"><h2>Runtime</h2><span class="panel-note">counts only</span></div>' +
+    const countersPanel = '<section class="panel"><div class="panel-head"><h2>Runtime</h2><span class="panel-note">live counters</span></div>' +
       '<dl class="meta-list">' +
       "<div><dt>Sessions</dt><dd>" + fmtNum(runtime.sessions_started) + " started · " + fmtNum(runtime.sessions_stopped) + " stopped</dd></div>" +
       "<div><dt>Peers</dt><dd>" + fmtNum(runtime.peers_connected) + " connected · " + fmtNum(runtime.peers_disconnected) + " left</dd></div>" +

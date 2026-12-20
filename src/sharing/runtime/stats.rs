@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Counts-only observability for the sharing runtime. Nothing here stores peer
-/// addresses, item ids or file contents; normal logs and status surfaces only
-/// expose aggregate numbers.
+/// Counts and bounded admin detail for the sharing runtime. Counts are
+/// complete; peer and endpoint lists are capped at 32 entries and are never
+/// written to normal logs. Runtime stats do not store item ids or file contents.
 #[derive(Debug)]
 pub struct RuntimeStats {
     started: Instant,

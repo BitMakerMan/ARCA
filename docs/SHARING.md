@@ -210,13 +210,17 @@ session first, or run another `arcad` instance with a different listen address.
 Stopping now releases both the TCP and uTP sockets before the stop returns, so a
 following session can reuse the same address without restarting the process.
 
-## Counts-only observability
+## Observability
 
-`arcad share status` and `/api/admin/sharing/status` expose aggregate counts
-only: sessions started/stopped, peers by state, pieces present/missing/failed,
+`arcad share status` prints aggregate counts and a per-item state line:
+sessions started/stopped, peers by state, pieces present/missing/failed,
 download/upload rates, timeouts, cancellations, verification failures,
-bitmap saves, backoff/connect/receive errors and lock write outcomes. Normal
-logs never include peer lists, addresses or file contents.
+bitmap saves, backoff/connect/receive errors and lock write outcomes. The admin
+endpoint `/api/admin/sharing/status` returns the same counts plus, for each live
+session, up to 32 peer details (address, state, quality, verified blocks,
+timeouts and choking flags) and up to 32 known endpoints (address and source) for
+the admin console. Those lists are admin-only and bounded; normal logs never
+include peer lists, addresses or file contents.
 
 The CLI status process reads the persisted opt-ins and its own (usually empty)
 runtime; when the HTTP server is running, use `/api/admin/sharing/status` for
@@ -252,11 +256,12 @@ string. The renderer enforces a hard **100-series cap**, so a malformed or
 unexpected value cannot grow the scrape cardinality.
 
 The metrics contract is **counts-only**: no peer addresses, item ids, info
-hashes, file names, file contents or secrets. The existing
-`GET /api/admin/sharing/status` JSON is unchanged. It deliberately retains item
-and session ids plus optional external reachability endpoint addresses for
-operator display; it never includes file contents or secrets. That endpoint is
-an accepted operator-plane limitation, not a metrics source.
+hashes, file names, file contents or secrets. The separate
+`GET /api/admin/sharing/status` JSON is an operator surface, not a metrics
+source: it retains item and session ids, optional external reachability endpoint
+addresses, and (since 0.3.0) bounded peer and endpoint detail lists. It never
+includes file contents or secrets, but it does expose peer addresses, so treat
+it as sensitive and keep it off public proxies.
 
 ## Safe retry
 

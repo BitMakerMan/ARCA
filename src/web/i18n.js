@@ -501,7 +501,7 @@ window.ARCA_I18N = {
     "OpenMetrics": "OpenMetrics",
     "Latest snapshot": "Ultimo snapshot",
     "Runtime": "Esecuzione",
-    "counts only": "solo conteggi",
+    "live counters": "contatori live",
     "Sessions": "Sessioni",
     "stopped": "ferme",
     "Peers": "Peer",

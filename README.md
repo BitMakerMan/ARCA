@@ -483,10 +483,10 @@ missing. The version decision is recorded in [RELEASE.md](RELEASE.md).
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): Windows, Linux x86_64, the Docker
-interoperability and crash-recovery matrices, and the native arm64 smoke pass;
-the physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour soak
-gates remain open and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.3.0 Windows E2E and browser run,
+plus the earlier Linux x86_64, Docker interoperability, crash-recovery and native
+arm64 smoke records. The physical Raspberry Pi, 10 TB disk, power-loss, restore
+and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 
