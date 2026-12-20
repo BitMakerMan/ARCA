@@ -612,6 +612,16 @@ def main(argv=None):
                     "cannot enable %s: %s" % (item["id"], (proc.stderr or proc.stdout).strip())
                 )
 
+        # Starting a session also requires the persisted global switch. This is
+        # the same permission an operator grants in the Sharing tab.
+        proc = run([arcad, "--config", config, "share", "on"], 30, check=False)
+        harness_log.append(proc.stdout.strip())
+        if proc.returncode != 0:
+            raise RuntimeError(
+                "cannot enable global sharing: %s"
+                % (proc.stderr or proc.stdout).strip()
+            )
+
         process = subprocess.Popen(
             [str(arcad), "--config", str(config), "share", "start"],
             stdout=log_handle,
