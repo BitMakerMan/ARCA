@@ -5,6 +5,119 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.6.0 — 2026-12-20
+
+- **Date:** 2026-12-20
+- **Code:** `feature/0.6.0-settings-ui` head `e9f5cc7`, merged to `main` as
+  `d53e827`, tagged `v0.6.0`
+- **Version:** `0.6.0`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Edge 159.0.4402.72 headless
+  (Playwright), isolated loopback server
+- **CI:** CI #76 (pull request), CI #77 (`main`), Crash recovery #34, Interop
+  matrix #34, Soak #27, Release #5
+- **Documentation:** user-facing notes are in
+  [RELEASE-NOTES.md](RELEASE-NOTES.md)
+
+### Result summary
+
+| Target | What ran | Result |
+|---|---|---|
+| Windows 11 x86_64 | Format, `cargo check --all-targets`, 549 library tests, web syntax, debug version | Pass |
+| Linux and Windows CI | Format, clippy, all-target tests, release builds, supply-chain, five fuzz targets, aarch64 build and native smoke | Pass |
+| Settings browser run | Seven sub-pages, save/reload, token guard, Advanced TOML, structured sharing, Overview checklist | Pass |
+| Release assets | Nine assets downloaded and verified against `SHA256SUMS` and sidecars | Pass |
+| Raspberry Pi 4 + 10 TB HDD | Physical install, power loss, restore, 72-hour soak | **Not run** |
+
+The Raspberry Pi row stays red. Packaging is supported; physical hardware
+validation is still an open release gate and is not claimed here.
+
+### Windows checks
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --check` | Pass |
+| Build check | `cargo check --all-targets` | Pass |
+| Tests | `cargo test --lib` | 549 passed, 0 failed |
+| Web syntax | `node --check src/web/app.js` and `node --check src/web/i18n.js` | Pass |
+| Version | `arcad --version` | `arcad 0.6.0` |
+
+CI ran `cargo fmt --all -- --check`, clippy with `--all-targets -- -D warnings`,
+`cargo test --locked --all-targets` and a release build on both `ubuntu-latest`
+and `windows-latest`; both jobs passed. The supply-chain job ran
+`cargo deny --locked check`, the five fuzz targets completed, the aarch64 cross
+build passed, and the native arm64 smoke test ran the packaged binary.
+
+The 549 tests include the Settings cases for secret redaction, comment- and
+backup-preserving access saves, non-loopback admin-token validation, the
+clear-and-replace token conflict, token-source reporting from the saved file,
+Advanced cache and refresh edits, and Hugging Face masking and restore.
+
+### Settings browser run
+
+The run used a separate configuration, state directory and archive under
+`%TEMP%\arca-settings-smoke`, served by the debug binary on
+`127.0.0.1:18099`. It did not touch `D:\ARCA_SERVER`, the production archive,
+existing models or the live `arcad.exe`.
+
+Playwright with headless Edge verified:
+
+- The Settings tab exposes seven sub-pages and marks the active one:
+  Access & security, Hugging Face, Download engine, AI providers, Sharing,
+  Documentation and Advanced.
+- Advanced loads the raw `[sharing]` TOML, and Sharing renders the structured
+  common keys with the live-discovery gate.
+- Access saves a runner token and reports success. The clear checkbox empties
+  the token field, and typing a new token clears the remove flag, so the two
+  actions cannot be combined in the form.
+- Hugging Face saves a token, reloads the page, reports the token as saved in
+  the placeholder, and leaves the input empty. The saved value never reached
+  the browser.
+- Overview renders the five checklist steps: volume, Hugging Face, engine,
+  sharing and first import.
+- No page errors or console errors were recorded.
+
+### Release and assets
+
+The release workflow built every package from tag `v0.6.0`; all six jobs passed.
+The aarch64 native smoke step verified the archive checksum and ran the packaged
+binary, which printed `arcad 0.6.0`.
+
+All nine assets were downloaded through the authenticated release API: four
+payloads, four `.sha256` sidecars and `SHA256SUMS`. Every payload hash matched
+both `SHA256SUMS` and its sidecar:
+
+```text
+ea58a66fd938a422fff2b20cace2ba5f71dcd44c02626600528a94ea769d0882  arca-install-0.6.0.tar.gz
+318522bd0fd7ccb923238289abda69016fa3ec58717a74cf167a852e447a33bf  arcad-0.6.0-aarch64-unknown-linux-gnu.tar.gz
+cc698542318a85ec4cf01c6bc54d3434d4573cefd5b3cc7356bf163812b57f96  arcad-0.6.0-x86_64-pc-windows-msvc.zip
+14096e160f0cf7d0cb6625fd9683ce87014514e2f99cabb900626a3501009af8  arcad-0.6.0-x86_64-unknown-linux-gnu.tar.gz
+```
+
+The release was published on 2026-12-20 at 22:28:28Z. The tag is annotated but
+unsigned: no signing key is configured, the same limitation recorded for earlier
+releases. Private-repository Actions jobs were blocked by an account billing
+message, so with maintainer approval the repository was public from 21:49:18Z to
+22:28:32Z for the checks and the tagged release. It was restored to private
+immediately after publication, and `private=true` was confirmed.
+
+### Not verified
+
+- Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
+  backup restore and a 72-hour soak.
+- The Settings Hugging Face test against a live `huggingface.co` endpoint or a
+  mirror. The page, save and reload were exercised; the network test button and
+  the source badge were not asserted.
+- A restart after saving a new access token to confirm the new token gate
+  end-to-end. The save path, conflict rejection, backup and token-source logic
+  are covered by the Rust tests.
+- The Windows executable extracted from the published zip. Its archive checksum
+  matched, and CI built and tested the same commit on `windows-latest`.
+- An external security audit and cryptographic signing of tags or assets.
+- Safari, Firefox and physical mobile devices; the browser evidence is headless
+  Edge only.
+- Live sharing sessions and discovery; sharing remains outside the Phase 1
+  support promise.
+
 ## 0.5.0 — 2026-12-20
 
 - **Date:** 2026-12-20
