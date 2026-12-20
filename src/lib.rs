@@ -19,5 +19,6 @@ pub mod metainfo;
 pub mod planning;
 pub mod scan;
 pub mod server;
+pub mod settings;
 pub mod sharing;
 pub mod volumes;

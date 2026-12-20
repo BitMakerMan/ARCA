@@ -4,6 +4,12 @@ Arca is configured by one TOML file and a small state directory. The archive
 itself is data, not configuration: it can be backed up, moved, or placed on
 another disk independently.
 
+After the first start, the admin console **Settings** tab edits the operational
+configuration: access tokens, the listener address, Hugging Face access, the
+download engine, AI providers, sharing, documentation and advanced runtime
+values. The TOML remains the bootstrap and recovery file, because `arcad` reads
+the bind address and access tokens before the console exists.
+
 The default configuration file is `arca.toml`. The double-click launcher uses
 `config\arca.toml` next to `arcad.exe`.
 
@@ -144,17 +150,53 @@ credentials and job history, so protect it accordingly.
 
 Hugging Face token precedence:
 
-1. `engine.hf_token` in the TOML, if non-empty.
-2. The environment variable named by `engine.hf_token_env` (default `HF_TOKEN`).
-3. `HUGGING_FACE_HUB_TOKEN`.
+1. The token saved in **Settings > Hugging Face** (`state/control.json`).
+2. `engine.hf_token` in the TOML, if non-empty.
+3. The environment variable named by `engine.hf_token_env` (default `HF_TOKEN`).
+4. `HUGGING_FACE_HUB_TOKEN`.
+
+The console shows only whether a token is set and its source; it never returns
+the value to the browser. A new token string replaces the saved one, `***`
+keeps it, and an explicit clear removes it. The CLI and the admin console read
+the same precedence.
 
 This token is only for upstream Hugging Face access. It is not the runner token
 and not the admin token.
 
-`download_jobs` and `reserve_gb` in the TOML apply to CLI commands. The admin
-console stores its own engine settings in `state\control.json`, initialized with
-8 jobs and a 50 GB reserve. The **Engines** tab edits those values, and admin
-jobs use them. If you use both CLI and admin downloads, set both places.
+`download_jobs` and `reserve_gb` in the TOML are the startup defaults. The admin
+console stores the live engine settings in `state/control.json`, initialized
+from these values. **Settings > Download engine** edits them, and the CLI reads
+the same file unless `--jobs` or `--reserve-gb` overrides it. There is no second
+source of truth to keep in sync.
+
+## Settings in the admin console
+
+The **Settings** tab replaces the old Engines configuration tab. Its sub-pages
+are:
+
+| Page | What it owns | Applies |
+|---|---|---|
+| Access & security | `bind`, runner token, admin token | Restart |
+| Hugging Face | endpoint, token, token variable | Immediately, new jobs |
+| Download engine | reserve, parallel downloads | Immediately, new jobs |
+| AI providers | providers, models, task map | Immediately |
+| Sharing | common `[sharing]` keys | Restart |
+| Documentation | automatic proposal settings | Immediately |
+| Advanced | refresh, cache, raw `[sharing]` TOML, redacted file, backups | Restart |
+
+Access and Advanced edits validate the complete TOML, write a timestamped
+backup, use a base SHA-256 to prevent lost updates, and replace the file
+atomically. Secrets are write-only: responses expose `*_set` and `*_source`,
+and the advanced view redacts `server.token`, `admin.token` and
+`engine.hf_token` as `***`.
+
+Rare and dangerous settings are visible in **Advanced**, not hidden. A bind or
+token change can still lock the operator out of the console, so keep shell
+access and the TOML file. To recover, edit `arca.toml` and restart `arcad`, or
+run `arcad init` for a fresh configuration.
+
+The **Overview** tab starts with a setup checklist: volume, optional Hugging
+Face token, engine/provider, optional sharing, first import.
 
 ## [sharing]
 
@@ -243,10 +285,12 @@ Precedence:
 |---|---|
 | Runner token | `server.token`, then `ARCA_TOKEN`, then open |
 | Admin token | `admin.token`, then `ARCA_ADMIN_TOKEN`, then loopback-only |
-| HF token | `engine.hf_token`, then `hf_token_env`, then `HUGGING_FACE_HUB_TOKEN` |
+| HF token | Settings (`state/control.json`), then `engine.hf_token`, then `hf_token_env`, then `HUGGING_FACE_HUB_TOKEN` |
 
-Tokens are read when the configuration is loaded. Restart after changing them.
-The admin token is only accepted in the `X-Arca-Admin` header, not in the query
+Tokens are read when the configuration is loaded. Restart after changing the
+runner or admin token. Hugging Face settings saved in the console apply to new
+jobs immediately. The admin token is only accepted in the `X-Arca-Admin` header,
+not in the query
 string. The runner token accepts `Authorization: Bearer ...` or `?token=...`.
 
 ## Paths
@@ -408,7 +452,7 @@ every working-tree file.
 
 ```text
 state/
-  control.json       providers, tasks, admin engine settings, docs settings, sources
+  control.json       providers, tasks, HF access, engine settings, docs settings, sources
   jobs.json          persistent job queue
   curation.json      approved curation overlay
   sharing.json       sharing schema 2: global switch, opt-ins, pause and licence acknowledgements
@@ -431,8 +475,9 @@ is treated as English, so archives created before 0.3.0 remain readable. The
 admin console can select languages per manual generation and approves each
 variant independently.
 
-`control.json` can contain provider API keys. It is separate from the archive
-and should be protected and backed up as sensitive configuration. The admin
+`control.json` can contain provider API keys and the Hugging Face token. It is
+separate from the archive and should be protected and backed up as sensitive
+configuration. It is written with mode `0600` on Unix. The admin
 `GET /api/admin/control` response masks keys; a `PUT` with `***` preserves the
 stored value.
 
@@ -450,11 +495,11 @@ Each provider entry also stores the last discovered model catalog:
 }
 ```
 
-`model_catalog` holds the structured metadata shown in the Engines model list
+`model_catalog` holds the structured metadata shown in the provider model list
 and in the task model dropdowns. `models` remains a plain ID list for older
 clients and job code. Both are metadata only: no prompts, responses, or
 secrets. The cache survives restarts, is replaced by **Refresh models**
-(`POST /api/admin/providers/models`), and is preserved when the Engines form is
+(`POST /api/admin/providers/models`), and is preserved when the provider form is
 saved without the cache fields as long as the base URL does not change.
 
 The state directory is not required to serve existing content, but jobs,
@@ -570,9 +615,14 @@ multiple instances is possible, but writes must be coordinated outside Arca.
 
 ### Rotate tokens or change the bind address
 
-Edit `arca.toml` (or change the environment variables) and restart. Existing
-client scripts must use the new runner token. Changing `bind` also changes the
-admin loopback decision and may require setting an admin token.
+Use **Settings > Access & security** in the admin console, or edit `arca.toml`
+(or change the environment variables), then restart. The console validates the
+complete file, writes a timestamped backup and refuses to bind a non-loopback
+address without an admin token. Existing client scripts must use the new runner
+token. Changing `bind` also changes the admin loopback decision.
+
+If a bad change locks the console, edit `arca.toml` from the shell and restart,
+or run `arcad init` to regenerate a configuration.
 
 ### Recover from a missing volume
 

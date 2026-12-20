@@ -39,12 +39,16 @@ obfuscation, **not** authentication or anonymity.
 is separate from the persisted global switch in `state/sharing.json`: both must
 allow an action before discovery or a session can run.
 
-The admin **Sharing** tab includes a raw editor for this block. It loads only
-the `[sharing]` table and its sub-tables, validates the complete configuration
-with the normal startup loader, writes a timestamped backup, and replaces the
-file after validation. Comments and every other section stay untouched; a hash guard
-refuses a save when the file changed on disk. Restart `arcad` to apply the new
-values.
+The admin console edits this block from **Settings > Sharing** (structured
+common fields) and **Settings > Advanced** (the raw `[sharing]` TOML, including
+discovery and reachability). The structured form changes only the common keys
+and keeps the sub-tables; the raw editor loads only the `[sharing]` table and
+its sub-tables. Both validate the complete configuration with the normal startup
+loader, write a timestamped backup, and replace the file after validation.
+Comments and every other section stay untouched; a hash guard refuses a save
+when the file changed on disk. Restart `arcad` to apply the new values. The
+**Sharing** tab remains the operational view for live sessions and per-item
+opt-ins.
 
 Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
 `[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
@@ -100,6 +104,8 @@ GET  /api/admin/sharing/metrics
 POST /api/admin/sharing/master      {"enabled":true|false}
 GET  /api/admin/sharing/settings
 PUT  /api/admin/sharing/settings   {"toml":"[sharing]...","base_sha256":"..."}
+PUT  /api/admin/settings/sharing   {"settings":{"mode":"lan",...},"base_sha256":"..."}
+GET  /api/admin/settings            access, HF, sharing, advanced and engine views
 POST /api/admin/sharing/enable      {"id":"demo","mode":"auto","accept_license_risk":false}
 POST /api/admin/sharing/disable     {"id":"demo"}
 POST /api/admin/sharing/start       {"id":"demo"} or {}

@@ -12,10 +12,11 @@ use crate::control::write_atomic;
 use anyhow::{bail, Context, Result};
 use chrono::Local;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Table};
 
 const DEFAULT_BLOCK: &str = r#"# Sharing is opt-in: nothing is announced or transferred until an item is
 # enabled and a session is started.
@@ -52,6 +53,203 @@ pub struct SharingSettingsSaved {
     pub sha256: String,
     pub toml: String,
     pub backup: String,
+}
+
+/// Structured view of the settings an operator normally changes. The raw
+/// TOML block stays available for discovery and reachability tuning.
+#[derive(Debug, Clone, Serialize)]
+pub struct SharingView {
+    pub path: String,
+    pub sha256: String,
+    pub toml: String,
+    pub restart_required: bool,
+    pub enabled: bool,
+    pub mode: String,
+    pub protocol: String,
+    pub encryption: String,
+    pub listen: String,
+    pub max_sessions: usize,
+    pub max_connections: usize,
+    pub upload_slots: usize,
+    pub download_rate_bytes: Option<u64>,
+    pub upload_rate_bytes: Option<u64>,
+    pub peers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharingSaved {
+    pub path: String,
+    pub sha256: String,
+    pub toml: String,
+    pub backup: String,
+    pub restart_required: bool,
+}
+
+pub fn view(path: &Path, _config: &Config) -> Result<SharingView> {
+    let settings = load(path)?;
+    // Read the current file rather than the startup snapshot so the console
+    // reflects a save immediately, even though the runtime needs a restart.
+    let parsed: toml::Value =
+        toml::from_str(&settings.toml).with_context(|| "invalid [sharing] block")?;
+    let sharing: crate::config::SharingConfig = parsed
+        .get("sharing")
+        .cloned()
+        .unwrap_or_else(|| toml::Value::Table(Default::default()))
+        .try_into()
+        .with_context(|| "invalid [sharing] block")?;
+    Ok(SharingView {
+        path: settings.path,
+        sha256: settings.sha256,
+        toml: settings.toml,
+        restart_required: true,
+        enabled: sharing.enabled,
+        mode: sharing.mode.clone(),
+        protocol: sharing.protocol.clone(),
+        encryption: sharing.encryption.clone(),
+        listen: sharing.listen.clone(),
+        max_sessions: sharing.max_sessions,
+        max_connections: sharing.max_connections,
+        upload_slots: sharing.upload_slots,
+        download_rate_bytes: sharing.download_rate_bytes,
+        upload_rate_bytes: sharing.upload_rate_bytes,
+        peers: sharing.peers.clone(),
+    })
+}
+
+/// Save the common `[sharing]` keys without touching the discovery and
+/// reachability sub-tables. `null` clears a rate limit; an absent key keeps
+/// the current value.
+pub fn save_structured(path: &Path, patch: &Value, base_sha256: &str) -> Result<SharingSaved> {
+    let raw = read(path)?;
+    let actual = sha256(raw.as_bytes());
+    if base_sha256.trim() != actual {
+        return Err(SettingsConflict.into());
+    }
+    let mut doc: DocumentMut = raw.parse().with_context(|| "invalid TOML configuration")?;
+    if !doc.contains_key("sharing") {
+        doc["sharing"] = Item::Table(Table::new());
+    }
+    let table = doc["sharing"]
+        .as_table_mut()
+        .context("the sharing section must be a table")?;
+
+    if let Some(value) = patch.get("enabled") {
+        table["enabled"] = toml_edit::value(
+            value
+                .as_bool()
+                .context("sharing.enabled must be true or false")?,
+        );
+    }
+    if let Some(value) = patch.get("mode") {
+        table["mode"] = toml_edit::value(
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .context("sharing.mode must be lan or wide")?,
+        );
+    }
+    if let Some(value) = patch.get("protocol") {
+        table["protocol"] = toml_edit::value(
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .context("sharing.protocol is missing")?,
+        );
+    }
+    if let Some(value) = patch.get("encryption") {
+        table["encryption"] = toml_edit::value(
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .context("sharing.encryption is missing")?,
+        );
+    }
+    if let Some(value) = patch.get("listen") {
+        table["listen"] = toml_edit::value(
+            value
+                .as_str()
+                .map(str::trim)
+                .context("sharing.listen must be a string")?,
+        );
+    }
+    for (key, field) in [
+        ("max_sessions", "sharing.max_sessions"),
+        ("max_connections", "sharing.max_connections"),
+        ("upload_slots", "sharing.upload_slots"),
+    ] {
+        if let Some(value) = patch.get(key) {
+            let value = value
+                .as_u64()
+                .with_context(|| format!("{field} must be a positive integer"))?;
+            let value = i64::try_from(value).with_context(|| format!("{field} is too large"))?;
+            table[key] = toml_edit::value(value);
+        }
+    }
+    for key in ["download_rate_bytes", "upload_rate_bytes"] {
+        if let Some(value) = patch.get(key) {
+            if value.is_null() {
+                table.remove(key);
+            } else {
+                let value = value
+                    .as_u64()
+                    .with_context(|| format!("sharing.{key} must be a byte count or null"))?;
+                let value =
+                    i64::try_from(value).with_context(|| format!("sharing.{key} is too large"))?;
+                table[key] = toml_edit::value(value);
+            }
+        }
+    }
+    if let Some(value) = patch.get("peers") {
+        let peers = value
+            .as_array()
+            .context("sharing.peers must be an array of endpoints")?;
+        let mut array = toml_edit::Array::new();
+        for peer in peers {
+            let peer = peer
+                .as_str()
+                .map(str::trim)
+                .filter(|peer| !peer.is_empty())
+                .context("sharing.peers entries must be non-empty strings")?;
+            array.push(peer);
+        }
+        table["peers"] = toml_edit::value(array);
+    }
+
+    let candidate = doc.to_string();
+    validate(path, &candidate)?;
+    let backup = backup_path(path);
+    let permissions = std::fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    std::fs::write(&backup, raw.as_bytes())
+        .with_context(|| format!("cannot write configuration backup {}", backup.display()))?;
+    if let Some(permissions) = permissions {
+        std::fs::set_permissions(&backup, permissions).with_context(|| {
+            format!(
+                "cannot preserve permissions for configuration backup {}",
+                backup.display()
+            )
+        })?;
+    }
+    write_atomic(path, candidate.as_bytes())?;
+    let written = read(path)?;
+    if written != candidate {
+        let _ = std::fs::copy(&backup, path);
+        bail!(
+            "configuration write did not round-trip: previous file restored from {}",
+            backup.display()
+        );
+    }
+    Ok(SharingSaved {
+        path: path.display().to_string(),
+        sha256: sha256(written.as_bytes()),
+        toml: extract(&written)?,
+        backup: backup.display().to_string(),
+        restart_required: true,
+    })
 }
 
 /// Raised when the configuration on disk no longer matches the base hash the
@@ -378,6 +576,67 @@ root = "data"
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("dns_seed.host"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn structured_save_updates_common_fields_and_keeps_advanced_tables() {
+        let path = temp_config(
+            "structured",
+            &format!(
+                "{BASE}\n[sharing]\nenabled = false\nmode = \"lan\"\n\n[sharing.discovery.dns_seed]\nenabled = false\n"
+            ),
+        );
+        let settings = load(&path).unwrap();
+        let saved = save_structured(
+            &path,
+            &serde_json::json!({
+                "mode": "wide",
+                "protocol": "tcp",
+                "encryption": "require",
+                "listen": "0.0.0.0:6881",
+                "max_sessions": 6,
+                "max_connections": 96,
+                "upload_slots": 12,
+                "download_rate_bytes": 1048576,
+                "upload_rate_bytes": null,
+                "peers": ["192.0.2.10:6881"],
+            }),
+            &settings.sha256,
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("mode = \"wide\""));
+        assert!(raw.contains("max_sessions = 6"));
+        assert!(raw.contains("download_rate_bytes = 1048576"));
+        assert!(!raw.contains("upload_rate_bytes"));
+        assert!(raw.contains("[sharing.discovery.dns_seed]"));
+        assert!(Path::new(&saved.backup).exists());
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.sharing.mode, "wide");
+        assert_eq!(cfg.sharing.max_sessions, 6);
+        assert_eq!(cfg.sharing.peers, vec!["192.0.2.10:6881"]);
+        let view = view(&path, &cfg).unwrap();
+        assert_eq!(view.protocol, "tcp");
+        assert_eq!(view.download_rate_bytes, Some(1048576));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn structured_save_rejects_invalid_values() {
+        let path = temp_config(
+            "structured-invalid",
+            &format!("{BASE}\n[sharing]\nenabled = false\n"),
+        );
+        let settings = load(&path).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(save_structured(
+            &path,
+            &serde_json::json!({ "mode": "bogus" }),
+            &settings.sha256
+        )
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

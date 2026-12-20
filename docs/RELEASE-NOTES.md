@@ -1,4 +1,50 @@
-# Release notes — Arca 0.5.0
+# Release notes
+
+## Arca 0.6.0
+
+Arca 0.6.0 consolidates configuration in the admin console. **Settings** is now
+one area with sub-pages for Access & security, Hugging Face, Download engine,
+AI providers, Sharing, Documentation and Advanced. The old **Engines** tab is
+replaced by **Settings > AI providers**; **Sharing** remains the live-session
+view. The manifest, lock, job and sharing wire contracts are unchanged.
+
+### What shipped
+
+- **One Settings area.** Access & security edits the bind address, runner token
+  and admin token. Changes validate the complete TOML, write a timestamped
+  backup, keep comments and unrelated sections, use a base SHA-256, and replace
+  the file atomically. A restart is requested because the listener reads these
+  values at startup.
+- **Hugging Face from the UI.** Endpoint, token and token variable are stored in
+  `state/control.json`. The token is write-only: the API returns `*_set` and
+  `*_source`, never the value. A test button checks the endpoint and resolves a
+  small public repo. Precedence is Settings token, TOML token, token variable,
+  then `HUGGING_FACE_HUB_TOKEN`.
+- **One engine configuration.** The console engine settings (reserve, parallel
+  downloads) now initialize from `arca.toml`, and the CLI reads
+  `state/control.json` unless a flag overrides it. Admin plan previews use the
+  same Hugging Face endpoint and token as downloads.
+- **Structured sharing.** Common `[sharing]` keys have a form under
+  **Settings > Sharing**; the raw block, discovery and reachability stay under
+  **Advanced**. Both paths keep sub-tables and comments, validate the whole
+  file, write a backup and require a restart.
+- **Visible Advanced section.** Refresh interval, cache path, redacted
+  `arca.toml`, recent backups and the raw `[sharing]` editor are visible in a
+  collapsible, documented page. Bootstrap and recovery remain file/CLI
+  operations so a bad bind or token can be fixed from the shell.
+- **Setup checklist.** **Overview** starts with volume, optional Hugging Face
+  token, engine/provider, optional sharing and first import, each linking to
+  the relevant page.
+
+### Compatibility
+
+- Existing `arca.toml` and `state/control.json` files load unchanged; missing
+  Hugging Face fields default to empty and fall back to the previous behavior.
+- `GET/PUT /api/admin/control` keeps its masking rules: `***` preserves a saved
+  secret. New settings endpoints are additive.
+- No archive, manifest, lock or public API format changed.
+
+## Arca 0.5.0
 
 Arca 0.5.0 reorganizes the admin console around the real archive workflow and
 turns **Volumes** into a capacity and composition view. The release adds a
