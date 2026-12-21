@@ -186,6 +186,22 @@ code, pre, kbd { font-family: var(--mono); }
 }
 .nav-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.045); }
 .nav-btn.is-active { color: var(--text); background: rgba(45, 212, 191, 0.1); }
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #032521;
+  font-size: 10px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+}
 
 .header-tools {
   display: flex;
@@ -2430,11 +2446,13 @@ select:focus {
 .admin-job-filter.is-active .chip-count { color: var(--accent-2); }
 .admin-toolbar-actions { display: flex; align-items: center; gap: 10px; }
 .admin-toolbar-actions .btn { margin: 0; }
+.plan-toolbar { margin-bottom: 14px; }
 .admin-content { min-height: 280px; }
 .admin-loading { display: flex; flex-direction: column; gap: 12px; padding: 24px; }
 
 .admin-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .admin-grid.two { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; }
+.admin-split-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); align-items: start; }
 .admin-grid > .panel { min-width: 0; margin: 0; }
 
 .steps-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
@@ -2518,6 +2536,7 @@ select:focus {
 .admin-table .link-btn { margin-right: 10px; }
 .admin-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin-top: 12px; }
 .admin-ops-form-panel { grid-column: span 2; }
+.admin-grid.two .admin-ops-form-panel { grid-column: auto; }
 .ops-plan-scroll { max-height: 520px; overflow-y: auto; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > span { color: var(--dim); font-size: 10.5px; }

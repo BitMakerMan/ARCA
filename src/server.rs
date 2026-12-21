@@ -998,4 +998,26 @@ mod security_tests {
         assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
         assert!(!html.contains("{{NONCE}}"));
     }
+
+    #[test]
+    fn downloads_workspace_is_a_first_class_view() {
+        assert!(INDEX_HTML.contains("id=\"view-downloads\""));
+        assert!(INDEX_HTML.contains("data-view=\"downloads\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"web\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"disk\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"queue\""));
+        assert!(INDEX_HTML.contains("id=\"downloadsTokenForm\""));
+        assert!(INDEX_HTML.contains("data-admin-tab=\"plan\""));
+        for legacy in ["download", "jobs", "import", "operations", "manifest"] {
+            let tab = format!("data-admin-tab=\"{legacy}\"");
+            assert!(
+                !INDEX_HTML.contains(&tab),
+                "legacy admin tab should be gone: {tab}"
+            );
+        }
+        assert!(INDEX_JS.contains("function loadDownloads"));
+        assert!(INDEX_JS.contains("function renderDownloads"));
+        assert!(INDEX_JS.contains("function openPlanPage"));
+        assert!(INDEX_JS.contains("function adminPlanPageHTML"));
+    }
 }

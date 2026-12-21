@@ -499,13 +499,13 @@ returns `409 replace_required` with the existing item unless the body includes
 `"confirm_replace": true`; the console shows the replacement before applying. A successful apply writes a backup under
 `00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
 
-The admin **Add & download** tab is a guided frontend over the same routes: it
+**Downloads > Add & download** is a guided frontend over the same routes: it
 normalises a Hugging Face URL or `org/model`, or accepts a git remote, calls
 `inspect`, shows the manifest diff from `preview`, then lets the operator apply
 it and optionally queue a normal download job. A read-only volume disables the
-apply step. The JSON manifest editor remains available for bulk imports. The
-wizard never bypasses the manifest, lock, hash, budget, licence, backup or audit
-checks.
+apply step. The JSON manifest editor remains available under
+**Admin > Plan > Manifest** for bulk imports. The wizard never bypasses the
+manifest, lock, hash, budget, licence, backup or audit checks.
 
 ```powershell
 curl.exe -X POST `

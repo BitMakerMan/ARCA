@@ -29,6 +29,7 @@
 
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-btn" href="#catalog" data-view="catalog">Catalog</a>
+        <a class="nav-btn" href="#downloads" data-view="downloads">Downloads<span id="downloadsBadge" class="nav-badge" hidden></span></a>
         <a class="nav-btn" href="#volumes" data-view="volumes">Volumes</a>
         <a class="nav-btn" href="#api" data-view="api">API</a>
         <a class="nav-btn nav-admin" href="#admin" data-view="admin">Admin</a>
@@ -212,6 +213,44 @@
       </div>
     </section>
 
+    <!-- ============================ DOWNLOADS ============================ -->
+    <section id="view-downloads" class="view" aria-labelledby="downloads-title" hidden>
+      <div class="page-head admin-head">
+        <p class="eyebrow">Acquisition</p>
+        <h1 id="downloads-title">Downloads.</h1>
+        <p class="lede">Add something new, import a folder you already have, and follow every job in the same place. Nothing is written until you confirm.</p>
+      </div>
+
+      <div id="downloadsLock" class="panel admin-lock" hidden>
+        <div class="panel-head">
+          <h2>Administrator access</h2>
+          <span class="panel-note" id="downloadsLockMode">dedicated token</span>
+        </div>
+        <p class="panel-caption">Downloads change the archive, so this workspace uses the admin plane. Enter the admin token once; runners keep seeing a read-only store.</p>
+        <form id="downloadsTokenForm" class="inline-form" autocomplete="off">
+          <input id="downloadsTokenInput" class="form-input" type="password" placeholder="admin token" spellcheck="false" autocomplete="current-password">
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </form>
+        <p id="downloadsTokenError" class="form-error" hidden></p>
+        <p class="panel-caption">No token configured? Admin access may be limited to this machine. Open <a class="link-inline" href="#admin">Admin</a> for the connection details.</p>
+      </div>
+
+      <div id="downloadsBody" hidden>
+        <div class="admin-toolbar downloads-toolbar">
+          <div class="admin-tabs" id="downloadsModes" role="tablist" aria-label="Download workspace sections">
+            <button class="admin-tab is-active" type="button" data-downloads-mode="web" role="tab" aria-selected="true">Add &amp; download</button>
+            <button class="admin-tab" type="button" data-downloads-mode="disk" role="tab" aria-selected="false">Import from disk</button>
+            <button class="admin-tab" type="button" data-downloads-mode="queue" role="tab" aria-selected="false">Jobs &amp; queue</button>
+          </div>
+          <div class="admin-toolbar-actions">
+            <span id="downloadsRefreshState" class="panel-note">&mdash;</span>
+            <button class="btn btn-ghost btn-sm" type="button" id="downloadsRefresh">Refresh</button>
+          </div>
+        </div>
+        <div id="downloadsContent" class="admin-content"></div>
+      </div>
+    </section>
+
     <!-- ============================= VOLUMES ============================= -->
     <section id="view-volumes" class="view" aria-labelledby="volumes-title" hidden>
       <div class="page-head">
@@ -376,7 +415,7 @@ snapshot_download(
       <div class="page-head admin-head">
         <p class="eyebrow">Admin console</p>
         <h1 id="admin-title">Administration.</h1>
-        <p class="lede">Prepare the ark: volumes, downloads, imports, plans, jobs and documentation. Runners keep seeing a read-only store; here you decide what Arca should become.</p>
+        <p class="lede">Configure the archive: volumes, the full plan, sharing, documentation and settings. Downloads and imports have their own workspace, so this console stays about policy rather than daily work.</p>
       </div>
 
       <div id="adminNotice" class="callout admin-notice" hidden></div>
@@ -398,17 +437,11 @@ snapshot_download(
         <div class="admin-toolbar">
           <div class="admin-tabs" id="adminTabs" role="tablist" aria-label="Administration sections">
             <button class="admin-tab is-active" type="button" data-admin-tab="overview" role="tab" aria-selected="true">Overview</button>
+            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Plan</button>
             <button class="admin-tab" type="button" data-admin-tab="volumes" role="tab" aria-selected="false">Volumes</button>
-            <button class="admin-tab" type="button" data-admin-tab="download" role="tab" aria-selected="false">Add &amp; download</button>
-            <button class="admin-tab" type="button" data-admin-tab="import" role="tab" aria-selected="false">Import</button>
-            <button class="admin-tab" type="button" data-admin-tab="operations" role="tab" aria-selected="false">Plan &amp; operations</button>
-            <button class="admin-tab" type="button" data-admin-tab="jobs" role="tab" aria-selected="false">Jobs</button>
-            <span class="admin-tab-sep" aria-hidden="true"></span>
             <button class="admin-tab" type="button" data-admin-tab="sharing" role="tab" aria-selected="false">Sharing</button>
+            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Documentation</button>
             <button class="admin-tab" type="button" data-admin-tab="settings" role="tab" aria-selected="false">Settings</button>
-            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest editor</button>
-            <span class="admin-tab-sep" aria-hidden="true"></span>
-            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Docs &amp; proposals</button>
           </div>
           <div class="admin-toolbar-actions">
             <span id="adminRefreshState" class="panel-note">—</span>

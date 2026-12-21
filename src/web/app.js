@@ -78,6 +78,10 @@
     ready: false,
     loading: false,
     tab: "overview",
+    planPage: "overview",
+    downloadsMode: "web",
+    downloadsBusy: false,
+    lastAdminError: "",
     status: null,
     control: null,
     sharing: null,
@@ -1363,12 +1367,43 @@
       return;
     }
 
+    if (raw === "downloads" || raw.indexOf("downloads/") === 0) {
+      const mode = raw === "downloads" ? "web" : raw.slice("downloads/".length);
+      if (mode === "disk" || mode === "queue" || mode === "web") admin.downloadsMode = mode;
+      setView("downloads", { scroll: false });
+      return;
+    }
+
+    if (raw.indexOf("admin/") === 0) {
+      const tab = raw.slice("admin/".length);
+      // Old acquisition links keep working, but they now open the dedicated
+      // workspace instead of reviving the removed admin tabs.
+      if (tab === "download" || tab === "jobs" || tab === "import") {
+        admin.downloadsMode = tab === "import" ? "disk" : tab === "jobs" ? "queue" : "web";
+        window.history.replaceState(null, "", "#downloads/" + admin.downloadsMode);
+        setView("downloads", { scroll: false });
+        return;
+      }
+      admin.tab = adminTabAlias(tab);
+      if (admin.tab === "plan") {
+        if (tab === "manifest") admin.planPage = "manifest";
+        else if (tab === "plan" || tab === "operations") admin.planPage = "overview";
+      }
+      if (tab === "engines") admin.settingsPage = "providers";
+      if (tab === "operations" || tab === "engines" || tab === "proposals" || tab === "sources") {
+        window.history.replaceState(null, "", "#admin/" + admin.tab);
+      }
+      setView("admin", { scroll: false });
+      if (admin.ready) refreshAdminData(true);
+      return;
+    }
+
     setView(raw || "catalog");
   }
 
   function setView(name, options) {
     const opts = options || {};
-    const allowed = ["catalog", "volumes", "api", "admin"];
+    const allowed = ["catalog", "downloads", "volumes", "api", "admin"];
     const view = allowed.indexOf(name) !== -1 ? name : "catalog";
     const changed = state.view !== view;
 
@@ -1384,10 +1419,28 @@
 
     state.view = view;
     if (view === "admin") loadAdmin();
+    if (view === "downloads") loadDownloads();
     if (view === "catalog") loadSharingSummary();
     if (changed && opts.scroll !== false) {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
+  }
+
+  function adminTabAlias(tab) {
+    const aliases = {
+      operations: "plan",
+      manifest: "plan",
+      plan: "plan",
+      engines: "settings",
+      proposals: "docs",
+      sharing: "sharing",
+      settings: "settings",
+      sources: "volumes",
+      volumes: "volumes",
+      docs: "docs",
+      overview: "overview",
+    };
+    return aliases[tab] || "overview";
   }
 
   function goToCatalogVolume(volumeId) {
@@ -1574,14 +1627,43 @@
     const entry = event.target.closest("[data-admin-entry]");
     if (!entry) return;
     event.preventDefault();
-    const tab = entry.dataset.adminEntry === "sources" ? "volumes" : entry.dataset.adminEntry;
-    if (admin.ready) switchAdminTab(tab);
-    else admin.tab = tab;
-    if (window.location.hash === "#admin") {
-      setView("admin");
+    openAdminEntry(entry.dataset.adminEntry);
+  }
+
+  function openDownloads(mode) {
+    admin.downloadsMode = mode === "disk" || mode === "queue" ? mode : "web";
+    const target = "#downloads/" + admin.downloadsMode;
+    if (window.location.hash === target) setView("downloads");
+    else window.location.hash = target;
+  }
+
+  function openPlanPage(page) {
+    admin.planPage = page === "manifest" ? "manifest" : "overview";
+    admin.tab = "plan";
+    const target = "#admin/" + (admin.planPage === "manifest" ? "manifest" : "plan");
+    if (window.location.hash === target) {
+      setView("admin", { scroll: false });
+      if (admin.ready) refreshAdminData(true);
     } else {
-      window.location.hash = "admin";
+      window.location.hash = target;
     }
+  }
+
+  function openAdminEntry(name) {
+    const entry = name === "sources" ? "volumes" : name;
+    if (entry === "download" || entry === "jobs" || entry === "import") {
+      openDownloads(entry === "import" ? "disk" : entry === "jobs" ? "queue" : "web");
+      return;
+    }
+    if (entry === "operations" || entry === "plan" || entry === "manifest") {
+      openPlanPage(entry === "manifest" ? "manifest" : "overview");
+      return;
+    }
+    admin.tab = adminTabAlias(entry);
+    if (admin.ready) switchAdminTab(admin.tab);
+    const target = "#admin/" + admin.tab;
+    if (window.location.hash === target) setView("admin", { scroll: false });
+    else window.location.hash = target;
   }
 
   function onAdminClick(event) {
@@ -1592,18 +1674,48 @@
       switchAdminTab(tab.dataset.adminTab);
       return;
     }
+    const downloadsMode = target.closest("[data-downloads-mode]");
+    if (downloadsMode) {
+      event.preventDefault();
+      const mode = downloadsMode.dataset.downloadsMode || "web";
+      admin.downloadsMode = mode === "disk" || mode === "queue" ? mode : "web";
+      window.history.replaceState(null, "", "#downloads/" + admin.downloadsMode);
+      renderDownloads();
+      refreshAdminData(true);
+      return;
+    }
+    const planPage = target.closest("[data-plan-page]");
+    if (planPage) {
+      event.preventDefault();
+      const page = planPage.dataset.planPage === "manifest" ? "manifest" : "overview";
+      if (admin.planPage === page) return;
+      admin.planPage = page;
+      window.history.replaceState(null, "", "#admin/" + (page === "manifest" ? "manifest" : "plan"));
+      renderAdmin();
+      refreshAdminData(true);
+      return;
+    }
     const goto = target.closest("[data-admin-goto]");
     if (goto) {
       event.preventDefault();
+      const destination = goto.dataset.adminGoto;
       const volumeId = goto.dataset.volumeDownload || "";
       if (volumeDetailDialog && volumeDetailDialog.open) closeVolumeDetail();
-      if (goto.dataset.settingsPage) admin.settingsPage = goto.dataset.settingsPage;
-      switchAdminTab(goto.dataset.adminGoto);
       if (volumeId) {
         admin.download.volume = volumeId;
         admin.download.form.volume = volumeId;
         loadDownloadPlan(volumeId);
       }
+      if (goto.dataset.settingsPage) admin.settingsPage = goto.dataset.settingsPage;
+      if (destination === "download" || destination === "jobs" || destination === "import") {
+        openDownloads(destination === "import" ? "disk" : destination === "jobs" ? "queue" : "web");
+        return;
+      }
+      if (destination === "operations" || destination === "plan" || destination === "manifest") {
+        openPlanPage(destination === "manifest" ? "manifest" : "overview");
+        return;
+      }
+      switchAdminTab(destination);
       return;
     }
     const settingsPage = target.closest("[data-settings-page]");
@@ -1862,7 +1974,7 @@
       admin.ops.volume = planVolume;
       admin.ops.plan = null;
       admin.ops.stale = false;
-      switchAdminTab("operations");
+      openPlanPage("overview");
       return;
     }
     if (target.closest("[data-scan-focus]")) {
@@ -1949,6 +2061,12 @@
       testTask(testTaskBtn);
       return;
     }
+    const downloadsRefresh = target.closest("#downloadsRefresh");
+    if (downloadsRefresh) {
+      event.preventDefault();
+      loadDownloads(true);
+      return;
+    }
     const refresh = target.closest("#adminRefresh");
     if (refresh) {
       event.preventDefault();
@@ -1957,6 +2075,27 @@
   }
 
   function onAdminSubmit(event) {
+    if (event.target.id === "downloadsTokenForm") {
+      event.preventDefault();
+      const input = $("#downloadsTokenInput");
+      const value = input ? input.value.trim() : "";
+      const error = $("#downloadsTokenError");
+      if (!value) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = "Enter the admin token.";
+        }
+        return;
+      }
+      adminToken = value;
+      saveAdminToken(value);
+      admin.ready = false;
+      admin.lastAdminError = "";
+      loadAdmin(true).then(function () {
+        renderDownloads();
+      });
+      return;
+    }
     if (event.target.id === "adminTokenForm") {
       event.preventDefault();
       const input = $("#adminTokenInput");
@@ -1972,6 +2111,7 @@
       adminToken = value;
       saveAdminToken(value);
       admin.ready = false;
+      admin.lastAdminError = "";
       loadAdmin(true);
       return;
     }
@@ -2301,6 +2441,7 @@
       admin.status = await adminApi("/api/admin/status");
       if (admin.status && admin.status.sharing) applySharingStatus(admin.status.sharing);
       admin.ready = true;
+      admin.lastAdminError = "";
       const controlRes = await adminApi("/api/admin/control");
       admin.control = controlRes.control || null;
       $("#adminLock").hidden = true;
@@ -2310,9 +2451,12 @@
       startAdminRefresh();
     } catch (err) {
       admin.ready = false;
+      admin.lastAdminError = err && err.status === 401 && err.data && err.data.admin_token_required
+        ? (adminToken ? "Wrong admin token. Try again." : "")
+        : (err && err.message) || "Admin unreachable.";
       $("#adminBody").hidden = true;
       if (err && err.status === 401 && err.data && err.data.admin_token_required) {
-        showAdminLock(adminToken ? "Wrong admin token. Try again." : "");
+        showAdminLock(admin.lastAdminError);
       } else if (err && err.status === 401) {
         handleUnauthorized();
       } else if (err && err.status === 403) {
@@ -2320,6 +2464,7 @@
       } else {
         showAdminNotice((err && err.message) || "Admin unreachable.");
       }
+      if (state.view === "downloads") renderDownloads();
     } finally {
       admin.loading = false;
     }
@@ -2356,18 +2501,25 @@
   function startAdminRefresh() {
     if (adminRefreshTimer) window.clearInterval(adminRefreshTimer);
     adminRefreshTimer = window.setInterval(function () {
-      if (state.view !== "admin" || !admin.ready) return;
+      if ((state.view !== "admin" && state.view !== "downloads") || !admin.ready) return;
       if (document.hidden) return;
-      const monitorScan = admin.tab === "import" && !!admin.scanJobId;
-      const monitorSharing = admin.tab === "sharing";
-      const monitorDocs = admin.tab === "docs" && !!admin.docsJob &&
+      const inDownloads = state.view === "downloads";
+      const downloadsMode = admin.downloadsMode;
+      const monitorScan = inDownloads && downloadsMode === "disk" && !!admin.scanJobId;
+      const monitorImport = inDownloads && downloadsMode === "disk" && !!admin.importJobId;
+      const monitorQueue = inDownloads && downloadsMode === "queue";
+      const monitorWeb = inDownloads && downloadsMode === "web" &&
+        (admin.jobs || []).some(function (job) { return isJobActive(job); });
+      const monitorSharing = !inDownloads && admin.tab === "sharing";
+      const monitorDocs = !inDownloads && admin.tab === "docs" && !!admin.docsJob &&
         (admin.docsJob.status === "queued" || admin.docsJob.status === "running" || admin.docsJob.status === "paused");
-      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorDocs && !monitorScan && !monitorSharing) return;
-      if (admin.tab === "import" && !admin.importJobId && !admin.scanJobId) return;
+      if (!inDownloads && admin.tab !== "overview" && !monitorDocs && !monitorSharing) return;
+      if (inDownloads && !monitorScan && !monitorImport && !monitorQueue && !monitorWeb) return;
       if (monitorSharing && (admin.sharingBusy || admin.sharingSettingsBusy ||
           admin.sharingSettingsDirty || admin.sharingDownloadBusy)) return;
       const active = document.activeElement;
-      if (!admin.scanJobId && active && $("#adminContent") && $("#adminContent").contains(active) &&
+      const content = inDownloads ? $("#downloadsContent") : $("#adminContent");
+      if (!admin.scanJobId && active && content && content.contains(active) &&
           /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
         return;
       }
@@ -2378,7 +2530,9 @@
   async function refreshAdminData(silent) {
     if (!admin.ready) return;
     const calls = [];
-    const jobsLike = admin.tab === "overview" || admin.tab === "jobs";
+    const inDownloads = state.view === "downloads";
+    const downloadsMode = admin.downloadsMode;
+    const jobsLike = inDownloads || admin.tab === "overview";
     if (jobsLike) {
       calls.push(adminApi("/api/admin/status").then(function (value) {
         admin.status = value;
@@ -2387,9 +2541,13 @@
       calls.push(adminApi("/api/admin/jobs").then(function (value) {
         admin.jobs = Array.isArray(value.jobs) ? value.jobs : [];
         admin.summary = value.summary || null;
+        if (inDownloads && admin.download.job) {
+          const latest = admin.jobs.find(function (job) { return job.id === admin.download.job.id; });
+          if (latest) admin.download.job = latest;
+        }
       }));
     }
-    if (admin.tab === "sharing") {
+    if (!inDownloads && admin.tab === "sharing") {
       calls.push(adminApi("/api/admin/sharing/status").then(function (value) {
         applySharingStatus(value.sharing || null);
         admin.sharingError = "";
@@ -2401,16 +2559,17 @@
         calls.push(loadSharingSettings());
       }
     }
-    if (admin.tab === "settings") {
+    if (!inDownloads && admin.tab === "settings") {
       calls.push(loadSettings());
       if (admin.settingsPage === "advanced") calls.push(loadSharingSettings());
       if (admin.settingsPage === "sharing") calls.push(loadSharingSettings());
     }
-    if (admin.tab === "overview") {
+    if (!inDownloads && admin.tab === "overview") {
       calls.push(loadSettings());
       if (!admin.volumeBusy) calls.push(loadVolumeData(true, true));
     }
-    if (admin.tab === "download" && !admin.download.busy && !admin.download.planLoading) {
+    if (inDownloads && downloadsMode === "web" && !admin.download.plan &&
+        !admin.download.busy && !admin.download.planLoading) {
       calls.push(fetchDownloadPlan(admin.download.volume).then(function () {
         admin.download.error = "";
       }).catch(function (err) {
@@ -2418,27 +2577,23 @@
         throw err;
       }));
     }
-    if (admin.tab === "engines" || admin.tab === "import" || admin.tab === "settings") {
+    if ((!inDownloads && admin.tab === "settings") || (inDownloads && downloadsMode === "disk")) {
       calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
-    if ((admin.tab === "volumes" || admin.tab === "import") && !admin.volumeBusy) {
+    if (((!inDownloads && admin.tab === "volumes") || (inDownloads && downloadsMode === "disk")) && !admin.volumeBusy) {
       calls.push(loadVolumeData(true, true));
     }
-    if (admin.tab === "plan") {
-      if (!admin.planDirty && !admin.planPreview) {
-        calls.push(reloadPlan(admin.planVolume));
+    if (!inDownloads && admin.tab === "plan") {
+      if (admin.planPage === "manifest") {
+        if (!admin.planDirty && !admin.planPreview) {
+          calls.push(reloadPlan(admin.planVolume));
+        }
+      } else if (!admin.ops.plan && !admin.ops.busy) {
+        calls.push(previewOpsPlan(true));
       }
     }
-    if (admin.tab === "operations" && !admin.ops.plan && !admin.ops.busy) {
-      calls.push(previewOpsPlan(true));
-    }
-    if (admin.tab === "proposals") {
-      calls.push(adminApi("/api/admin/proposals").then(function (value) {
-        admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
-      }));
-    }
-    if (admin.tab === "docs") {
+    if (!inDownloads && admin.tab === "docs") {
       calls.push(adminApi("/api/admin/docs").then(function (value) {
         admin.docs = Array.isArray(value.items) ? value.items : [];
       }));
@@ -2495,7 +2650,8 @@
         }
       }).catch(function () {}));
     }
-    if (admin.tab === "import" && admin.importForm && admin.importForm.source &&
+    if (inDownloads && downloadsMode === "disk" &&
+        admin.importForm && admin.importForm.source &&
         !admin.importSourceUsage && !admin.importSourceUsageLoading && !admin.importSourceUsageError) {
       loadImportSourceUsage(admin.importForm.source);
     }
@@ -2506,7 +2662,9 @@
         const err = result.reason;
         if (err && err.status === 401 && err.data && err.data.admin_token_required) {
           admin.ready = false;
-          showAdminLock("Wrong or missing admin token.");
+          admin.lastAdminError = "Wrong or missing admin token.";
+          showAdminLock(admin.lastAdminError);
+          if (state.view === "downloads") renderDownloads();
           return;
         }
         if (err && err.status === 401) {
@@ -2517,7 +2675,7 @@
       }
     }
     admin.lastRefresh = new Date().toISOString();
-    if (admin.tab === "import" && admin.scanJobId) {
+    if (inDownloads && downloadsMode === "disk" && admin.scanJobId) {
       // Keep the form stable while the scan runs; the next poll renders the result.
       return;
     }
@@ -2529,13 +2687,21 @@
 
   function switchAdminTab(tab) {
     if (tab === "sources") tab = "volumes";
+    if (tab === "download" || tab === "jobs" || tab === "import") {
+      openDownloads(tab === "import" ? "disk" : tab === "jobs" ? "queue" : "web");
+      return;
+    }
+    if (tab === "operations" || tab === "manifest") {
+      admin.planPage = tab === "manifest" ? "manifest" : "overview";
+      tab = "plan";
+    }
     if (tab === "engines") {
       admin.settingsPage = "providers";
       tab = "settings";
     }
     if (admin.tab === tab) {
       // Same tab: a redirect such as Engines still needs to show its page.
-      if (tab === "settings") renderAdmin();
+      if (tab === "settings" || tab === "plan") renderAdmin();
       return;
     }
     admin.tab = tab;
@@ -2555,6 +2721,10 @@
 
   function renderAdmin() {
     if (!admin.ready) return;
+    if (state.view === "downloads") {
+      renderDownloads();
+      return;
+    }
     $$("#adminTabs .admin-tab").forEach(function (button) {
       const active = button.dataset.adminTab === admin.tab;
       button.classList.toggle("is-active", active);
@@ -2566,24 +2736,106 @@
     }
     const content = $("#adminContent");
     if (!content) return;
-    if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
-    else if (admin.tab === "download") content.innerHTML = adminDownloadHTML();
+    if (admin.tab === "plan") content.innerHTML = adminPlanPageHTML();
     else if (admin.tab === "sharing") content.innerHTML = adminSharingHTML();
-    else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
-    else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
-    else if (admin.tab === "import") {
-      content.innerHTML = adminImportHTML();
-      suggestImportTarget();
-    }
-    else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
     else if (admin.tab === "settings") content.innerHTML = adminSettingsHTML();
-    else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
-    else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
     else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
     else if (admin.tab === "volumes" || admin.tab === "sources") content.innerHTML = adminVolumesHTML();
+    else content.innerHTML = adminOverviewHTML();
+    updateDownloadsBadge();
+  }
+
+  function adminPlanPageHTML() {
+    const page = admin.planPage === "manifest" ? "manifest" : "overview";
+    return '<div class="admin-toolbar plan-toolbar">' +
+      '<div class="admin-tabs" role="tablist" aria-label="Plan sections">' +
+      '<button class="admin-tab' + (page === "overview" ? " is-active" : "") + '" type="button" data-plan-page="overview" role="tab" aria-selected="' + (page === "overview" ? "true" : "false") + '">Capacity &amp; queue</button>' +
+      '<button class="admin-tab' + (page === "manifest" ? " is-active" : "") + '" type="button" data-plan-page="manifest" role="tab" aria-selected="' + (page === "manifest" ? "true" : "false") + '">Manifest</button>' +
+      "</div>" +
+      '<span class="panel-note">' + (page === "manifest" ? "entries, not downloaded files" : "selection, space and jobs") + "</span>" +
+      "</div>" +
+      (page === "manifest" ? adminPlanHTML() : adminOperationsHTML());
+  }
+
+  function renderDownloads() {
+    const body = $("#downloadsBody");
+    if (!body) return;
+    const lock = $("#downloadsLock");
+    if (!admin.ready) {
+      body.hidden = true;
+      if (lock) lock.hidden = false;
+      const lockMode = $("#downloadsLockMode");
+      if (lockMode) lockMode.textContent = admin.status && admin.status.loopback_only ? "localhost only" : "dedicated token";
+      const error = $("#downloadsTokenError");
+      if (error) {
+        error.hidden = !admin.lastAdminError;
+        error.textContent = admin.lastAdminError || "";
+      }
+      return;
+    }
+    if (lock) lock.hidden = true;
+    body.hidden = false;
+    $$("#downloadsModes .admin-tab").forEach(function (button) {
+      const active = button.dataset.downloadsMode === admin.downloadsMode;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const stamp = $("#downloadsRefreshState");
+    if (stamp) {
+      stamp.textContent = admin.lastRefresh ? "updated " + new Date(admin.lastRefresh).toLocaleTimeString(uiLocale()) : "—";
+    }
+    const content = $("#downloadsContent");
+    if (content) {
+      if (admin.downloadsMode === "disk") {
+        content.innerHTML = adminImportHTML();
+        suggestImportTarget();
+      } else if (admin.downloadsMode === "queue") {
+        content.innerHTML = adminJobsHTML();
+      } else {
+        content.innerHTML = adminDownloadHTML();
+      }
+    }
     updateDownloadSelection();
     updateScanSelectionUI();
     filterDownloadRows();
+    updateDownloadsBadge();
+  }
+
+  async function loadDownloads(force) {
+    if (state.view !== "downloads") return;
+    if (!admin.ready) {
+      if (admin.loading) return;
+      await loadAdmin(force);
+    }
+    if (!admin.ready) {
+      renderDownloads();
+      return;
+    }
+    if (admin.downloadsBusy) return;
+    admin.downloadsBusy = true;
+    try {
+      await refreshAdminData(true);
+    } finally {
+      admin.downloadsBusy = false;
+    }
+    renderDownloads();
+    startAdminRefresh();
+  }
+
+  function updateDownloadsBadge() {
+    const badge = $("#downloadsBadge");
+    if (!badge) return;
+    const active = (admin.jobs || []).filter(isJobActive);
+    if (!admin.ready || !active.length) {
+      badge.hidden = true;
+      badge.textContent = "";
+      badge.removeAttribute("title");
+      return;
+    }
+    const running = active.filter(function (job) { return job.status === "running"; }).length;
+    badge.hidden = false;
+    badge.textContent = String(active.length);
+    badge.title = fmtNum(active.length) + " active · " + fmtNum(running) + " running";
   }
 
   function adminSetupChecklistHTML() {
@@ -2637,12 +2889,12 @@
         page: masterOn ? "" : "sharing",
       },
       {
-        title: "Import the first item",
+        title: "Add the first item",
         done: Number(index.items) > 0,
         optional: false,
-        text: "Scan a folder you already have, or download an item from Hugging Face.",
-        label: Number(index.items) > 0 ? "Add another" : "Open import",
-        goto: "import",
+        text: "Download from Hugging Face or a git repository, then import a folder you already have if you need it.",
+        label: Number(index.items) > 0 ? "Add another" : "Open Downloads",
+        goto: "download",
       },
     ];
     const rows = steps.map(function (step, position) {
@@ -2710,9 +2962,9 @@
       '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
       '<div class="admin-actions">' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="volumes">' + esc(t("Manage volumes")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download">' + esc(t("Add an item")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="import">' + esc(t("Scan a folder")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">' + esc(t("Plan & operations")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download">' + esc(t("Add from the web")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="import">' + esc(t("Import from disk")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">' + esc(t("Open plan")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">' + esc(t("Open jobs")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">' + esc(t("Generate documentation")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">' + esc(t("Rebuild index")) + "</button>" +
@@ -3785,8 +4037,8 @@
       "<div><dt>Declared size</dt><dd>" + esc(item.size_gb == null ? "—" : item.size_gb + " GB") + "</dd></div>" +
       "<div><dt>License</dt><dd>" + esc(item.license || "not declared") + (item.gated ? " · gated" : "") + "</dd></div>" +
       "</dl>" +
-      (replacing ? '<div class="callout admin-notice"><strong>Existing item</strong><p>This review updates <code>' +
-        esc(item.id || "") + '</code> instead of creating a second entry. Existing files stay on disk.</p></div>' : "") +
+      (replacing ? '<div class="callout admin-notice"><strong>Existing manifest entry</strong><p>This review updates the manifest entry <code>' +
+        esc(item.id || "") + '</code> instead of creating a second one. It does not copy files; any files already on disk stay where they are.</p></div>' : "") +
       (added.length ? '<p class="panel-caption"><strong>Added:</strong> ' + esc(added.join(", ")) + "</p>" : "") +
       changes + selected +
       (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
@@ -3910,11 +4162,11 @@
     }
     const job = d.job;
     const jobHTML = job
-      ? '<section class="panel"><div class="panel-head"><h2>Queued download</h2><span class="panel-note">' +
+      ? '<section class="panel"><div class="panel-head"><h2>Download queued</h2><span class="panel-note">' +
         esc(job.status || "queued") + "</span></div>" +
         '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(job.title || job.kind || "download") +
-        '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs</button></div>' +
-        '<p class="panel-caption">The job is in the normal queue and can be paused, cancelled or inspected from Jobs.</p></section>'
+        '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs &amp; queue</button></div>' +
+        '<p class="panel-caption">The job is in the queue below. Pause, resume, cancel or read its log from <strong>Jobs &amp; queue</strong>.</p></section>'
       : "";
     const plan = d.plan;
     const manifestItems = (plan.manifest && plan.manifest.items) || [];
@@ -3923,16 +4175,19 @@
       '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Add a model, dataset or repository</h2><span class="panel-note">' +
       esc(volume.id || "") + (volume.read_only ? " · read-only" : "") + "</span></div>" +
-      '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then download. The JSON manifest box remains available under Manifest for bulk imports.</p>' +
+      '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then choose whether to download now.</p>' +
+      '<p class="panel-caption">The JSON manifest box remains available under <strong>Admin &gt; Plan &gt; Manifest</strong> for bulk edits.</p>' +
       downloadFormHTML() +
       "</section>" +
       '<section class="panel"><div class="panel-head"><h2>How it works</h2><span class="panel-note">safe by default</span></div>' +
       '<ol class="steps-list">' +
       '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</p></div></li>' +
       '<li><span class="step-index">2</span><div><strong>Review</strong><p>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</p></div></li>' +
-      '<li><span class="step-index">3</span><div><strong>Download</strong><p>A normal download job is queued on the chosen volume. The manifest edit keeps its backup and audit line.</p></div></li>' +
+      '<li><span class="step-index">3</span><div><strong>Add</strong><p><strong>Add &amp; download</strong> writes the manifest entry and queues a job. <strong>Add to list</strong> writes only the manifest entry: nothing is copied.</p></div></li>' +
+      '<li><span class="step-index">4</span><div><strong>Verify</strong><p>The job downloads and verifies each file; only then is a lock written. A manifest entry alone is not downloaded content.</p></div></li>' +
       "</ol>" +
-      '<p class="panel-caption">Planned items: ' + fmtNum(manifestItems.length) + ". Use Manifest to edit or remove existing entries.</p></section>" +
+      '<p class="panel-caption">Manifest entries: <strong>' + fmtNum(manifestItems.length) + '</strong>.</p>' +
+      '<p class="panel-caption">Use <button class="link-btn" type="button" data-admin-goto="manifest">Plan &gt; Manifest</button> to edit or remove them.</p></section>' +
       "</div>" +
       downloadInspectHTML() +
       downloadPreviewHTML();
@@ -4497,7 +4752,7 @@
         '<button class="link-btn" type="button" data-manifest-remove="' + esc(item.id) + '">Remove</button></td>' +
         "</tr>";
     }).join("");
-    return '<div class="admin-grid">' +
+    return '<div class="admin-grid admin-split-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Budget and space</h2><span class="panel-note">' + esc(plan.volume ? plan.volume.id : "") + (plan.volume && plan.volume.read_only ? " · read-only" : "") + "</span></div>" +
       '<dl class="meta-list">' +
       "<div><dt>Items</dt><dd>" + fmtNum(summary.items) + "</dd></div>" +
@@ -4511,12 +4766,13 @@
       "<div><dt>Reserve</dt><dd>" + esc(summary.reserve_gb == null ? "—" : summary.reserve_gb + " GB") + "</dd></div>" +
       "</dl>" +
       '<p class="panel-caption">The budget applies to the manifest\'s default tier; extended and optional do not consume it until you select them. Every save creates a backup in <code>00_meta/backups</code> and a line in <code>00_meta/audit.jsonl</code>.</p></section>' +
-      '<section class="panel"><div class="panel-head"><h2>Planned items</h2><span class="panel-note">' + fmtNum(items.length) + " total</span></div>" +
+      '<section class="panel"><div class="panel-head"><h2>Manifest entries</h2><span class="panel-note">' + fmtNum(items.length) + " total</span></div>" +
+      '<p class="panel-caption">Each row is a manifest entry. <strong>Complete</strong> means a verified lock exists; <strong>planned</strong> means Arca knows the item but no lock is on disk yet. Download jobs start from <strong>Downloads</strong>.</p>' +
       (items.length
         ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Type</th><th>Target</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody>' + rows + "</tbody></table></div>"
-        : '<div class="empty-files"><strong>Empty plan</strong><p>Add a model, a dataset or a git repository.</p></div>') +
+        : '<div class="empty-files"><strong>Empty manifest</strong><p>Add a model, a dataset or a git repository.</p></div>') +
       "</section></div>" +
-      '<div class="admin-grid">' +
+      '<div class="admin-grid two">' +
       manifestFormHTML() +
       '<section class="panel"><div class="panel-head"><h2>Import list</h2><span class="panel-note">JSON</span></div>' +
       '<form id="manifestImportForm" autocomplete="off">' +
@@ -5889,7 +6145,7 @@
       admin.ops.error = (err && err.message) || "Plan preview failed";
     } finally {
       admin.ops.busy = false;
-      if (admin.tab === "operations") renderAdmin();
+      if (admin.tab === "plan" && admin.planPage !== "manifest") renderAdmin();
     }
   }
 
@@ -6026,8 +6282,8 @@
     }
     const notices =
       (ops.error && plan ? '<p class="form-note error">' + esc(ops.error) + "</p>" : "") +
-      (ops.notice ? '<p class="form-note ok">' + esc(ops.notice) + ' <button class="link-btn" type="button" data-admin-goto="jobs">Open Jobs</button></p>' : "");
-    return '<div class="admin-grid">' +
+      (ops.notice ? '<p class="form-note ok">' + esc(ops.notice) + ' <button class="link-btn" type="button" data-admin-goto="jobs">Open jobs &amp; queue</button></p>' : "");
+    return '<div class="admin-grid two">' +
       '<section class="panel admin-ops-form-panel"><div class="panel-head"><h2>Plan preview</h2><span class="panel-note">read-only</span></div>' +
       '<p class="panel-caption">Same selection rules as <code>arcad plan</code>: cumulative tier, optional kind and category filters, or an explicit ID list. The preview reads manifests and locks; it writes nothing.</p>' +
       '<form id="opsForm" class="admin-form-grid" autocomplete="off">' +
@@ -6042,8 +6298,8 @@
       (readOnly ? '<p class="panel-caption"><span class="admin-badge warn">read-only volume</span> the plan is still available; downloads are not.</p>' : "") +
       "</section>" +
       '<section class="panel admin-ops-notes-panel"><div class="panel-head"><h2>What this covers</h2></div>' +
-      '<p class="panel-caption">This panel replaces the repetitive CLI loop: preview a tier, inspect budget and free space, then queue download or verification for exactly those items. Manifest editing, local import, provider configuration and documentation keep their dedicated tabs.</p>' +
-      '<p class="panel-caption">Bootstrap and configuration remain CLI operations: <code>init</code>, <code>serve</code>, editing volumes and adopting a whole archive. Every queued job can be paused, resumed, cancelled and inspected in <strong>Jobs</strong>.</p>' +
+      '<p class="panel-caption">This panel replaces the repetitive CLI loop: preview a tier, inspect budget and free space, then queue download or verification for exactly those items. The other Plan sub-page edits the manifest; local import lives in <strong>Downloads &gt; Import from disk</strong>.</p>' +
+      '<p class="panel-caption">A <strong>planned</strong> row is a manifest entry, not downloaded content. A row becomes <strong>complete</strong> only when a lock exists after verification. Bootstrap and configuration remain CLI operations: <code>init</code>, <code>serve</code>, editing volumes and adopting a whole archive. Every queued job can be paused, resumed, cancelled and inspected in <strong>Downloads &gt; Jobs &amp; queue</strong>.</p>' +
       "</section></div>" + notices + bodyHTML;
   }
 
@@ -6081,16 +6337,16 @@
             '<span class="download-name"><strong>' + esc(item.id) + "</strong><small>" + esc(item.repo) + "</small></span>" +
             '<span class="download-meta">' + fmtBytes(item.size_bytes) + " · " + esc(item.volume) + " · " + esc(item.tier || "—") + "</span></label>";
         }).join("")
-      : '<div class="empty-files"><strong>No planned items</strong><p>Everything planned is already complete.</p></div>';
+      : '<div class="empty-files"><strong>No manifest entries waiting</strong><p>Every manifest entry has a lock.</p></div>';
     return '<section class="panel admin-queue-panel"><div class="panel-head"><h2>Live queue</h2><span class="panel-note">' +
       fmtNum(running.length) + " running · " + fmtNum(queued.length) + " queued" + (paused.length ? " · " + fmtNum(paused.length) + " paused" : "") + "</span></div>" +
       '<div class="queue-list">' + activeRows + "</div>" +
-      '<p class="panel-caption">Progress is refreshed every 1.5 seconds while the admin is open. Jobs run one at a time; queued work starts when the current job finishes.</p></section>' +
-      '<div class="admin-grid">' +
-      '<section class="panel"><div class="panel-head"><h2>New download</h2><span class="panel-note">' + fmtNum(planned.length) + " planned</span></div>" +
-      '<p class="panel-caption">Select items from the same volume. Arca downloads, resumes and verifies with the built-in engine; pause and resume continue from partial files. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
+      '<p class="panel-caption">Progress is refreshed every 1.5 seconds while this workspace is open. Jobs run one at a time; queued work starts when the current job finishes.</p></section>' +
+      '<div class="admin-grid admin-split-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Manifest entries not downloaded</h2><span class="panel-note">' + fmtNum(planned.length) + " waiting</span></div>" +
+      '<p class="panel-caption">These entries exist in the manifest but have no lock yet: nothing is on disk. Select entries from the same volume to queue the download. A lock appears only after every file is verified. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
       '<div class="admin-inline"><input class="form-input" id="adminDownloadFilter" value="' + esc(admin.downloadFilter || "") + '" placeholder="Filter by id, repo, tag">' +
-      '<button class="btn btn-primary btn-sm" type="button" data-job-start="download">Queue download</button></div>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-job-start="download">Download selected</button></div>' +
       '<div class="download-list">' + downloadRows + "</div>" +
       '<div class="admin-inline spread"><span class="panel-caption" id="downloadSelected">0 selected</span>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-job-verify-all>Verify all complete</button></div></section>' +
@@ -6651,9 +6907,9 @@
     } else if (job) {
       resultHTML = statusHTML + '<p class="panel-caption">' +
         (job.status === "queued" ? "Waiting in the queue." : "Import in progress; the bar advances while hashing and copying.") +
-        " You can also follow it in <strong>Jobs</strong>.</p>";
+        " You can also follow it in <strong>Jobs &amp; queue</strong>.</p>";
     }
-    return '<div class="admin-grid">' +
+    return '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Import from local archives</h2><span class="panel-note">no download</span></div>' +
       '<p class="panel-caption">Bring into Arca a folder already downloaded from another archive or an external disk. <strong>Copy</strong> leaves the source, <strong>move</strong> removes it after SHA256 verification, <strong>adopt</strong> registers files already inside the volume. With <strong>Browse…</strong> you navigate disks and folders; files stay visible so you can recognize the model, but the folder containing them is what gets imported.</p>' +
       '<form id="importForm" class="admin-form-grid" autocomplete="off">' +
@@ -6741,8 +6997,8 @@
     admin.importJob = null;
     admin.importResult = null;
     admin.importJobId = null;
-    if (admin.tab === "import") renderAdmin();
-    else switchAdminTab("import");
+    if (state.view === "downloads" && admin.downloadsMode === "disk") renderDownloads();
+    else openDownloads("disk");
   }
 
   async function startImport(dryRun) {
@@ -7274,7 +7530,7 @@
     if (queued) {
       showToast(queued + " import" + (queued === 1 ? "" : "s") + " queued" + (errors.length ? " · " + errors.length + " failed" : ""));
       await refreshAdminData(true);
-      switchAdminTab("jobs");
+      openDownloads("queue");
     } else {
       showToast(errors[0] || "No import queued");
       await refreshAdminData(true);

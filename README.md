@@ -210,12 +210,17 @@ other public routes require `Authorization: Bearer <token>` or `?token=`.
 
 ### Admin plane
 
-The admin console lives in the same web UI but has its own authentication. It
-is available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
-non-loopback bind and no admin token, the admin plane is disabled. Its tabs
-follow the archive workflow: overview, volumes, add & download, import, plan &
-operations and jobs; sharing, engines and the manifest editor cover
-configuration; docs & proposals close the loop.
+The admin plane lives in the same web UI but has its own authentication. It is
+available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
+non-loopback bind and no admin token, the admin plane is disabled.
+
+The interface separates daily acquisition from policy:
+
+- **Downloads** is a first-class workspace with three sections: add & download,
+  import from disk, and jobs & queue. It keeps the inspect → review → download
+  loop together, including live progress, retries and logs.
+- **Admin** holds configuration: overview, plan (capacity & queue plus the
+  manifest editor), volumes, sharing, documentation and settings.
 
 ### Documentation pipeline
 
@@ -254,22 +259,33 @@ reused. Use `--update` to resolve a new upstream revision, or `--force` to
 ignore locks and space checks and replace bad files. Gated repositories need an
 Hugging Face token in `arca.toml` or in the configured environment variable.
 
-In the admin console, **Add & download** is the guided path: paste a Hugging
-Face model or dataset link, or an `org/model` shorthand, inspect the source,
-review the manifest diff, then add the item and start a normal download job.
-Git remotes use the same flow. The JSON manifest editor stays available for
-bulk imports.
+Open **Downloads** in the top navigation. **Add & download** is the guided
+path: paste a Hugging Face model or dataset link, or an `org/model` shorthand,
+inspect the source, review the manifest diff, then choose **Add & download** to
+write the manifest entry and queue a normal job, or **Add to list** to write
+only the manifest entry. Git remotes use the same flow. The JSON manifest editor
+stays available under **Admin > Plan > Manifest** for bulk edits.
+
+Downloading and the manifest are deliberately distinct:
+
+- a **manifest entry** says what Arca should have;
+- a **lock** is written only after a job verifies every file and proves the item
+  complete;
+- **downloaded files** are the bytes on disk. A catalog item with a manifest
+  entry but no lock is shown as planned, not complete.
 
 Example:
 
-1. Open `http://127.0.0.1:8080/#admin` and choose **Add & download**.
+1. Open `http://127.0.0.1:8080/#downloads/web`.
 2. Paste `https://huggingface.co/hf-internal-testing/tiny-random-bert/tree/main`.
 3. Check the suggested id `tiny-random-bert`, target
    `01_modelli/01_llm/tiny-random-bert` and revision `main`, then press
    **Inspect**.
-4. Review the commit, licence, size and manifest diff, then choose **Add and
-   download** to apply the change and queue the normal download job.
-5. For a git remote, paste the repository URL instead; Hugging Face inspection
+4. Review the commit, licence, size and manifest diff, then choose
+   **Add & download**.
+5. Follow the job in **Jobs & queue** in the same workspace; pause, resume,
+   cancel, retry or open its log there.
+6. For a git remote, paste the repository URL instead; Hugging Face inspection
    is skipped and the same manifest review applies.
 
 Git items are cloned with `git`, which must be available in `PATH`. Manual
@@ -309,24 +325,25 @@ last. `--force` bypasses the duplicate check and moves conflicting destination
 files to `.bad-<timestamp>` quarantine. See [docs/CLI.md](docs/CLI.md) for all
 modes and safety rules.
 
-The admin **Import** tab exposes the same modes with preview and confirmation.
-Its folder browser lists Windows drives or Linux roots and shows a
-metadata-only total size for the open folder, so an empty or unfinished source
+**Downloads > Import from disk** exposes the same modes with preview and
+confirmation. Its folder browser lists Windows drives or Linux roots and shows
+a metadata-only total size for the open folder, so an empty or unfinished source
 is obvious before hashing. Selecting a source proposes an ID and a destination
 from its layout (`01_modelli/...`, `02_dataset/...`, or the last model folder
-and format); the destination remains editable. The **Sources** tab scans a
-folder read-only: for an Arca archive it lists every manifest item with its
-repository, target, revision, and lock; for a plain folder it lists the model,
-dataset, and git folders it recognizes. You can select all or only some items,
-choose the volume and hardlink/move, and queue one verified import job per item.
-Nothing is written until the import is confirmed. When the source is another
-Arca archive, its manifest and locks provide the repository, revision, and
-commit for the imported items.
+and format); the destination remains editable. The same section scans a folder
+read-only: for an Arca archive it lists every manifest item with its repository,
+target, revision, and lock; for a plain folder it lists the model, dataset, and
+git folders it recognizes. You can select all or only some items, choose the
+volume and hardlink/move, and queue one verified import job per item. Nothing is
+written until the import is confirmed. When the source is another Arca archive,
+its manifest and locks provide the repository, revision, and commit for the
+imported items.
 
 Import jobs report live progress with bytes and file counts, first while
-hashing and then while copying, linking, moving, or adopting. The **Import**
-tab shows the active bar and the **Jobs** tab keeps a live queue that refreshes
-while work is running, so a long verification no longer looks stalled.
+hashing and then while copying, linking, moving, or adopting. The import section
+shows the active bar, and **Downloads > Jobs & queue** keeps a live queue that
+refreshes while work is running, so a long verification no longer looks
+stalled.
 
 ### Adopt an existing archive
 
@@ -345,29 +362,39 @@ or pass `--writable` during adoption.
 
 ### Manage from the web UI
 
-The public page is for browsing the catalog and downloading files. The admin
-section adds:
+The public page is for browsing the catalog and downloading files. The rest of
+the interface is organized by task:
+
+**Downloads** (top navigation) is the acquisition workspace:
+
+- **Add & download**: paste a Hugging Face model/dataset link or a git remote,
+  inspect commit, licence and size, review the manifest diff and budget, then add
+  the item and optionally queue the download. **Add to list** writes only the
+  manifest entry; **Add & download** also queues a job.
+- **Import from disk**: preview and apply a local import with a folder browser,
+  manage external sources, and run read-only scans of local folders or Arca
+  archives with selectable candidates.
+- **Jobs & queue**: a live queue with byte and file progress for download,
+  verify, index, documentation, and import jobs, plus a status filter with
+  counts and pause, resume, cancel, retry, and logs. The same section starts
+  downloads for manifest entries that have no lock yet.
+
+**Admin** holds configuration and policy:
 
 - **Overview**: archive, provider, job, proposal, and documentation status with
-  workflow shortcuts.
+  workflow shortcuts and the setup checklist (volume, optional Hugging Face
+  token, engine/provider, optional sharing, first item).
+- **Plan**: two sub-pages. **Capacity & queue** previews the `arcad plan`
+  selection for a tier, kind, category, or explicit IDs, inspects free space and
+  budget, then queues download or verification for exactly those items; force,
+  git update, and SHA256 verification are available before queueing.
+  **Manifest** adds, edits, or retires manifest entries with a field-by-field
+  diff, HF metadata inspection, budget and space checks, manifest backup, and
+  audit. An upsert that would replace an existing entry asks for confirmation.
 - **Volumes**: capacity and free space per volume, archive composition by type
   as doughnut charts, storage totals from the index, largest items, and actions
   to browse the catalog, plan for the volume, add an item, or switch between
   writable and read-only. Adding or adopting a volume still requires a restart.
-- **Add & download**: paste a Hugging Face model/dataset link or a git remote,
-  inspect commit, licence and size, review the manifest diff and budget, then add
-  the item and optionally queue the download. Bulk JSON imports remain in the
-  manifest editor.
-- **Import**: preview and apply a local import with a folder browser, manage
-  external sources, and run read-only scans of local folders or Arca archives
-  with selectable candidates.
-- **Plan & operations**: preview the `arcad plan` selection for a tier, kind,
-  category, or explicit IDs, inspect free space and budget, then queue download
-  or verification for exactly those items. Force, git update, and SHA256
-  verification are available before queueing.
-- **Manifest editor**: add, edit, or retire manifest items with a field-by-field
-  diff, HF metadata inspection, budget and space checks, manifest backup, and
-  audit. An upsert that would replace an existing item asks for confirmation.
 - **AI providers** under **Settings**: connect an LLM provider once and pick
   models from the list it exposes. Arca reads OpenAI-compatible `/v1/models`
   metadata and, on Ollama hosts, the native `/api/tags` and `/api/show`
@@ -384,16 +411,11 @@ section adds:
   show whether they are set and where they come from. Access and Advanced edits
   validate the complete TOML, back it up, and use a base hash; a restart is
   requested where the runtime needs one. Rare settings stay visible in
-  **Advanced** instead of hidden menus. **Overview** starts with a setup
-  checklist: volume, optional Hugging Face token, engine/provider, optional
-  sharing, first import.
-- **Jobs**: a live queue with byte and file progress for download, verify,
-  index, documentation, and import jobs, plus a status filter with counts and
-  pause, resume, cancel, retry, and logs.
-- **Docs & proposals**: per-item documentation status and generation beside the
-  staged proposals; approve or reject each language separately. The tab shows
-  the latest documentation job, its progress and any provider error, so a
-  failed generation is visible without opening Jobs.
+  **Advanced** instead of hidden menus.
+- **Documentation**: per-item documentation status and generation beside the
+  staged proposals; approve or reject each language separately. The section
+  shows the latest documentation job, its progress and any provider error, so a
+  failed generation is visible without opening the queue.
 - **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
   opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
   metainfo, download a fresh item from a magnet link or info hash, and inspect
