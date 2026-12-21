@@ -129,25 +129,14 @@ pub async fn generate(
     let mut errors = Vec::new();
     let mut result = None;
 
-    for (provider, model, key) in candidates {
-        match generate_with_provider(
-            control,
-            config,
-            archive,
-            item,
-            lang,
-            &task,
-            &provider,
-            &model,
-            key.as_deref(),
-        )
-        .await
+    for candidate in candidates {
+        match generate_with_provider(control, config, archive, item, lang, &task, &candidate).await
         {
             Ok((doc, validation, facts)) => {
-                result = Some((doc, validation, facts, provider, model));
+                result = Some((doc, validation, facts, candidate.0, candidate.1));
                 break;
             }
-            Err(err) => errors.push(format!("provider {}: {err:#}", provider.id)),
+            Err(err) => errors.push(format!("provider {}: {err:#}", candidate.0.id)),
         }
     }
 
@@ -266,14 +255,13 @@ async fn generate_with_provider(
     item: &Item,
     lang: &str,
     task: &Task,
-    provider: &Provider,
-    model: &str,
-    key: Option<&str>,
+    candidate: &(Provider, String, Option<String>),
 ) -> Result<(LlmDoc, Value, Value)> {
+    let (provider, model, key) = candidate;
     let context = provider
         .model_catalog
         .iter()
-        .find(|entry| entry.id == model)
+        .find(|entry| entry.id == model.as_str())
         .and_then(|entry| entry.context_length);
     let mut level = FactLimits::level_for_context(context);
     let mut limits = FactLimits::at_level(control, level);
@@ -301,7 +289,7 @@ async fn generate_with_provider(
                 (task.temperature * 0.5).max(0.0)
             },
         };
-        match llm::chat(provider, key, &request).await {
+        match llm::chat(provider, key.as_deref(), &request).await {
             Ok(raw) => match parse_doc(&raw, &facts, archive) {
                 Ok((doc, validation)) => return Ok((doc, validation, facts)),
                 Err(err) => {
