@@ -970,29 +970,83 @@ impl JobManager {
     }
 
     async fn run_index(&self, job: &Job) -> Outcome {
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!("\n=== Arca index ===\n{}\n\n", now_rfc()),
+        );
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            return outcome;
+        }
         self.update(&job.id, |entry| {
             entry.stage = "index".to_string();
             entry.message = "reading manifests and locks".to_string();
         });
         match self.rebuild_index().await {
-            Ok(index) => Outcome::Done(json!({
-                "items": index.items.len(),
-                "complete": index.complete_count(),
-                "bytes": index.total_bytes_complete(),
-                "human": human_bytes(index.total_bytes_complete()),
-            })),
-            Err(err) => Outcome::Failed(format!("index not updated: {err:#}")),
+            Ok(index) => {
+                append_log(
+                    &log_path,
+                    &format!(
+                        "Index: {} items, {} complete, {}\n",
+                        index.items.len(),
+                        index.complete_count(),
+                        human_bytes(index.total_bytes_complete())
+                    ),
+                );
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    return outcome;
+                }
+                Outcome::Done(json!({
+                    "items": index.items.len(),
+                    "complete": index.complete_count(),
+                    "bytes": index.total_bytes_complete(),
+                    "human": human_bytes(index.total_bytes_complete()),
+                }))
+            }
+            Err(err) => {
+                append_log(&log_path, &format!("ERROR: {err:#}\n"));
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    outcome
+                } else {
+                    Outcome::Failed(format!("index not updated: {err:#}"))
+                }
+            }
         }
     }
 
     async fn run_docs(self: &Arc<Self>, job: &Job) -> Outcome {
         let langs = doc_langs(&job.params);
         let total = job.item_ids.len() * langs.len();
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "\n=== Arca documentation ===\n{}\nitems: {}\nlanguages: {}\n\n",
+                now_rfc(),
+                job.item_ids.join(", "),
+                langs.join(", ")
+            ),
+        );
         let mut proposals = Vec::new();
         let mut errors = Vec::new();
         let mut done = 0usize;
         for item_id in &job.item_ids {
             for lang in &langs {
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "Stopped after {done}/{total} variants: job is paused or cancelled.\n"
+                        ),
+                    );
+                    return outcome;
+                }
                 self.update(&job.id, |entry| {
                     entry.stage = format!("documentation {}/{} ({lang})", done + 1, total);
                     entry.message = item_id.clone();
@@ -1007,17 +1061,45 @@ impl JobManager {
                 let control = self.control.read().await.clone();
                 let archive = self.index.read().await.clone();
                 match docs::generate(&control, &self.config, &archive, item_id, lang).await {
-                    Ok(proposal) => proposals.push(json!({
-                        "item_id": proposal.item_id,
-                        "proposal_id": proposal.id,
-                        "lang": proposal.lang,
-                        "status": proposal.status,
-                        "warnings": proposal.validation.get("warnings").cloned().unwrap_or(json!([])),
-                    })),
-                    Err(err) => errors.push(format!("{item_id} [{lang}]: {err:#}")),
+                    Ok(proposal) => {
+                        append_log(
+                            &log_path,
+                            &format!(
+                                "[{lang}] {item_id}: proposal {} ({})\n",
+                                proposal.id, proposal.status
+                            ),
+                        );
+                        proposals.push(json!({
+                            "item_id": proposal.item_id,
+                            "proposal_id": proposal.id,
+                            "lang": proposal.lang,
+                            "status": proposal.status,
+                            "warnings": proposal.validation.get("warnings").cloned().unwrap_or(json!([])),
+                        }))
+                    }
+                    Err(err) => {
+                        append_log(&log_path, &format!("[{lang}] {item_id}: ERROR: {err:#}\n"));
+                        errors.push(format!("{item_id} [{lang}]: {err:#}"));
+                    }
                 }
                 done += 1;
+                self.update(&job.id, |entry| {
+                    entry.progress = Some(Progress {
+                        done,
+                        total,
+                        unit: "variants".to_string(),
+                        bytes_done: 0,
+                        bytes_total: 0,
+                    });
+                });
             }
+        }
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            append_log(
+                &log_path,
+                &format!("Stopped after {done}/{total} variants: job is paused or cancelled.\n"),
+            );
+            return outcome;
         }
         self.update(&job.id, |entry| {
             entry.progress = Some(Progress {
@@ -1028,6 +1110,14 @@ impl JobManager {
                 bytes_total: 0,
             });
         });
+        append_log(
+            &log_path,
+            &format!(
+                "Generated {} proposals, {} errors.\n",
+                proposals.len(),
+                errors.len()
+            ),
+        );
         if proposals.is_empty() && !errors.is_empty() {
             return Outcome::Failed(errors.join("\n"));
         }
@@ -1058,6 +1148,20 @@ impl JobManager {
             .and_then(|v| v.as_u64())
             .unwrap_or(200_000)
             .min(2_000_000) as usize;
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "\n=== Arca source scan ===\n{}\npath: {path}\ndepth: {depth}\nmax entries: {max_entries}\n\n",
+                now_rfc()
+            ),
+        );
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            return outcome;
+        }
         self.update(&job.id, |entry| {
             entry.stage = "scan".to_string();
             entry.message = path.clone();
@@ -1072,13 +1176,23 @@ impl JobManager {
                     .and_then(|v| v.as_array())
                     .map(|v| v.len())
                     .unwrap_or(0);
+                append_log(&log_path, &format!("Candidates: {candidates}\n"));
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    return outcome;
+                }
                 self.update(&job.id, |entry| {
                     entry.message = format!("{candidates} candidates found");
                 });
                 Outcome::Done(value)
             }
-            Ok(Err(err)) => Outcome::Failed(format!("{err:#}")),
-            Err(err) => Outcome::Failed(format!("scan interrupted: {err}")),
+            Ok(Err(err)) => {
+                append_log(&log_path, &format!("ERROR: {err:#}\n"));
+                Outcome::Failed(format!("{err:#}"))
+            }
+            Err(err) => {
+                append_log(&log_path, &format!("ERROR: scan interrupted: {err}\n"));
+                Outcome::Failed(format!("scan interrupted: {err}"))
+            }
         }
     }
 
