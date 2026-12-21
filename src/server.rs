@@ -1020,4 +1020,25 @@ mod security_tests {
         assert!(INDEX_JS.contains("function openPlanPage"));
         assert!(INDEX_JS.contains("function adminPlanPageHTML"));
     }
+
+    #[test]
+    fn cockpit_and_volume_overview_are_wired() {
+        assert!(INDEX_HTML.contains("id=\"cockpit\""));
+        assert!(INDEX_HTML.contains("data-cockpit-goto=\"downloads\""));
+        assert!(INDEX_HTML.contains("data-cockpit-goto=\"volumes\""));
+        assert!(INDEX_HTML.contains("id=\"volumesSummary\""));
+        assert!(INDEX_HTML.contains("id=\"volumesUpdated\""));
+        assert!(INDEX_HTML.contains("data-volumes-refresh"));
+        assert!(INDEX_HTML.contains("data-admin-goto=\"volumes\""));
+        assert!(INDEX_JS.contains("function renderCockpit"));
+        assert!(INDEX_JS.contains("function pollCockpit"));
+        assert!(INDEX_JS.contains("function downloadBusyHTML"));
+        assert!(INDEX_JS.contains("function updateDownloadPhase"));
+        assert!(INDEX_JS.contains("function refreshVolumeDetails"));
+        assert!(INDEX_JS.contains("function publicVolumeCardHTML"));
+        assert!(INDEX_I18N.contains("\"How volumes work\""));
+        assert!(INDEX_I18N.contains("\"Last job\""));
+        assert!(INDEX_CSS.contains(".cockpit-inner"));
+        assert!(INDEX_CSS.contains(".download-busy"));
+    }
 }

@@ -201,6 +201,12 @@ hash-guarded and requires an `arcad` restart. The tab reports per-volume
 capacity, archive composition by type and the largest indexed items, with
 actions to browse the catalog, plan, add or change write access.
 
+**Volumes** in the top navigation is the read-only storage overview: aggregate
+archive size and composition, then per-volume capacity, health, mount state and
+the space still free. It links each volume back to the filtered catalog and to
+**Admin → Volumes** for changes; the static policy notes live under **How
+volumes work**.
+
 ### Public plane
 
 The public side is read-only. It serves the catalog, item metadata, published
@@ -221,6 +227,12 @@ The interface separates daily acquisition from policy:
   loop together, including live progress, retries and logs.
 - **Admin** holds configuration: overview, plan (capacity & queue plus the
   manifest editor), volumes, sharing, documentation and settings.
+
+A fixed status dock is visible at the bottom of every view. It reports catalog
+readiness, the running job with live progress (or the last finished job), and
+free space on the primary volume; each block opens **Catalog**, **Downloads >
+Jobs & queue**, or **Volumes**. Jobs are polled every two seconds while work is
+active and every fifteen seconds when idle.
 
 ### Documentation pipeline
 

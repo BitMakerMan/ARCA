@@ -72,6 +72,8 @@
   let currentDetailId = null;
   let checkingToken = false;
   let adminRefreshTimer = null;
+  let cockpitTimer = null;
+  let cockpitJobsBlocked = false;
   let sharingItems = {};
 
   const admin = {
@@ -121,6 +123,7 @@
       pending: null,
       stale: false,
       busy: false,
+      phase: "",
       error: "",
       notice: "",
       job: null,
@@ -233,6 +236,12 @@
   const state = {
     items: [],
     volumes: [],
+    volumeDetails: null,
+    volumeDetailsAt: 0,
+    volumeDetailsBusy: false,
+    volumeDetailsError: "",
+    cockpitJobs: [],
+    cockpitJobsLoaded: false,
     totals: {},
     generatedAt: "",
     q: "",
@@ -270,6 +279,8 @@
       showGate();
       return;
     }
+
+    startCockpit();
 
     try {
       await loadCatalog();
@@ -449,6 +460,8 @@
       await loadCatalog();
       hideGate();
       route();
+      cockpitJobsBlocked = false;
+      startCockpit();
     } catch (err) {
       if (err && err.status === 401) {
         handleUnauthorized();
@@ -502,6 +515,7 @@
     updateMeta();
     renderCatalog();
     renderVolumes();
+    renderCockpit();
     updateHeaderStatus();
     loadSharingSummary();
   }
@@ -991,45 +1005,114 @@
      Volumes
      ------------------------------------------------------------------------ */
 
+  function volumesAreDetailed() {
+    return Array.isArray(state.volumeDetails) && state.volumeDetails.length > 0;
+  }
+
+  function volumeList() {
+    if (volumesAreDetailed()) return state.volumeDetails;
+    return Array.isArray(state.volumes) ? state.volumes : [];
+  }
+
   function renderVolumes() {
+    const summary = $("#volumesSummary");
     const grid = $("#volumesGrid");
     if (!grid) return;
 
-    if (!state.volumes.length) {
-      grid.innerHTML =
-        '<div class="empty-state span-all"><h3>No volumes configured</h3>' +
-        "<p>Add a volume in <code>arca.toml</code> and re-read the index.</p></div>";
+    const detailed = volumesAreDetailed();
+    const volumes = volumeList();
+    const stamp = $("#volumesUpdated");
+    if (stamp) {
+      stamp.textContent = state.volumeDetailsAt
+        ? t("updated " + new Date(state.volumeDetailsAt).toLocaleTimeString(uiLocale()))
+        : state.volumeDetailsBusy
+          ? t("loading capacity…")
+          : "—";
+    }
+    if (summary) {
+      const notice = state.volumeDetailsError
+        ? '<div class="callout volumes-notice"><strong>Capacity unavailable</strong><p>' +
+          esc(t(state.volumeDetailsError)) + "</p></div>"
+        : "";
+      summary.innerHTML = notice + (detailed ? storageOverviewHTML(volumes) : "");
+    }
+
+    if (!volumes.length) {
+      grid.innerHTML = state.volumeDetailsBusy
+        ? '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div></div>'
+        : '<div class="empty-state span-all"><h3>' + esc(t("No volumes configured")) + "</h3>" +
+          "<p>" + esc(t("Add a volume in")) + " <code>arca.toml</code> " + esc(t("and re-read the index.")) + "</p></div>";
       return;
     }
 
-    grid.innerHTML = state.volumes
-      .map(function (volume) {
-        const items = state.items.filter(function (item) { return item.volume === volume.id; });
-        const total = Number(volume.items) || items.length;
-        const complete = Number(volume.complete) || items.filter(function (item) { return item.complete; }).length;
-        const bytes = items.reduce(function (acc, item) {
-          return acc + (item.complete ? Number(item.size_bytes) || 0 : 0);
-        }, 0);
-        const pct = total > 0 ? Math.min(100, Math.round((complete / total) * 100)) : 0;
+    grid.innerHTML = volumes.map(publicVolumeCardHTML).join("");
+  }
 
-        return (
-          '<article class="volume-card">' +
-          '<div class="volume-head">' +
-          '<span class="volume-icon" aria-hidden="true">' +
-          '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 13h17" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="17.2" cy="16" r="1" fill="currentColor"/></svg>' +
-          "</span>" +
-          "<div><h3>" + esc(volume.id) + "</h3><code>" + esc(volume.root) + "</code></div>" +
-          "</div>" +
-          '<div class="volume-stats"><strong>' + fmtNum(complete) + "</strong> complete" +
-          '<span class="sep">·</span><span>' + fmtNum(total) + " items</span>" +
-          '<span class="sep">·</span><span>' + fmtBytes(bytes) + " served</span></div>" +
-          '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
-          '" aria-label="Volume completion ' + esc(volume.id) + '"><i data-progress="' + pct + '"></i></div>' +
-          '<div class="volume-foot"><span>' + pct + "% complete</span><span class=\"ro\">read-only</span></div>" +
-          "</article>"
-        );
-      })
-      .join("");
+  function publicVolumeCardHTML(volume, index) {
+    const capacity = volumeCapacity(volume);
+    const analytics = volume.archive_bytes != null && Array.isArray(volume.kinds);
+    const total = Number(volume.items) || 0;
+    const complete = Number(volume.complete) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((complete / total) * 100)) : 0;
+    const space = capacity.hasSpace
+      ? fmtBytes(capacity.free) + " " + t("free of") + " " + fmtBytes(capacity.total)
+      : t(volume.available === false ? "disk not mounted" : "space unavailable");
+    return '<article class="volume-card public-volume-card">' +
+      '<div class="volume-head"><span class="volume-icon" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+      '<path d="M3.5 13h17" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+      '<circle cx="17.2" cy="16" r="1" fill="currentColor"/></svg></span>' +
+      '<div class="volume-head-copy"><h3>' + esc(volume.id) +
+      (index === 0 ? ' <span class="admin-badge">primary</span>' : "") + "</h3>" +
+      '<code title="' + esc(volume.root) + '">' + esc(volume.root) + "</code>" +
+      '<div class="volume-stats">' + volumeBadges(volume) +
+      (volume.archive_name && volume.archive_name !== volume.id
+        ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>"
+        : "") +
+      "</div></div></div>" +
+      '<div class="volume-metrics">' +
+      "<span><strong>" + fmtNum(complete) + "</strong> " + esc(t("ready")) + "</span>" +
+      "<span><strong>" + fmtNum(total) + "</strong> " + esc(t("items")) + "</span>" +
+      (analytics
+        ? "<span><strong>" + esc(fmtBytes(volume.archive_bytes || 0)) + "</strong> " + esc(t("archive")) + "</span>"
+        : "") +
+      "<span>" + esc(space) + "</span>" +
+      "</div>" +
+      (analytics
+        ? '<div class="volume-capacity">' + capacityBarHTML(volume) + capacityLegendHTML(volume) + "</div>"
+        : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
+          '" aria-label="Volume completion ' + esc(volume.id) + '"><i data-progress="' + pct + '"></i></div>') +
+      (analytics && Number(volume.planned_bytes) > 0
+        ? '<p class="panel-caption volume-planned">' + esc(t("Planned")) + ": " + esc(fmtBytes(volume.planned_bytes)) + "</p>"
+        : "") +
+      (volume.error ? '<p class="form-error">' + esc(volume.error) + "</p>" : "") +
+      '<div class="volume-public-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-catalog="' + esc(volume.id) + '">' +
+      esc(t("Browse items")) + "</button></div></article>";
+  }
+
+  async function refreshVolumeDetails(force) {
+    if (state.volumeDetailsBusy) return;
+    if (!health || health.admin_enabled === false) return;
+    const fresh = state.volumeDetailsAt && Date.now() - state.volumeDetailsAt < 30000;
+    if (!force && fresh) return;
+    state.volumeDetailsBusy = true;
+    renderVolumes();
+    try {
+      const data = await adminApi("/api/admin/volumes");
+      state.volumeDetails = Array.isArray(data.volumes) ? data.volumes : [];
+      state.volumeDetailsAt = Date.now();
+      state.volumeDetailsError = "";
+    } catch (err) {
+      state.volumeDetailsAt = Date.now();
+      state.volumeDetailsError = err && err.status === 401
+        ? "Sign in to Admin to see capacity and composition."
+        : "Capacity and composition are temporarily unavailable.";
+    } finally {
+      state.volumeDetailsBusy = false;
+      renderVolumes();
+      renderCockpit();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -1420,6 +1503,10 @@
     state.view = view;
     if (view === "admin") loadAdmin();
     if (view === "downloads") loadDownloads();
+    if (view === "volumes") {
+      refreshVolumeDetails(false);
+      renderVolumes();
+    }
     if (view === "catalog") loadSharingSummary();
     if (changed && opts.scroll !== false) {
       window.scrollTo({ top: 0, behavior: "auto" });
@@ -1573,6 +1660,9 @@
     });
 
     window.addEventListener("hashchange", route);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) pollCockpit();
+    });
 
     document.addEventListener("click", function (event) {
       const copy = event.target.closest("[data-copy-target], [data-copy-text]");
@@ -1668,6 +1758,27 @@
 
   function onAdminClick(event) {
     const target = event.target;
+    const cockpit = target.closest("[data-cockpit-goto]");
+    if (cockpit) {
+      event.preventDefault();
+      const where = cockpit.dataset.cockpitGoto;
+      if (where === "downloads") {
+        openDownloads(cockpitJobState().current ? "queue" : "web");
+      } else if (where === "volumes") {
+        if (window.location.hash === "#volumes") setView("volumes");
+        else window.location.hash = "volumes";
+      } else if (window.location.hash === "#catalog") {
+        setView("catalog");
+      } else {
+        window.location.hash = "catalog";
+      }
+      return;
+    }
+    if (target.closest("[data-volumes-refresh]")) {
+      event.preventDefault();
+      refreshVolumeDetails(true);
+      return;
+    }
     const tab = target.closest("[data-admin-tab]");
     if (tab) {
       event.preventDefault();
@@ -1713,6 +1824,10 @@
       }
       if (destination === "operations" || destination === "plan" || destination === "manifest") {
         openPlanPage(destination === "manifest" ? "manifest" : "overview");
+        return;
+      }
+      if (state.view !== "admin") {
+        window.location.hash = "#admin/" + adminTabAlias(destination);
         return;
       }
       switchAdminTab(destination);
@@ -2091,6 +2206,12 @@
       saveAdminToken(value);
       admin.ready = false;
       admin.lastAdminError = "";
+      state.volumeDetails = null;
+      state.volumeDetailsAt = 0;
+      state.volumeDetailsError = "";
+      state.cockpitJobs = [];
+      state.cockpitJobsLoaded = false;
+      cockpitJobsBlocked = false;
       loadAdmin(true).then(function () {
         renderDownloads();
       });
@@ -2112,6 +2233,12 @@
       saveAdminToken(value);
       admin.ready = false;
       admin.lastAdminError = "";
+      state.volumeDetails = null;
+      state.volumeDetailsAt = 0;
+      state.volumeDetailsError = "";
+      state.cockpitJobs = [];
+      state.cockpitJobsLoaded = false;
+      cockpitJobsBlocked = false;
       loadAdmin(true);
       return;
     }
@@ -2541,6 +2668,10 @@
       calls.push(adminApi("/api/admin/jobs").then(function (value) {
         admin.jobs = Array.isArray(value.jobs) ? value.jobs : [];
         admin.summary = value.summary || null;
+        state.cockpitJobs = admin.jobs;
+        state.cockpitJobsLoaded = true;
+        updateDownloadsBadge();
+        renderCockpit();
         if (inDownloads && admin.download.job) {
           const latest = admin.jobs.find(function (job) { return job.id === admin.download.job.id; });
           if (latest) admin.download.job = latest;
@@ -2822,11 +2953,186 @@
     startAdminRefresh();
   }
 
+  /* ------------------------------------------------------------------------
+     Cockpit — the always-visible status dock
+     ------------------------------------------------------------------------ */
+
+  function cockpitJobs() {
+    if (state.cockpitJobsLoaded) return state.cockpitJobs;
+    if (admin.ready && Array.isArray(admin.jobs)) return admin.jobs;
+    return Array.isArray(state.cockpitJobs) ? state.cockpitJobs : [];
+  }
+
+  function cockpitJobState() {
+    const jobs = cockpitJobs();
+    const active = jobs.filter(isJobActive);
+    const running = active.filter(function (job) { return job.status === "running"; });
+    return {
+      active: active,
+      running: running,
+      current: running[0] || active[0] || jobs[0] || null,
+    };
+  }
+
+  function fmtClock(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat(uiLocale(), { timeStyle: "short" }).format(date);
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function renderCockpit() {
+    const ready = $("#cockpitReady");
+    if (!ready) return;
+
+    const totals = state.totals || {};
+    const total = Number(totals.items) || state.items.length || Number(health && health.items) || 0;
+    const complete = Number(totals.complete);
+    const completeCount = isFinite(complete)
+      ? complete
+      : state.items.filter(function (item) { return item.complete; }).length;
+    const served = Number(totals.bytes_complete) || Number(health && health.bytes) || 0;
+
+    ready.textContent = t(fmtNum(completeCount) + " / " + fmtNum(total) + " ready");
+    $("#cockpitServed").textContent = t(fmtBytes(served) + " served");
+    const dot = $("#cockpitDot");
+    const state_ = cockpitJobState();
+    dot.className = "cockpit-dot " +
+      (state_.running.length ? "is-busy" : health ? "is-ok" : "is-down");
+
+    const badge = $("#cockpitJobBadge");
+    const title = $("#cockpitJobTitle");
+    const detail = $("#cockpitJobDetail");
+    const bar = $("#cockpitBar");
+    const fill = $("#cockpitBarFill");
+    const pctEl = $("#cockpitJobPct");
+    const current = state_.current;
+
+    const name = current ? current.title || current.kind || t("Job") : "";
+    if (!current) {
+      badge.className = "admin-badge off";
+      badge.textContent = t("idle");
+      title.textContent = t("No active jobs");
+      detail.textContent = "";
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+    } else if (!state_.active.length) {
+      // Last finished job: show the outcome, but not its progress as if it were live.
+      badge.className = "admin-badge " + jobStatusClass(current.status);
+      badge.textContent = t(jobStatusLabel(current.status));
+      title.textContent = t("Last job") + " · " + name;
+      const parts = [];
+      if (current.message) parts.push(current.message);
+      else if (current.stage) parts.push(current.stage);
+      if (current.finished_at) parts.push(t("finished") + " " + fmtClock(current.finished_at));
+      detail.textContent = parts.filter(Boolean).join(" · ");
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+    } else {
+      const pct = jobProgressPct(current);
+      const measured = jobProgressMeasured(current);
+      const running = current.status === "running";
+      badge.className = "admin-badge " + jobStatusClass(current.status);
+      badge.textContent = t(jobStatusLabel(current.status));
+      title.textContent = name;
+      bar.hidden = false;
+      pctEl.hidden = false;
+      bar.classList.toggle("indeterminate", running && !measured);
+      fill.style.width = (running && !measured ? 40 : pct) + "%";
+      pctEl.textContent = measured || !running ? pct + "%" : "";
+      const parts = [];
+      if (current.message) parts.push(current.message);
+      else if (current.stage) parts.push(current.stage);
+      if (state_.active.length > 1) {
+        parts.push("+" + (state_.active.length - 1) + " " + t("more"));
+      }
+      detail.textContent = parts.filter(Boolean).join(" · ");
+    }
+
+    const volumes = volumeList();
+    const primary = volumes.find(function (volume) {
+      return volume.available !== false && Number(volume.total_bytes) > 0;
+    }) || volumes[0] || null;
+    const freeEl = $("#cockpitFree");
+    const diskEl = $("#cockpitDisk");
+    const capacityFill = $("#cockpitCapacityFill");
+    if (primary) {
+      const capacity = volumeCapacity(primary);
+      freeEl.textContent = capacity.hasSpace
+        ? t(fmtBytes(capacity.free) + " free")
+        : t(primary.available === false ? "disk not mounted" : "space unavailable");
+      diskEl.textContent = capacity.hasSpace
+        ? primary.id + " · " + fmtBytes(capacity.total)
+        : primary.id;
+      capacityFill.style.width = (capacity.hasSpace ? capacity.free / capacity.total * 100 : 0) + "%";
+      const space = $(".cockpit-space");
+      if (space) {
+        space.title = volumes.map(function (volume) {
+          const cap = volumeCapacity(volume);
+          return volume.id + ": " + (cap.hasSpace ? fmtBytes(cap.free) + " " + t("free") : t("space unavailable"));
+        }).join(" · ");
+      }
+    } else {
+      freeEl.textContent = "—";
+      diskEl.textContent = t("space unavailable");
+      capacityFill.style.width = "0%";
+    }
+  }
+
+  function startCockpit() {
+    renderCockpit();
+    pollCockpit();
+  }
+
+  async function pollCockpit() {
+    if (cockpitTimer) {
+      window.clearTimeout(cockpitTimer);
+      cockpitTimer = null;
+    }
+    if (document.hidden) {
+      scheduleCockpit(10000);
+      return;
+    }
+    if (!health || health.admin_enabled === false || cockpitJobsBlocked) {
+      scheduleCockpit(15000);
+      return;
+    }
+    const calls = [];
+    calls.push(adminApi("/api/admin/jobs").then(function (value) {
+      state.cockpitJobs = Array.isArray(value.jobs) ? value.jobs : [];
+      state.cockpitJobsLoaded = true;
+    }).catch(function (err) {
+      if (err && (err.status === 401 || err.status === 403)) cockpitJobsBlocked = true;
+    }));
+    calls.push(refreshVolumeDetails(false));
+    await Promise.allSettled(calls);
+    renderCockpit();
+    updateDownloadsBadge();
+    const active = cockpitJobState().active.length > 0 ||
+      (admin.ready && (admin.jobs || []).some(isJobActive));
+    scheduleCockpit(active ? 2000 : 15000);
+  }
+
+  function scheduleCockpit(delay) {
+    if (cockpitTimer) window.clearTimeout(cockpitTimer);
+    cockpitTimer = window.setTimeout(pollCockpit, delay);
+  }
+
   function updateDownloadsBadge() {
     const badge = $("#downloadsBadge");
     if (!badge) return;
-    const active = (admin.jobs || []).filter(isJobActive);
-    if (!admin.ready || !active.length) {
+    const active = cockpitJobs().filter(isJobActive);
+    if (!active.length) {
       badge.hidden = true;
       badge.textContent = "";
       badge.removeAttribute("title");
@@ -2835,7 +3141,7 @@
     const running = active.filter(function (job) { return job.status === "running"; }).length;
     badge.hidden = false;
     badge.textContent = String(active.length);
-    badge.title = fmtNum(active.length) + " active · " + fmtNum(running) + " running";
+    badge.title = fmtNum(active.length) + " " + t("active") + " · " + fmtNum(running) + " " + t("running");
   }
 
   function adminSetupChecklistHTML() {
@@ -2978,6 +3284,11 @@
       const data = await adminApi("/api/admin/volumes");
       admin.volumeData = data;
       admin.volumeError = "";
+      if (Array.isArray(data.volumes)) {
+        state.volumeDetails = data.volumes;
+        state.volumeDetailsAt = Date.now();
+        state.volumeDetailsError = "";
+      }
       return data;
     } catch (err) {
       admin.volumeError = (err && err.message) || "Volume list unavailable";
@@ -3743,6 +4054,7 @@
       return;
     }
     admin.download.busy = true;
+    admin.download.phase = "inspect";
     admin.download.error = "";
     admin.download.notice = "";
     renderAdmin();
@@ -3773,6 +4085,7 @@
       admin.download.error = (err && err.message) || "Inspection failed";
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
     }
   }
@@ -3808,6 +4121,7 @@
     form.repo = built.item.repo;
     form.kind = built.item.kind;
     admin.download.busy = true;
+    admin.download.phase = "preview";
     admin.download.error = "";
     admin.download.notice = "";
     admin.download.stale = false;
@@ -3817,6 +4131,8 @@
       const inspected = admin.download.inspect;
       if (item.kind !== "git" &&
           (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo))) {
+        admin.download.phase = "inspect";
+        updateDownloadPhase();
         try {
           const info = await adminApi("/api/admin/manifest/inspect", {
             method: "POST",
@@ -3829,6 +4145,8 @@
         } catch (inspectErr) {
           admin.download.inspect = null;
         }
+        admin.download.phase = "preview";
+        updateDownloadPhase();
       }
       const preview = await adminApi("/api/admin/manifest/preview", {
         method: "POST",
@@ -3849,6 +4167,7 @@
       admin.download.error = (err && err.message) || "Preview failed";
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
       const panel = $("#downloadPreviewPanel");
       if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3885,6 +4204,7 @@
       if (!confirmed) return;
     }
     admin.download.busy = true;
+    admin.download.phase = "apply";
     admin.download.error = "";
     admin.download.notice = "";
     admin.download.job = null;
@@ -3950,6 +4270,7 @@
       }
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
     }
   }
@@ -4043,6 +4364,7 @@
       changes + selected +
       (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
       (warnings.length ? '<div class="callout admin-notice"><strong>Warnings</strong><p>' + esc(warnings.join(" · ")) + "</p></div>" : "") +
+      downloadBusyHTML(admin.download.phase) +
       '<div class="admin-actions">' +
       '<button class="btn btn-primary" type="button" data-download-action="apply-run" data-download-apply' + (disabled ? " disabled" : "") + ">" +
         (replacing ? "Update &amp; download" : "Add &amp; download") + "</button>" +
@@ -4138,12 +4460,36 @@
       '<label class="checkline"><input type="checkbox" id="downloadSelectSpread" data-download-field="selectSpread"' + (form.selectSpread ? " checked" : "") + "> Spread the matches</label>" +
       '<label class="checkline"><input type="checkbox" id="downloadForce" data-download-field="force"' + (form.force ? " checked" : "") + "> Force a new download if the item is already complete</label>" +
       "</div></details>" +
+      downloadBusyHTML(admin.download.phase) +
       '<div class="admin-actions">' +
       '<button class="btn btn-primary" type="submit"' + (admin.download.busy ? " disabled" : "") + ">Review &amp; add</button>" +
       '<button class="btn btn-ghost" type="button" data-download-action="reset"' + (admin.download.busy ? " disabled" : "") + ">Reset</button>" +
       "</div>" +
       '<p class="form-note">Arca fetches the repository metadata, builds a manifest preview and checks budget, licenses and locks. Nothing is written until you approve the review.</p>' +
       "</form>";
+  }
+
+  function downloadPhaseText(phase) {
+    if (phase === "inspect") return "Contacting the source and reading the file list…";
+    if (phase === "preview") return "Building the manifest preview…";
+    if (phase === "apply") return "Writing the manifest change…";
+    return "";
+  }
+
+  function downloadBusyHTML(phase) {
+    const text = downloadPhaseText(phase);
+    return '<div class="download-busy" role="status"' + (text ? "" : " hidden") + ">" +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span data-download-phase>' + esc(t(text)) + "</span></div>";
+  }
+
+  function updateDownloadPhase() {
+    const text = downloadPhaseText(admin.download.phase);
+    $$(".download-busy").forEach(function (box) {
+      box.hidden = !text;
+      const label = box.querySelector("[data-download-phase]");
+      if (label) label.textContent = t(text);
+    });
   }
 
   function adminDownloadHTML() {
@@ -4154,11 +4500,12 @@
         ? '<div class="callout admin-notice"><strong>Add &amp; download</strong><p>' + esc(d.notice) + "</p></div>"
         : "";
     if (!d.plan) {
+      const busy = downloadBusyHTML(d.phase);
       if (d.error) {
-        return notice + '<div class="empty-files"><strong>Volumes unavailable</strong><p>Use Refresh to retry.</p>' +
+        return notice + busy + '<div class="empty-files"><strong>Volumes unavailable</strong><p>Use Refresh to retry.</p>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-download-action="reload">Retry</button></div>';
       }
-      return notice + '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+      return notice + busy + '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
     }
     const job = d.job;
     const jobHTML = job
@@ -9003,6 +9350,8 @@
       updateMeta();
       paintHealth();
       renderCatalog();
+      renderVolumes();
+      renderCockpit();
     }
     if (admin.ready) renderAdmin();
   }

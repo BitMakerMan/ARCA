@@ -108,6 +108,26 @@ window.ARCA_I18N = {
     "Move slowly.": "Muoviti con calma.",
     "Move a volume only while downloads are stopped, update": "Sposta un volume solo con i download fermi, aggiorna",
     "and reload the index. Locks and manifests remain the source of truth.": "e ricarica l'indice. Lock e manifest restano la fonte di verità.",
+    "How volumes work": "Come funzionano i volumi",
+    "Capacity unavailable": "Capacità non disponibile",
+    "Sign in to Admin to see capacity and composition.": "Accedi ad Amministrazione per vedere capacità e composizione.",
+    "Capacity and composition are temporarily unavailable.": "Capacità e composizione non sono disponibili al momento.",
+    "loading capacity…": "caricamento capacità…",
+
+    /* Cockpit and live phases */
+    "idle": "inattivo",
+    "finished": "concluso",
+    "free": "liberi",
+    "more": "altri",
+    "No active jobs": "Nessun job attivo",
+    "Last job": "Ultimo job",
+    "active": "attivi",
+    "Open the catalog": "Apri il catalogo",
+    "Open jobs and queue": "Apri job e coda",
+    "Open storage": "Apri lo spazio di archiviazione",
+    "Contacting the source and reading the file list…": "Contatto la sorgente e leggo l'elenco dei file…",
+    "Building the manifest preview…": "Preparo l'anteprima del manifest…",
+    "Writing the manifest change…": "Scrivo la modifica del manifest…",
 
     /* API page */
     "API and compatibility.": "API e compatibilità.",

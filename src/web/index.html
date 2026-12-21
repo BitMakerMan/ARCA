@@ -55,6 +55,35 @@
     </div>
   </header>
 
+  <!-- Always-visible status dock: serving state, current job and free space. -->
+  <aside id="cockpit" class="cockpit" aria-label="Arca status">
+    <div class="cockpit-inner wrap">
+      <button class="cockpit-cell cockpit-ark" type="button" data-cockpit-goto="catalog" aria-label="Open the catalog" aria-describedby="cockpitReady cockpitServed">
+        <span id="cockpitDot" class="cockpit-dot" aria-hidden="true"></span>
+        <span class="cockpit-copy">
+          <strong id="cockpitReady">&mdash;</strong>
+          <small id="cockpitServed">&mdash;</small>
+        </span>
+      </button>
+      <button class="cockpit-cell cockpit-job" type="button" id="cockpitJob" data-cockpit-goto="downloads" aria-label="Open jobs and queue" aria-describedby="cockpitJobTitle cockpitJobDetail">
+        <span class="admin-badge off" id="cockpitJobBadge">idle</span>
+        <span class="cockpit-job-copy">
+          <span class="cockpit-job-title" id="cockpitJobTitle">No active jobs</span>
+          <span class="cockpit-job-detail" id="cockpitJobDetail" aria-live="polite"></span>
+        </span>
+        <span class="cockpit-bar" id="cockpitBar" aria-hidden="true"><span id="cockpitBarFill" data-progress="0"></span></span>
+        <span class="cockpit-pct" id="cockpitJobPct"></span>
+      </button>
+      <button class="cockpit-cell cockpit-space" type="button" data-cockpit-goto="volumes" aria-label="Open storage" aria-describedby="cockpitFree cockpitDisk">
+        <span class="cockpit-copy">
+          <strong id="cockpitFree">&mdash;</strong>
+          <small id="cockpitDisk">&mdash;</small>
+        </span>
+        <span class="cockpit-capacity" aria-hidden="true"><span id="cockpitCapacityFill" data-progress="0"></span></span>
+      </button>
+    </div>
+  </aside>
+
   <main id="main" class="wrap">
 
     <!-- ============================= CATALOG ============================= -->
@@ -259,43 +288,55 @@
         <p class="lede">Every volume is independent and read-only. Arca merges them into one catalog, with no JBOD and no byte moved.</p>
       </div>
 
+      <div class="volumes-toolbar">
+        <span id="volumesUpdated" class="panel-note">&mdash;</span>
+        <div class="volumes-toolbar-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-volumes-refresh>Refresh</button>
+          <a class="btn btn-ghost btn-sm" href="#admin/volumes" data-admin-goto="volumes">Manage volumes</a>
+        </div>
+      </div>
+
+      <div id="volumesSummary"></div>
       <div id="volumesGrid" class="volumes-grid"></div>
 
-      <div class="policy-grid">
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          </span>
-          <h3>Read-only</h3>
-          <p>The server opens files for reading and never writes to volumes. No uploads, no edits, no remote mounts.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="16" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="17" r="1.6" fill="currentColor"/></svg>
-          </span>
-          <h3>No JBOD</h3>
-          <p>Volumes are not concatenated: every item lives entirely on one volume. If a disk disappears, the others stay readable.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5.2c0 4.6 3.2 7.8 7.5 9.3 4.3-1.5 7.5-4.7 7.5-9.3V6.5z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 11.8 2.4 2.4 4.6-4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </span>
-          <h3>The complete copy wins</h3>
-          <p>If the same ID appears on multiple volumes, Arca prefers the complete copy; on a tie, the first configured volume wins.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          </span>
-          <h3>Add a volume</h3>
-          <p>Add a new <code>id</code> and <code>root</code> in <code>arca.toml</code>, then run <code>arcad.exe index</code>. No existing data needs to move.</p>
-        </article>
-      </div>
+      <details class="volumes-doc">
+        <summary>How volumes work</summary>
+        <div class="policy-grid">
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </span>
+            <h3>Read-only</h3>
+            <p>The server opens files for reading and never writes to volumes. No uploads, no edits, no remote mounts.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="16" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="17" r="1.6" fill="currentColor"/></svg>
+            </span>
+            <h3>No JBOD</h3>
+            <p>Volumes are not concatenated: every item lives entirely on one volume. If a disk disappears, the others stay readable.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5.2c0 4.6 3.2 7.8 7.5 9.3 4.3-1.5 7.5-4.7 7.5-9.3V6.5z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 11.8 2.4 2.4 4.6-4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <h3>The complete copy wins</h3>
+            <p>If the same ID appears on multiple volumes, Arca prefers the complete copy; on a tie, the first configured volume wins.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <h3>Add a volume</h3>
+            <p>Add a new <code>id</code> and <code>root</code> in <code>arca.toml</code>, then run <code>arcad.exe index</code>. No existing data needs to move.</p>
+          </article>
+        </div>
 
-      <div class="callout">
-        <strong>Move slowly.</strong>
-        <p>Move a volume only while downloads are stopped, update <code>arca.toml</code> and reload the index. Locks and manifests remain the source of truth.</p>
-      </div>
+        <div class="callout">
+          <strong>Move slowly.</strong>
+          <p>Move a volume only while downloads are stopped, update <code>arca.toml</code> and reload the index. Locks and manifests remain the source of truth.</p>
+        </div>
+      </details>
     </section>
 
     <!-- =============================== API =============================== -->
