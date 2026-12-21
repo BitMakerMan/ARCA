@@ -127,6 +127,12 @@ fn dedupe_ids(ids: &mut Vec<String>) {
     ids.retain(|id| seen.insert(id.clone()));
 }
 
+fn refresh_requested(params: &Value) -> bool {
+    ["force", "update"]
+        .iter()
+        .any(|key| params.get(key).and_then(Value::as_bool).unwrap_or(false))
+}
+
 fn text_field(value: &Value, key: &str) -> String {
     value
         .get(key)
@@ -761,17 +767,14 @@ async fn job_create(State(state): State<AppState>, Json(body): Json<Value>) -> R
 
     match kind {
         "download" => {
-            let force = params
-                .get("force")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let refresh = refresh_requested(&params);
             for id in &item_ids {
                 let Some(item) = archive.items.iter().find(|item| &item.id == id) else {
                     return bad(format!("item {id} not found"));
                 };
-                if item.complete && !force {
+                if item.complete && !refresh {
                     return bad(format!(
-                        "item {id} is already complete; use force to download it again"
+                        "item {id} is already complete; use force or update to download it again"
                     ));
                 }
             }
@@ -900,11 +903,20 @@ async fn job_action(
     };
     match result {
         Ok(value) => {
-            let job = state.jobs.get(&id);
+            let job = state.jobs.get(&action_result_job_id(&id, &value));
             ok(json!({ "result": value, "job": job }))
         }
         Err(err) => bad(format!("{err:#}")),
     }
+}
+
+fn action_result_job_id(source_id: &str, value: &Value) -> String {
+    value
+        .get("job")
+        .and_then(|job| job.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(source_id)
+        .to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -2209,6 +2221,26 @@ mod usage_tests {
         assert_eq!(scan.errors, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn job_actions_report_the_resulting_job() {
+        let value = json!({ "ok": true, "job": { "id": "job-new" } });
+        assert_eq!(action_result_job_id("job-source", &value), "job-new");
+        assert_eq!(
+            action_result_job_id("job-source", &json!({ "ok": true })),
+            "job-source"
+        );
+    }
+
+    #[test]
+    fn complete_downloads_allow_force_or_update() {
+        assert!(!refresh_requested(&json!({})));
+        assert!(!refresh_requested(
+            &json!({ "force": false, "update": false })
+        ));
+        assert!(refresh_requested(&json!({ "force": true })));
+        assert!(refresh_requested(&json!({ "update": true })));
     }
 }
 
