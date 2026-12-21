@@ -202,7 +202,8 @@ async fn plan_preview(State(state): State<AppState>, Json(body): Json<Value>) ->
         include_optional,
     };
 
-    match engine::plan(&state.config, &options, Some(&volume.id)) {
+    let reserve_gb = state.control.read().await.engine.reserve_gb;
+    match engine::plan(&state.config, &options, Some(&volume.id), Some(reserve_gb)) {
         Ok(report) => {
             let rows: Vec<Value> = report
                 .rows

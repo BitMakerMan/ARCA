@@ -5130,7 +5130,7 @@
       '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
       '<label class="field"><span>Parallel downloads</span><input class="form-input" type="number" min="1" max="32" id="engineJobs" value="' + esc(engine.download_jobs || 8) + '"></label>' +
       "</div>" +
-      '<p class="panel-caption">The engine downloads, resumes, verifies and imports without other runtimes. Admin jobs apply these values immediately; <code>arcad download</code> reads them at startup unless <code>--jobs</code> or <code>--reserve-gb</code> is given.</p></section>' +
+      '<p class="panel-caption">The engine downloads, resumes, verifies and imports without other runtimes. Admin jobs apply these values immediately; <code>arcad download</code> reads them at startup unless <code>--jobs</code> or <code>--reserve-gb</code> is given. Reserved space stays free: a download fails when its size plus the reserve exceeds the volume free space.</p></section>' +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save engine settings</button>" +
       '<span class="form-note">Applies to new jobs.</span></div>' +
       "</form>";

@@ -236,6 +236,7 @@ pub fn plan(
     config: &Config,
     options: &SelectionOptions,
     volume: Option<&str>,
+    reserve_gb: Option<f64>,
 ) -> Result<PlanReport> {
     let (volume_id, root) = volume_root(config, volume)?;
     let manifest = Manifest::load(&root)?;
@@ -303,7 +304,8 @@ pub fn plan(
         complete_bytes,
         free_bytes,
         budget_bytes: (manifest.archive.budget_gb.max(0.0) * 1_000_000_000.0) as u64,
-        reserve_bytes: (config.engine.reserve_gb.max(0.0) * 1_000_000_000.0) as u64,
+        reserve_bytes: (reserve_gb.unwrap_or(config.engine.reserve_gb).max(0.0) * 1_000_000_000.0)
+            as u64,
         manifest_items: manifest.items.len(),
     })
 }
@@ -1474,10 +1476,23 @@ mod tests {
         };
         lock.write(&root).unwrap();
 
-        let report = plan(&config, &SelectionOptions::default(), None).unwrap();
+        let report = plan(&config, &SelectionOptions::default(), None, None).unwrap();
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].status, PlanStatus::Planned);
         assert!(report.rows[0].detail.contains("another target"));
+    }
+
+    #[test]
+    fn plan_uses_the_requested_reserve() {
+        let root = mock_root("planreserve");
+        let config = mock_config(&root, "http://127.0.0.1:9".to_string());
+        mock_manifest(&root);
+
+        let report = plan(&config, &SelectionOptions::default(), None, Some(1800.0)).unwrap();
+        assert_eq!(report.reserve_bytes, 1_800_000_000_000);
+
+        let report = plan(&config, &SelectionOptions::default(), None, None).unwrap();
+        assert_eq!(report.reserve_bytes, 0);
     }
 
     #[test]

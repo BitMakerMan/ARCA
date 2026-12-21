@@ -112,7 +112,7 @@ fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
-fn summary(manifest: &Manifest, root: &Path, config: &Config) -> Value {
+fn summary(manifest: &Manifest, root: &Path, reserve_gb: f64) -> Value {
     let declared: f64 = manifest
         .items
         .iter()
@@ -150,7 +150,7 @@ fn summary(manifest: &Manifest, root: &Path, config: &Config) -> Value {
         "budget_left_gb": round4(manifest.archive.budget_gb - budget_basis),
         "free_bytes": free,
         "free_human": human_bytes(free),
-        "reserve_gb": config.engine.reserve_gb,
+        "reserve_gb": reserve_gb,
     })
 }
 
@@ -205,6 +205,7 @@ async fn manifest_get(State(state): State<AppState>, Query(query): Query<VolumeQ
             )
         })
         .collect();
+    let reserve_gb = state.control.read().await.engine.reserve_gb;
     ok(json!({
         "ok": true,
         "volume": {
@@ -220,7 +221,7 @@ async fn manifest_get(State(state): State<AppState>, Query(query): Query<VolumeQ
         })).collect::<Vec<_>>(),
         "manifest": manifest,
         "sha256": manifest_sha(&manifest),
-        "summary": summary(&manifest, &volume.root, &state.config),
+        "summary": summary(&manifest, &volume.root, reserve_gb),
         "annotations": annotations,
     }))
 }
@@ -491,8 +492,8 @@ fn manifest_diff(current: &Manifest, candidate: &Manifest) -> Value {
 fn check_candidate(
     manifest: &Manifest,
     current: &Manifest,
-    config: &Config,
     root: &Path,
+    reserve_gb: f64,
 ) -> (Vec<String>, Vec<String>) {
     let mut errors = manifest.validate();
     let mut warnings = Vec::new();
@@ -536,7 +537,7 @@ fn check_candidate(
         }
     }
     let free = available_space(root).unwrap_or(0) as f64;
-    let reserve = config.engine.reserve_gb.max(0.0) * 1_000_000_000.0;
+    let reserve = reserve_gb.max(0.0) * 1_000_000_000.0;
     if declared * 1_000_000_000.0 > free - reserve {
         warnings.push(format!(
             "space: {:.1} GB declared, {} free with {} reserved",
@@ -579,15 +580,16 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
         Ok(prepared) => prepared,
         Err(err) => return bad(format!("{err:#}")),
     };
-    let (mut errors, mut warnings) =
-        check_candidate(&candidate, &current, &state.config, &volume.root);
-    let (hf_endpoint, hf_token) = {
+    let (reserve_gb, hf_endpoint, hf_token) = {
         let control = state.control.read().await;
         (
+            control.engine.reserve_gb,
             control.hf_endpoint(&state.config),
             control.hf_token(&state.config),
         )
     };
+    let (mut errors, mut warnings) =
+        check_candidate(&candidate, &current, &volume.root, reserve_gb);
     let changed = changed_ids(&current, &candidate);
     let diff = manifest_diff(&current, &candidate);
     if let Ok(locks) = Lock::load_all(&volume.root) {
@@ -672,7 +674,7 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
         "errors": errors,
         "warnings": warnings,
         "selections": selections,
-        "summary": summary(&candidate, &volume.root, &state.config),
+        "summary": summary(&candidate, &volume.root, reserve_gb),
     }))
 }
 
@@ -740,8 +742,9 @@ async fn manifest_apply(State(state): State<AppState>, Json(body): Json<Value>) 
             }));
         }
     }
+    let reserve_gb = state.control.read().await.engine.reserve_gb;
     let (mut errors, mut warnings) =
-        check_candidate(&candidate, &current, &state.config, &volume.root);
+        check_candidate(&candidate, &current, &volume.root, reserve_gb);
     for id in changed_ids(&current, &candidate) {
         if let Some(item) = candidate.items.iter().find(|item| item.id == id) {
             if let Err(err) = engine::validate_patterns(item, &candidate.defaults) {
@@ -799,7 +802,7 @@ async fn manifest_apply(State(state): State<AppState>, Json(body): Json<Value>) 
         "diff": diff,
         "backup": backup.map(|path| path.display().to_string()),
         "warnings": warnings,
-        "summary": summary(&candidate, &volume.root, &state.config),
+        "summary": summary(&candidate, &volume.root, reserve_gb),
         "index": index,
     }))
 }
@@ -852,10 +855,6 @@ mod tests {
         .unwrap()
     }
 
-    fn test_config() -> Config {
-        toml::from_str("[[volumes]]\nid = 'test'\nroot = 'D:/tmp/arca'\n").unwrap()
-    }
-
     #[test]
     fn diff_reports_added_changed_and_removed() {
         let mut current = Manifest::empty(Path::new("D:/tmp/arca"), "Test");
@@ -886,8 +885,7 @@ mod tests {
             }
         });
         let (candidate, _, _) = prepare(&current, &body).unwrap();
-        let (errors, _) =
-            check_candidate(&candidate, &current, &test_config(), Path::new("D:/tmp"));
+        let (errors, _) = check_candidate(&candidate, &current, Path::new("D:/tmp"), 0.0);
         assert!(errors
             .iter()
             .any(|error| error.contains("duplicate target")));
@@ -954,20 +952,40 @@ mod tests {
         let mut optional = item("optional", "optional", 100.0);
         optional.tier = "optional".to_string();
         candidate.items.push(optional);
-        let (errors, _) =
-            check_candidate(&candidate, &current, &test_config(), Path::new("D:/tmp"));
+        let (errors, _) = check_candidate(&candidate, &current, Path::new("D:/tmp"), 0.0);
         assert!(errors.is_empty(), "{errors:?}");
 
         let mut bigger = candidate.clone();
         let mut extra = item("extra", "extra", 5.0);
         extra.tier = "core".to_string();
         bigger.items.push(extra);
-        let (errors, _) = check_candidate(&bigger, &candidate, &test_config(), Path::new("D:/tmp"));
+        let (errors, _) = check_candidate(&bigger, &candidate, Path::new("D:/tmp"), 0.0);
         assert!(
             errors
                 .iter()
                 .any(|error| error.contains("core budget exceeded")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn space_warning_uses_the_live_reserve() {
+        let current = Manifest::empty(Path::new("D:/tmp/arca"), "Test");
+        let mut candidate = current.clone();
+        candidate.items.push(item("big", "big", 1.0));
+        let (errors, warnings) =
+            check_candidate(&candidate, &current, Path::new("D:/tmp"), 1_000_000.0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("reserved")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn summary_reports_the_live_reserve() {
+        let manifest = Manifest::empty(Path::new("D:/tmp/arca"), "Test");
+        let value = summary(&manifest, Path::new("D:/tmp"), 1800.0);
+        assert_eq!(value["reserve_gb"], json!(1800.0));
     }
 }
