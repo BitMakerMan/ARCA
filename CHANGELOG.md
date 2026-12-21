@@ -16,6 +16,10 @@ versioning.
 - **Job logs and progress**: index, source-scan and documentation jobs write
   their own log file. Documentation jobs report per-language progress and stop
   at the next variant boundary after a pause or cancel.
+- **Live engine reserve**: plan previews, manifest summaries, the CLI plan and
+  queued download jobs now read `reserve_gb` from the live control document.
+  Changing Settings > Download engine takes effect immediately instead of
+  showing the startup reserve in previews while jobs used the new value.
 - **Documentation fallback**: when the selected provider fails, docs generation
   tries the task fallback list, then every other enabled provider; context
   length errors retry with smaller fact packs first. The Docs tab now tracks the

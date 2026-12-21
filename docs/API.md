@@ -385,8 +385,10 @@ the manifest, locks, and free space; it writes nothing and starts no job.
 The response contains `volume`, `selection`, `counts`, `summary`, and `rows`.
 `summary` reports selected and complete bytes, missing bytes, free disk space,
 reserve, budget, budget left, and the `over_budget` and `insufficient_space`
-flags. Each row has `id`, `kind`, `tier`, `target`, `expected_bytes`, `status`
-(`complete`, `planned`, or `unsupported`), and `detail`.
+flags. `reserve` is the live `engine.reserve_gb` from `state/control.json`, so a
+change in Settings applies to the next plan without a restart. Each row has
+`id`, `kind`, `tier`, `target`, `expected_bytes`, `status` (`complete`,
+`planned`, or `unsupported`), and `detail`.
 
 The admin UI uses this response to queue downloads for planned rows and
 verifications for complete rows, without duplicating selection logic.
@@ -488,7 +490,9 @@ Actions:
 | `import` | `items` array; optional `replace: true`. |
 
 `preview` returns `ok`, `base_sha256`, `diff`, `errors`, `warnings`,
-`selections`, `will_replace`, and a summary. `apply` requires the `base_sha256`
+`selections`, `will_replace`, and a summary. Space warnings and the summary
+reserve use the live engine setting, so they match the value a queued download
+will enforce. `apply` requires the `base_sha256`
 from the preview. If the manifest changed in the meantime, it returns `409` and
 the preview must be repeated. An upsert that would replace an existing id also
 returns `409 replace_required` with the existing item unless the body includes

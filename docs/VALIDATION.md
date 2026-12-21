@@ -26,7 +26,7 @@ the version stays `0.6.0` and no tag or asset was produced.
 |---|---|---|
 | Format | `cargo fmt --all -- --check` | Pass |
 | Clippy | `cargo clippy --locked --all-targets -- -D warnings` | Pass |
-| Tests | `cargo test --locked --all-targets` | 566 passed, 0 failed in both targets |
+| Tests | `cargo test --locked --all-targets` | 569 passed, 0 failed in both targets |
 | Web syntax | `node --check src/web/app.js` and `node --check src/web/i18n.js` | Pass |
 | Release build | `cargo build --locked --release` | Pass; `arcad 0.6.0` |
 | Diff hygiene | `git diff --check` | Pass |
@@ -93,6 +93,13 @@ the version stays `0.6.0` and no tag or asset was produced.
 - Index, source-scan and documentation jobs had no log file, and docs jobs did
   not report progress. They now write logs; docs jobs report variant progress
   and stop at the next variant boundary on pause or cancel.
+- Plan previews, manifest previews, summaries and `arcad plan` read
+  `engine.reserve_gb` from the startup configuration, while queued jobs read the
+  live control document. After changing the reserve in Settings, the preview
+  could warn with the old value and the job could then fail with the new one.
+  They now all use the live value; unit tests assert the requested reserve is
+  used and 13/13 browser checks changed the reserve from the UI and verified the
+  Add & download warning before and after restoring it.
 
 ### Not run or still open
 
