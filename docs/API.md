@@ -302,6 +302,9 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/sharing/reachability/reprobe` | Re-probe UPnP/NAT-PMP/PCP mapping for active sessions. |
 | `POST` | `/sharing/reachability/cleanup` | Remove mappings owned by active sessions. |
 
+Job actions return `{ "result": ..., "job": ... }`. For `retry`, `job` is the
+newly queued job; for `pause`, `resume` and `cancel` it is the updated job.
+
 ### Provider model discovery
 
 `POST /providers/models` fetches the catalog exposed by a configured provider
@@ -410,6 +413,11 @@ verifications for complete rows, without duplicating selection logic.
 - Import jobs reset the bar at each phase and use these stages: `hashing`,
   `checking existing files`, `copying`, `linking`, `moving`, `registering`,
   `finalizing`, then `complete`.
+- Documentation jobs use `unit: "variants"`, where a variant is one item and
+  language pair. A pause or cancel takes effect at the next variant boundary;
+  the log records how many variants completed.
+- Index, source-scan and documentation jobs write a log file, available from
+  `GET /jobs/{id}/log` while the job runs and after it finishes.
 - Clients should prefer bytes when `bytes_total > 0`, otherwise files, and
   show an indeterminate bar while a running job has no totals.
 
@@ -434,7 +442,7 @@ Supported kinds:
 
 | Kind | Inputs |
 |---|---|
-| `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. All items must belong to one volume, and it must be writable. |
+| `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. A complete item needs `force` or `update` to be downloaded again. All items must belong to one volume, and it must be writable. |
 | `verify` | `item_ids`; optional `params.volume` and `params.hash`. Items must be complete. |
 | `index` | No item IDs. |
 | `docs` | `item_ids`; the docs task must be enabled. Optional `params.langs` (default `["en"]`); each language produces its own proposal. |

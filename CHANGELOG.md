@@ -7,6 +7,15 @@ versioning.
 
 ### Fixed
 
+- **Job follow-up**: retrying a job now returns the newly queued job in the
+  action response, so clients can follow its progress instead of the finished
+  source job.
+- **Download refresh**: a complete item can be refreshed from the admin job API
+  with `params.update`, matching the documented option and the CLI. The
+  already-complete guard now accepts `force` or `update`.
+- **Job logs and progress**: index, source-scan and documentation jobs write
+  their own log file. Documentation jobs report per-language progress and stop
+  at the next variant boundary after a pause or cancel.
 - **Documentation fallback**: when the selected provider fails, docs generation
   tries the task fallback list, then every other enabled provider; context
   length errors retry with smaller fact packs first. The Docs tab now tracks the
