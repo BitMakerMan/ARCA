@@ -229,10 +229,10 @@ The interface separates daily acquisition from policy:
   manifest editor), volumes, sharing, documentation and settings.
 
 A fixed status dock is visible at the bottom of every view. It reports catalog
-readiness, the running job with live progress (or the last finished job), and
-free space on the primary volume; each block opens **Catalog**, **Downloads >
-Jobs & queue**, or **Volumes**. Jobs are polled every two seconds while work is
-active and every fifteen seconds when idle.
+readiness, the current job (live progress, a paused job's saved file counts, or
+the last outcome), and free space on the primary volume; each block opens
+**Catalog**, **Downloads > Jobs & queue**, or **Volumes**. Jobs are polled every
+two seconds while work is active and every fifteen seconds when idle.
 
 ### Documentation pipeline
 
