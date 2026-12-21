@@ -4,10 +4,10 @@ use crate::hf::{self, FileProgress, HfClient, ProgressFn, RepoFile};
 use anyhow::{anyhow, bail, Context, Result};
 use fs2::available_space;
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -718,6 +718,43 @@ async fn download_hf_item(
     let files_done = Arc::new(AtomicUsize::new(0));
     let total_files = files.len();
     let force = options.force;
+
+    // Partial files are read again to seed the SHA-256 state before the Range
+    // request. On multi-gigabyte models that check can take minutes, so report
+    // what is already on disk instead of starting the job view at zero.
+    let mut inflight = HashMap::new();
+    let mut resumed_bytes = 0u64;
+    for file in &files {
+        let path = safe_join(&target_root, &file.path)?;
+        if !force {
+            if let Ok(meta) = tokio::fs::metadata(&path).await {
+                if meta.len() == file.size {
+                    // The final file is already there; download_file will verify
+                    // it and ignore any stale part left by an earlier crash.
+                    continue;
+                }
+            }
+        }
+        if let Ok(meta) = tokio::fs::metadata(hf::part_path(&path)).await {
+            let offset = meta.len().min(file.size);
+            if offset > 0 {
+                resumed_bytes = resumed_bytes.saturating_add(offset);
+                inflight.insert(file.path.clone(), offset);
+            }
+        }
+    }
+    if resumed_bytes > 0 {
+        progress(FileProgress {
+            path: String::new(),
+            bytes_done: resumed_bytes,
+            bytes_total: expected,
+            files_done: 0,
+            files_total: total_files,
+            phase: "resume",
+        });
+    }
+    let inflight = Arc::new(Mutex::new(inflight));
+
     let mut set: JoinSet<Result<FileEntry>> = JoinSet::new();
     for file in files {
         let permit = semaphore.clone().acquire_owned().await?;
@@ -729,6 +766,7 @@ async fn download_hf_item(
         let cancelled = cancelled.clone();
         let bytes_done = bytes_done.clone();
         let files_done = files_done.clone();
+        let inflight = inflight.clone();
         let progress = progress.clone();
         set.spawn(async move {
             let _permit = permit;
@@ -739,17 +777,34 @@ async fn download_hf_item(
             let file_progress = {
                 let bytes_done = bytes_done.clone();
                 let files_done = files_done.clone();
+                let inflight = inflight.clone();
                 let progress = progress.clone();
                 let path_name = file.path.clone();
-                let total_bytes = file.size;
                 Arc::new(move |update: FileProgress| {
-                    let done = bytes_done.load(Ordering::SeqCst) + update.bytes_done;
+                    if update.phase == "hash" {
+                        progress(FileProgress {
+                            path: update.path,
+                            bytes_done: update.bytes_done,
+                            bytes_total: update.bytes_total,
+                            files_done: files_done.load(Ordering::SeqCst),
+                            files_total: total_files,
+                            phase: "hash",
+                        });
+                        return;
+                    }
+                    let done = {
+                        let mut inflight =
+                            inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+                        inflight.insert(path_name.clone(), update.bytes_done);
+                        bytes_done.load(Ordering::SeqCst) + inflight.values().copied().sum::<u64>()
+                    };
                     progress(FileProgress {
                         path: path_name.clone(),
                         bytes_done: done,
-                        bytes_total: total_bytes,
+                        bytes_total: expected,
                         files_done: files_done.load(Ordering::SeqCst),
                         files_total: total_files,
+                        phase: "download",
                     });
                 }) as ProgressFn
             };
@@ -765,7 +820,11 @@ async fn download_hf_item(
                 cancelled.clone(),
             )
             .await?;
-            bytes_done.fetch_add(file.size, Ordering::SeqCst);
+            {
+                let mut inflight = inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+                inflight.remove(&file.path);
+                bytes_done.fetch_add(file.size, Ordering::SeqCst);
+            }
             files_done.fetch_add(1, Ordering::SeqCst);
             Ok(FileEntry {
                 path: file.path,
@@ -799,6 +858,14 @@ async fn download_hf_item(
     if let Some(err) = first_error {
         return Err(err);
     }
+    progress(FileProgress {
+        path: String::new(),
+        bytes_done: expected,
+        bytes_total: expected,
+        files_done: total_files,
+        files_total: total_files,
+        phase: "download",
+    });
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     if let Some(meta) = repo_meta.as_mut() {
         meta.documentation = entries
@@ -1811,6 +1878,47 @@ mod tests {
             state.range_seen.lock().unwrap().as_deref(),
             Some("bytes=10-")
         );
+    }
+
+    #[tokio::test]
+    async fn native_download_reports_resume_and_hash_progress() {
+        let (endpoint, _state) = start_mock(false).await;
+        let root = mock_root("resume-progress");
+        let config = mock_config(&root, endpoint);
+        mock_manifest(&root);
+        let target = root.join("01_modelli/demo/model.safetensors");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let content = b"fake-weights-for-the-native-engine-test";
+        std::fs::write(crate::hf::part_path(&target), &content[..10]).unwrap();
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let progress: ProgressFn = Arc::new(move |update: FileProgress| {
+            collected.lock().unwrap().push(update);
+        });
+        let report = download(&config, &mock_options(), progress).await.unwrap();
+        assert_eq!(report.done, 1);
+
+        let expected = content.len() as u64 + b"# demo\n".len() as u64;
+        let events = events.lock().unwrap();
+        let resume = events
+            .iter()
+            .position(|event| event.phase == "resume")
+            .expect("resume snapshot");
+        let hash = events
+            .iter()
+            .position(|event| event.phase == "hash")
+            .expect("hash progress");
+        let downloaded = events
+            .iter()
+            .position(|event| event.phase == "download" && event.bytes_done == expected)
+            .expect("download progress");
+        assert!(resume < hash && hash < downloaded);
+        assert_eq!(events[resume].bytes_done, 10);
+        assert_eq!(events[resume].bytes_total, expected);
+        assert_eq!(events[hash].bytes_done, 10);
+        assert_eq!(events[hash].bytes_total, 10);
+        assert_eq!(events[downloaded].bytes_total, expected);
     }
 
     #[tokio::test]

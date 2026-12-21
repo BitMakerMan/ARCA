@@ -768,6 +768,7 @@ impl JobManager {
         let log = log_path.to_path_buf();
         let state = Arc::new(Mutex::new(ProgressLogState::new()));
         let progress: ProgressFn = Arc::new(move |update: FileProgress| {
+            let phase = update.phase;
             let pct = (update.bytes_done.min(update.bytes_total) * 100)
                 .checked_div(update.bytes_total)
                 .map(|value| value as i32)
@@ -777,8 +778,25 @@ impl JobManager {
                 let completed = update.files_done > state.logged_done;
                 let changed = state.path != update.path;
                 let crossed = pct >= 100 || state.pct < 0 || pct - state.pct >= 25;
-                if completed || changed || crossed {
-                    if pct >= 100 {
+                if phase == "resume" {
+                    append_log(
+                        &log,
+                        &format!(
+                            "  resuming: {} of {} already on disk\n",
+                            human_bytes(update.bytes_done),
+                            human_bytes(update.bytes_total)
+                        ),
+                    );
+                    state.path = update.path.clone();
+                    state.pct = pct;
+                } else if phase == "hash" {
+                    if crossed {
+                        append_log(&log, &format!("  checking {} ({}%)\n", update.path, pct));
+                        state.path = update.path.clone();
+                        state.pct = pct;
+                    }
+                } else if completed || changed || crossed {
+                    if pct >= 100 && !update.path.is_empty() {
                         append_log(
                             &log,
                             &format!(
@@ -786,14 +804,15 @@ impl JobManager {
                                 update.files_done, update.files_total, update.path
                             ),
                         );
-                    } else {
+                    } else if !update.path.is_empty() {
                         append_log(&log, &format!("  {} ({}%)\n", update.path, pct));
                     }
                     state.logged_done = update.files_done;
                     state.path = update.path.clone();
                     state.pct = pct;
                 }
-                let due = state.last_update.elapsed() >= Duration::from_secs(2)
+                let due = phase == "resume"
+                    || state.last_update.elapsed() >= Duration::from_secs(2)
                     || completed
                     || update.files_done >= update.files_total;
                 if due {
@@ -808,14 +827,32 @@ impl JobManager {
                 if entry.status != JobStatus::Running {
                     return;
                 }
+                if phase == "hash" {
+                    entry.stage = "download".to_string();
+                    entry.message =
+                        crate::llm::truncate(&format!("checking {} ({}%)", update.path, pct), 180);
+                    return;
+                }
                 entry.stage = "download".to_string();
-                entry.message = crate::llm::truncate(&format!("{} ({}%)", update.path, pct), 180);
+                entry.message = if update.path.is_empty() {
+                    if phase == "resume" {
+                        format!(
+                            "resuming: {} of {} already on disk",
+                            human_bytes(update.bytes_done),
+                            human_bytes(update.bytes_total)
+                        )
+                    } else {
+                        format!("{} transferred", human_bytes(update.bytes_done))
+                    }
+                } else {
+                    crate::llm::truncate(&format!("{} ({}%)", update.path, pct), 180)
+                };
                 entry.progress = Some(Progress {
                     done: update.files_done,
                     total: update.files_total.max(1),
-                    unit: "file".to_string(),
-                    bytes_done: 0,
-                    bytes_total: 0,
+                    unit: "files".to_string(),
+                    bytes_done: update.bytes_done,
+                    bytes_total: update.bytes_total,
                 });
             });
         });

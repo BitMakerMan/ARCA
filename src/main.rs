@@ -744,6 +744,14 @@ fn cli_progress() -> ProgressFn {
             .checked_div(update.bytes_total)
             .map(|value| value as i32)
             .unwrap_or(100);
+        if update.phase == "resume" {
+            println!(
+                "  resuming: {} of {} already on disk",
+                human_bytes(update.bytes_done),
+                human_bytes(update.bytes_total)
+            );
+            return;
+        }
         let mut path = last_path.lock().unwrap_or_else(|e| e.into_inner());
         let mut previous = last_pct.lock().unwrap_or_else(|e| e.into_inner());
         if *path != update.path {
@@ -751,7 +759,11 @@ fn cli_progress() -> ProgressFn {
             *previous = -1;
         }
         if pct >= 100 || *previous < 0 || pct - *previous >= 25 {
-            if pct >= 100 {
+            if update.path.is_empty() {
+                println!("  {} transferred", human_bytes(update.bytes_done));
+            } else if update.phase == "hash" {
+                println!("  checking {} ({}%)", update.path, pct);
+            } else if pct >= 100 {
                 println!(
                     "  [file {}/{}] {} (100%)",
                     update.files_done, update.files_total, update.path

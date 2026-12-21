@@ -284,7 +284,10 @@ Example:
 4. Review the commit, licence, size and manifest diff, then choose
    **Add & download**.
 5. Follow the job in **Jobs & queue** in the same workspace; pause, resume,
-   cancel, retry or open its log there.
+   cancel, retry or open its log there. Pausing keeps the `.arca-part` files.
+   On resume Arca re-reads them to seed the SHA-256 check before sending Range;
+   the job view reports that phase and the bytes already on disk, so the bar
+   continues from partial progress instead of restarting at zero.
 6. For a git remote, paste the repository URL instead; Hugging Face inspection
    is skipped and the same manifest review applies.
 
