@@ -2985,6 +2985,15 @@
     }
   }
 
+  // A paused download only shows a bar when byte progress exists: older jobs
+  // report completed file counts, which would overstate a large shard download.
+  function cockpitProgressVisible(job) {
+    if (!job) return false;
+    if (job.status === "running") return true;
+    if (job.status !== "paused") return false;
+    return (Number((job.progress || {}).bytes_total) || 0) > 0;
+  }
+
   function renderCockpit() {
     const ready = $("#cockpitReady");
     if (!ready) return;
@@ -3042,17 +3051,20 @@
       const pct = jobProgressPct(current);
       const measured = jobProgressMeasured(current);
       const running = current.status === "running";
+      const progressDetail = jobProgressDetail(current);
+      const showProgress = cockpitProgressVisible(current);
       badge.className = "admin-badge " + jobStatusClass(current.status);
       badge.textContent = t(jobStatusLabel(current.status));
       title.textContent = name;
-      bar.hidden = false;
-      pctEl.hidden = false;
+      bar.hidden = !showProgress;
+      pctEl.hidden = !showProgress;
       bar.classList.toggle("indeterminate", running && !measured);
-      fill.style.width = (running && !measured ? 40 : pct) + "%";
-      pctEl.textContent = measured || !running ? pct + "%" : "";
+      fill.style.width = (showProgress ? (running && !measured ? 40 : pct) : 0) + "%";
+      pctEl.textContent = showProgress ? (running && !measured ? "" : pct + "%") : "";
       const parts = [];
       if (current.message) parts.push(current.message);
       else if (current.stage) parts.push(current.stage);
+      if (progressDetail) parts.push(progressDetail);
       if (state_.active.length > 1) {
         parts.push("+" + (state_.active.length - 1) + " " + t("more"));
       }
@@ -6788,6 +6800,17 @@
     return job.status === "done" ? 100 : 0;
   }
 
+  function progressUnit(unit, total) {
+    if (total === 1) {
+      if (unit === "items") return "item";
+      if (unit === "files") return "file";
+      return unit;
+    }
+    if (unit === "item") return "items";
+    if (unit === "file") return "files";
+    return unit;
+  }
+
   function jobProgressDetail(job) {
     const progress = job.progress || {};
     const parts = [];
@@ -6797,7 +6820,8 @@
     }
     const total = Number(progress.total) || 0;
     if (total > 0) {
-      parts.push(fmtNum(Number(progress.done) || 0) + " / " + fmtNum(total) + " " + (progress.unit || "items"));
+      const unit = progress.unit || "items";
+      parts.push(fmtNum(Number(progress.done) || 0) + " / " + fmtNum(total) + " " + progressUnit(unit, total));
     }
     if (!parts.length && job.status === "queued") parts.push("waiting for a free slot");
     return parts.join(" · ");

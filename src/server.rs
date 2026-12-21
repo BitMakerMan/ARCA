@@ -1036,6 +1036,8 @@ mod security_tests {
         assert!(INDEX_JS.contains("function updateDownloadPhase"));
         assert!(INDEX_JS.contains("function refreshVolumeDetails"));
         assert!(INDEX_JS.contains("function publicVolumeCardHTML"));
+        assert!(INDEX_JS.contains("function cockpitProgressVisible"));
+        assert!(INDEX_JS.contains("function progressUnit"));
         assert!(INDEX_I18N.contains("\"How volumes work\""));
         assert!(INDEX_I18N.contains("\"Last job\""));
         assert!(INDEX_CSS.contains(".cockpit-inner"));
