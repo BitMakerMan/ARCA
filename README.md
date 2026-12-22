@@ -282,10 +282,26 @@ Hugging Face token in `arca.toml` or in the configured environment variable.
 
 Open **Downloads** in the top navigation. **Add & download** is the guided
 path: paste a Hugging Face model or dataset link, or an `org/model` shorthand,
-inspect the source, review the manifest diff, then choose **Add & download** to
-write the manifest entry and queue a normal job, or **Add to list** to write
-only the manifest entry. Git remotes use the same flow. The JSON manifest editor
-stays available under **Admin > Plan > Manifest** for bulk edits.
+an Ollama link, or a git remote. Inspect the source, review the manifest diff,
+then choose **Add & download** to write the manifest entry and queue a normal
+job, or **Add to list** to write only the manifest entry. The JSON manifest
+editor stays available under **Admin > Plan > Manifest** for bulk edits.
+
+### Download Ollama bundles
+
+Paste an `https://ollama.com/library/...` link, a bare `name:tag`, an
+`ollama://...` reference or a registry manifest URL into the same review. Arca
+resolves the tag through the OCI registry and lists the available platform
+variants; `variant` selects `os/arch`, an explicit variant suffix or a full
+manifest digest, and otherwise Arca prefers `linux/amd64`, then `linux/arm64`,
+then the first entry. The archive receives the complete bundle: weights,
+template, parameters, system prompt, licence, config and the exact manifest
+bytes. Every layer digest and size is verified before the lock. The lock records
+`repo_type = "ollama"` and the bundle facts; a tag change creates a new release
+instead of overwriting the old descriptor. `ollama.com`, `registry.ollama.ai`
+and other `ollama.ai` subdomains are allowed by default; private or additional
+hosts are configured in `[registry]`. See
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#ollama-and-oci-registries).
 
 Downloading and the manifest are deliberately distinct:
 
@@ -310,7 +326,8 @@ Example:
    the job view reports that phase and the bytes already on disk, so the bar
    continues from partial progress instead of restarting at zero.
 6. For a git remote, paste the repository URL instead; Hugging Face inspection
-   is skipped and the same manifest review applies.
+   is skipped and the same manifest review applies. For an Ollama link, the
+   review shows the manifest digest, platform variants and bundle facts.
 
 Git items are cloned with `git`, which must be available in `PATH`. Manual
 items are catalog entries that are populated by import rather than download.
@@ -391,10 +408,11 @@ the interface is organized by task:
 
 **Downloads** (top navigation) is the acquisition workspace:
 
-- **Add & download**: paste a Hugging Face model/dataset link or a git remote,
-  inspect commit, licence and size, review the manifest diff and budget, then add
-  the item and optionally queue the download. **Add to list** writes only the
-  manifest entry; **Add & download** also queues a job.
+- **Add & download**: paste a Hugging Face model/dataset link, an Ollama link or
+  a git remote, inspect commit, licence, size and platform variants, review the
+  manifest diff and budget, then add the item and optionally queue the download.
+  **Add to list** writes only the manifest entry; **Add & download** also queues
+  a job.
 - **Import from disk**: preview and apply a local import with a folder browser,
   manage external sources, and run read-only scans of local folders or Arca
   archives with selectable candidates.

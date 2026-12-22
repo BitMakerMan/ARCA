@@ -45,7 +45,7 @@ user; see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 | `serve` | Start the public HTTP server and the admin plane. |
 | `index` | Rebuild the index from manifests and locks and write the cache. |
 | `plan` | Show the selected items, completion state, free space, reserve, and budget. |
-| `download` | Download Hugging Face items or clone git items. |
+| `download` | Download Hugging Face items or Ollama bundles, or clone git items. |
 | `verify` | Check lock files for presence and size; optionally re-hash them. |
 | `info` | Show configuration, volumes, admin state, and index totals. |
 | `share` | Opt items into sharing, run foreground sessions, backfill metainfo and download from an info hash. |
@@ -361,8 +361,8 @@ space (including reserve) prints a warning; it does not fail.
 arcad.exe download [SELECTION OPTIONS] [DOWNLOAD OPTIONS]
 ```
 
-Selects items with the same rules as `plan` and downloads Hugging Face items,
-clones git items, or skips manual items.
+Selects items with the same rules as `plan` and downloads Hugging Face items or
+Ollama bundles, clones git items, or skips manual items.
 
 ### Download options
 
@@ -408,6 +408,20 @@ reserve settings.
 
 Git items are cloned with the `git` executable from `PATH`. If Git is not
 installed, only git items fail. Manual items are skipped.
+
+### Ollama bundles
+
+An item with `repo = "ollama://library/qwen3"` and `revision = "8b"` downloads
+the complete OCI bundle: weights, template, parameters, system prompt, licence,
+config and the exact manifest bytes. The lock records `repo_type = "ollama"`,
+the selected manifest digest as `commit`, and the bundle facts under
+`repo_meta.bundle`. `variant = "linux/arm64"` (or `os/arch`, a variant suffix, or
+a full digest) selects a manifest list entry; otherwise Arca prefers
+`linux/amd64`, then `linux/arm64`, then the first entry. Every layer digest and
+size is verified before the lock is written. Registry hosts follow
+`[registry]`; see [CONFIGURATION.md](CONFIGURATION.md#ollama-and-oci-registries)
+for the allowlist and token rules. Use the admin **Add & download** review to
+inspect a link before adding the item.
 
 ```powershell
 # Confirm the selection first

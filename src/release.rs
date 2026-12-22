@@ -130,6 +130,14 @@ pub struct ReleaseSummary {
     pub source_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revision: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quantization: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parameters: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u64>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -243,10 +251,88 @@ impl ReleaseMeta {
 
     pub fn from_item_and_lock(item: &ManifestItem, lock: &Lock) -> Self {
         let mut meta = Self::from_item(item);
+        // A lock is more specific than a manifest entry: an Ollama item keeps
+        // kind `model` for old readers but its lock proves the Ollama source.
+        meta.source_type = source_type_for(&item.kind, &lock.repo_type, &lock.repo).to_string();
         meta.quantization = infer_quantization(&lock.files);
         if meta.format.trim().is_empty() {
             meta.format = infer_format(&item.kind, &lock.files);
         }
+        if let Some(bundle) = lock
+            .repo_meta
+            .as_ref()
+            .and_then(|repo| repo.bundle.as_ref())
+        {
+            if !bundle.format.trim().is_empty() {
+                meta.format = bundle.format.clone();
+            }
+            if !bundle.quantization.trim().is_empty() {
+                meta.quantization = bundle.quantization.clone();
+            }
+            if !bundle.parameters.trim().is_empty() {
+                meta.parameters = bundle.parameters.clone();
+            }
+            if bundle.context_length.is_some() {
+                meta.context_length = bundle.context_length;
+            }
+            if !bundle.manifest_digest.trim().is_empty() {
+                meta.manifest_digest = bundle.manifest_digest.clone();
+            }
+        }
+        Self::apply_repository_license(&mut meta, item, lock);
+        meta.gated = archive::gated_flag(&item.gated)
+            || lock
+                .repo_meta
+                .as_ref()
+                .map(|repo| archive::gated_flag(&repo.gated))
+                .unwrap_or(false);
+        meta.redistributable = item.redistributable.clone();
+        meta
+    }
+
+    /// Metadata for an orphan lock whose manifest entry is missing. Derived
+    /// fields still come from the lock, so a backfill does not discard the
+    /// bundle facts captured by a download.
+    pub fn from_lock(kind: &str, lock: &Lock) -> Self {
+        let mut meta = Self {
+            source_type: source_type_for(kind, &lock.repo_type, &lock.repo).to_string(),
+            format: infer_format(kind, &lock.files),
+            quantization: infer_quantization(&lock.files),
+            ..Self::default()
+        };
+        if let Some(bundle) = lock
+            .repo_meta
+            .as_ref()
+            .and_then(|repo| repo.bundle.as_ref())
+        {
+            if !bundle.format.trim().is_empty() {
+                meta.format = bundle.format.clone();
+            }
+            if !bundle.quantization.trim().is_empty() {
+                meta.quantization = bundle.quantization.clone();
+            }
+            if !bundle.parameters.trim().is_empty() {
+                meta.parameters = bundle.parameters.clone();
+            }
+            meta.context_length = bundle.context_length;
+            meta.manifest_digest = bundle.manifest_digest.clone();
+        }
+        if let Some(repo) = lock.repo_meta.as_ref() {
+            let license = repo.license.trim().to_string();
+            if archive::is_declared_license(&license) {
+                meta.license = license;
+                meta.license_source = if repo.license_source.trim().is_empty() {
+                    "repository".to_string()
+                } else {
+                    repo.license_source.clone()
+                };
+            }
+            meta.gated = archive::gated_flag(&repo.gated);
+        }
+        meta
+    }
+
+    fn apply_repository_license(meta: &mut Self, item: &ManifestItem, lock: &Lock) {
         let repository_license = lock
             .repo_meta
             .as_ref()
@@ -261,14 +347,6 @@ impl ReleaseMeta {
         } else {
             meta.license = item.license.clone();
         }
-        meta.gated = archive::gated_flag(&item.gated)
-            || lock
-                .repo_meta
-                .as_ref()
-                .map(|repo| archive::gated_flag(&repo.gated))
-                .unwrap_or(false);
-        meta.redistributable = item.redistributable.clone();
-        meta
     }
 }
 
@@ -310,6 +388,9 @@ pub struct PublishOutcome {
 /// The source family used by descriptors and the catalog. It is deliberately
 /// separate from `repo_type`, which describes the Hugging Face API shape.
 pub fn source_type_for(kind: &str, repo_type: &str, repo: &str) -> &'static str {
+    if repo_type.eq_ignore_ascii_case("ollama") || repo.trim_start().starts_with("ollama://") {
+        return "ollama";
+    }
     match kind {
         "manual" => "manual",
         "paper" => "paper",
@@ -432,6 +513,12 @@ pub fn role_for_path(path: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     if archive::is_documentation_path(&path) {
         return "license";
+    }
+    if name.starts_with("projector") {
+        return "projector";
+    }
+    if name.starts_with("adapter") {
+        return "adapter";
     }
     if matches!(
         name.as_str(),
@@ -661,6 +748,10 @@ fn summary_from_descriptor(
         source_type: descriptor.source.r#type.clone(),
         source_url: descriptor.source.url.clone(),
         revision: descriptor.source.revision.clone(),
+        format: descriptor.format.clone(),
+        quantization: descriptor.quantization.clone(),
+        parameters: descriptor.parameters.clone(),
+        context_length: descriptor.context_length,
         created_at: descriptor.created_at.clone(),
         total_bytes: descriptor.total_bytes,
         file_count: descriptor.files.len(),
@@ -1280,11 +1371,8 @@ pub fn backfill_volume(volume: &VolumeConfig, apply: bool) -> Result<BackfillRep
                 lock.repo_type.as_str()
             });
         let mut meta = item
-            .map(ReleaseMeta::from_item)
-            .unwrap_or_else(|| ReleaseMeta {
-                source_type: source_type_for(kind, &lock.repo_type, &lock.repo).to_string(),
-                ..ReleaseMeta::default()
-            });
+            .map(|item| ReleaseMeta::from_item_and_lock(item, lock))
+            .unwrap_or_else(|| ReleaseMeta::from_lock(kind, lock));
         if meta.source_type.trim().is_empty() {
             meta.source_type = source_type_for(kind, &lock.repo_type, &lock.repo).to_string();
         }
@@ -1474,6 +1562,33 @@ mod tests {
         }
     }
 
+    fn manifest_item() -> ManifestItem {
+        ManifestItem {
+            id: "demo".to_string(),
+            family: String::new(),
+            kind: "model".to_string(),
+            repo: "ollama://library/demo".to_string(),
+            category: String::new(),
+            tier: "core".to_string(),
+            format: String::new(),
+            size_gb: 0.0,
+            license: String::new(),
+            gated: Value::Bool(false),
+            redistributable: Value::Bool(true),
+            target: "01_modelli/demo".to_string(),
+            revision: Some("7b".to_string()),
+            role: String::new(),
+            notes: String::new(),
+            tags: Vec::new(),
+            allow: None,
+            ignore: None,
+            select: None,
+            docs: Vec::new(),
+            download_last: false,
+            variant: String::new(),
+        }
+    }
+
     fn view<'a>(lock: &'a Lock, source_type: &'a str) -> LockView<'a> {
         LockView {
             volume: "main",
@@ -1525,6 +1640,43 @@ mod tests {
         assert!(current.synthetic);
         assert_eq!(resolved.aliases.get("latest"), Some(&"abc123".to_string()));
         assert!(!root.join("00_meta").exists());
+    }
+
+    #[test]
+    fn ollama_bundle_facts_reach_release_metadata() {
+        let mut lock = lock("demo", "sha256:abc123");
+        lock.repo = "ollama://library/demo".to_string();
+        lock.repo_type = "ollama".to_string();
+        lock.repo_meta = Some(archive::RepoMetadata {
+            license: "mit".to_string(),
+            license_source: "repository".to_string(),
+            bundle: Some(archive::BundleMetadata {
+                format: "gguf".to_string(),
+                family: "demo".to_string(),
+                parameters: "7B".to_string(),
+                quantization: "Q4_K_M".to_string(),
+                context_length: Some(32768),
+                manifest_digest: "sha256:abc123".to_string(),
+                ..archive::BundleMetadata::default()
+            }),
+            ..archive::RepoMetadata::default()
+        });
+        let item = manifest_item();
+        let meta = ReleaseMeta::from_item_and_lock(&item, &lock);
+        assert_eq!(meta.source_type, "ollama");
+        assert_eq!(meta.format, "gguf");
+        assert_eq!(meta.parameters, "7B");
+        assert_eq!(meta.quantization, "Q4_K_M");
+        assert_eq!(meta.context_length, Some(32768));
+        assert_eq!(meta.manifest_digest, "sha256:abc123");
+        assert_eq!(meta.license, "mit");
+        assert_eq!(meta.license_source, "repository");
+
+        // Orphan locks (manifest entry removed) must keep the same facts.
+        let orphan = ReleaseMeta::from_lock("model", &lock);
+        assert_eq!(orphan.source_type, "ollama");
+        assert_eq!(orphan.format, "gguf");
+        assert_eq!(orphan.parameters, "7B");
     }
 
     #[test]

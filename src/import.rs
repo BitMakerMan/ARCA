@@ -836,6 +836,7 @@ pub fn apply_import_with_progress(
                 select: None,
                 docs: Vec::new(),
                 download_last: false,
+                variant: String::new(),
             });
             true
         }

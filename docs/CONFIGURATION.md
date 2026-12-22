@@ -99,6 +99,8 @@ reserve_gb = 50.0
 
 [registry]
 blob_store = false
+# ollama_registry = "https://registry.ollama.ai"
+# ollama_token_env = "OLLAMA_REGISTRY_TOKEN"
 
 [[volumes]]
 id = "archivio"
@@ -179,6 +181,46 @@ source of truth to keep in sync.
 | `blob_store` | boolean | `false` | Store every locked file once under `00_meta/objects/sha256`. |
 | `keep_releases` | integer | `0` | Historical releases to snapshot before `--update` or `--force`. Zero keeps only the live target. |
 | `retention` | array of tables | empty | Per-artifact `keep` overrides; see below. |
+| `ollama_registry` | string | `https://registry.ollama.ai` | Registry used for `ollama://` and bare `name:tag` references. An explicit `http://` base is accepted for a private registry. |
+| `ollama_token` | string | empty | Bearer token for private Ollama/OCI repositories. |
+| `ollama_token_env` | string | `OLLAMA_REGISTRY_TOKEN` | Environment variable read when `ollama_token` is empty. |
+| `allow_private_registry` | boolean | `false` | Permit loopback, private and link-local registry hosts. |
+| `registry_hosts` | array of strings | empty | Extra public hostnames accepted by the registry client and its redirect policy. |
+
+### Ollama and OCI registries
+
+An item with `repo = "ollama://library/qwen3"` and `revision = "8b"` archives a
+complete Ollama bundle: model weights, template, parameters, system prompt,
+licence, config and the exact manifest bytes. Arca talks to the OCI registry
+directly; it never runs `ollama` and never pushes to the registry. The download
+verifies every layer digest and size, keeps the selected manifest verbatim as
+`manifest.json`, and writes the lock last. The lock records `repo_type =
+"ollama"`, the selected manifest digest as `commit`, and the bundle facts under
+`repo_meta.bundle`. The file list in the lock remains the content authority.
+
+Only `ollama.com`, `registry.ollama.ai` and other `ollama.ai` subdomains are
+accepted by default, including for redirects. A private, loopback or link-local
+registry also needs `allow_private_registry = true`; any other public host must
+be listed in `registry_hosts`. The token is read from `ollama_token` first and then from the
+environment variable named by `ollama_token_env`. An OCI bearer challenge is
+answered with that token.
+
+The `variant` item field selects a platform from a manifest list. An explicit
+`os/arch` or `os/arch/variant` value wins; a full `sha256:` digest selects that
+manifest directly. Without a selector Arca prefers `linux/amd64`, then
+`linux/arm64`, then the first available entry. The inspect response lists every
+variant so the operator can choose before adding the item. A failed layer leaves
+no visible release: the descriptor and aliases are written only after the lock.
+
+```toml
+[registry]
+ollama_registry = "https://registry.ollama.ai"
+
+[[volumes]]
+id = "archivio"
+root = "/srv/arca/archivio"
+read_only = false
+```
 
 When `blob_store` is enabled, Arca stores the files of a completed lock in the
 content-addressed object store. A hardlink is preferred when the target and the

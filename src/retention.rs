@@ -544,6 +544,7 @@ mod tests {
                 artifact: "demo".to_string(),
                 keep: Some(5),
             }],
+            ..Default::default()
         };
         assert_eq!(config.keep_for("demo"), 5);
         assert_eq!(config.keep_for("other"), 2);

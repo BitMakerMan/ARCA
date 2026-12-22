@@ -279,7 +279,7 @@ described above. They are not reachable through the public read-only surface.
 | `GET` | `/docs` | Documentation status for indexed items, including per-language `published_langs`, `pending_langs`, `stale_langs`, and `missing_langs`. |
 | `POST` | `/docs/generate` | Enqueue documentation generation. |
 | `GET` | `/manifest` | Manifest, current `sha256`, summary, lock annotations, and the configured volumes with their `read_only` flag. `?volume=` selects a volume. |
-| `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. Git and manual sources return `network: false`. |
+| `POST` | `/manifest/inspect` | Inspect a draft item before adding it. Hugging Face sources return the commit, license, gated state and file selection; Ollama sources return the manifest digest, platform variants, bundle facts and layers; git and manual sources return `network: false`. |
 | `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
 | `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. A replacing upsert returns `409 replace_required` unless `confirm_replace` is true. |
 | `GET` | `/volumes` | Configured volumes, the configuration `sha256`, and per-volume availability, manifest, archive name, item counts, free space and index aggregates (`archive_bytes`, `planned_bytes`, `kinds`). |
@@ -516,12 +516,56 @@ returns `409 replace_required` with the existing item unless the body includes
 `00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
 
 **Downloads > Add & download** is a guided frontend over the same routes: it
-normalises a Hugging Face URL or `org/model`, or accepts a git remote, calls
-`inspect`, shows the manifest diff from `preview`, then lets the operator apply
-it and optionally queue a normal download job. A read-only volume disables the
-apply step. The JSON manifest editor remains available under
-**Admin > Plan > Manifest** for bulk imports. The wizard never bypasses the
-manifest, lock, hash, budget, licence, backup or audit checks.
+normalises a Hugging Face URL or `org/model`, an Ollama link or `name:tag`, or
+accepts a git remote, calls `inspect`, shows the manifest diff from `preview`,
+then lets the operator apply it and optionally queue a normal download job. A
+read-only volume disables the apply step. The JSON manifest editor remains
+available under **Admin > Plan > Manifest** for bulk imports. The wizard never
+bypasses the manifest, lock, hash, budget, licence, backup or audit checks.
+
+### Ollama inspection
+
+`POST /manifest/inspect` accepts either `{"item": {...}}` or a flat item and
+normalises `ollama://library/qwen3`, `https://ollama.com/library/qwen3`,
+`https://registry.ollama.ai/v2/.../manifests/<tag>` and bare `name:tag`
+references. The item keeps `kind = "model"`; the `ollama://` repository marks
+the source:
+
+```json
+{
+  "item": {
+    "id": "qwen3-8b",
+    "kind": "model",
+    "repo": "ollama://library/qwen3",
+    "revision": "8b",
+    "variant": "linux/arm64",
+    "target": "01_modelli/qwen3-8b"
+  }
+}
+```
+
+Inspection reads the registry manifest and never writes to the archive. The
+response adds `source: "ollama"`, `network: true`, `commit` (the selected
+manifest digest), `registry`, `repository`, `tag`, `source_url`,
+`manifest_digest`, `media_type`, `variants`, `selected_variant`, `layers`,
+`total_bytes`, `total_human`, `license`, `license_source`, `format`, `family`,
+`parameters`, `quantization`, `context_length` (when known) and `platform`.
+Each entry in `variants` carries `digest`, `os`, `architecture`, `variant`,
+`manifest_bytes`, `total_bytes` and `selected`; each layer carries `path`,
+`role`, `media_type`,
+`digest` and `size`. The preview lists the first layers as `sample` and reports
+`selected_files`, `selected_bytes`, `selected_human` and `suggested_size_gb` for
+the chosen variant.
+
+`variant` accepts an `os`, `os/arch` or `os/arch/variant` selector, or a full
+`sha256:` manifest digest. Without it Arca prefers `linux/amd64`, then
+`linux/arm64`, then the first entry. Only `ollama.com`, `registry.ollama.ai`
+and other `ollama.ai` subdomains are allowed by default, including redirects; a
+private/loopback registry also needs `allow_private_registry`, and another
+public host must be listed in `registry_hosts`. Inspection returns `400` with
+the reason for a rejected host, a missing tag or a digest mismatch. During a
+download, a failed layer or digest check fails the job and writes no lock,
+descriptor or alias.
 
 ```powershell
 curl.exe -X POST `

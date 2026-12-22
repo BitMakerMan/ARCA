@@ -17,6 +17,7 @@ pub mod init;
 pub mod jobs;
 pub mod llm;
 pub mod metainfo;
+pub mod ollama;
 pub mod planning;
 pub mod release;
 pub mod retention;

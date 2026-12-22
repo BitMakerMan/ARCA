@@ -648,6 +648,21 @@ pub async fn download(
                 continue;
             }
             "git" => download_git(item, &root, options, cancelled.clone()).await,
+            _ if item.is_ollama() => {
+                download_ollama_item(
+                    config,
+                    item,
+                    &root,
+                    existing.as_ref(),
+                    options,
+                    jobs,
+                    reserve_bytes,
+                    cancelled.clone(),
+                    progress.clone(),
+                    config.registry.blob_store,
+                )
+                .await
+            }
             _ => {
                 download_hf_item(
                     &client,
@@ -815,6 +830,7 @@ async fn download_hf_item(
             last_modified: meta.last_modified.unwrap_or_default(),
             used_storage: meta.used_storage.unwrap_or_default(),
             documentation: Vec::new(),
+            bundle: None,
         };
         (meta.sha, Some(captured))
     };
@@ -1049,6 +1065,35 @@ async fn download_hf_item(
         info_dict: None,
     };
     lock.write(root)?;
+    Ok(Some(lock))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_ollama_item(
+    config: &Config,
+    item: &ManifestItem,
+    root: &Path,
+    existing: Option<&Lock>,
+    options: &DownloadOptions,
+    jobs: u32,
+    reserve_bytes: u64,
+    cancelled: Arc<AtomicBool>,
+    progress: ProgressFn,
+    blob_store: bool,
+) -> Result<Option<Lock>> {
+    let lock = crate::ollama::download_bundle(
+        &config.registry,
+        item,
+        root,
+        existing,
+        options.force || options.update,
+        jobs,
+        reserve_bytes,
+        cancelled,
+        progress,
+        blob_store,
+    )
+    .await?;
     Ok(Some(lock))
 }
 
@@ -1487,6 +1532,7 @@ mod tests {
             select: None,
             docs: Vec::new(),
             download_last: false,
+            variant: String::new(),
         }
     }
 

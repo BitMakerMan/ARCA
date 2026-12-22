@@ -7,7 +7,7 @@
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
 | S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, download-to-object linking, admin UI and tests done. Writing the first bytes into a temporary object remains. |
-| S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
+| S3 - Ollama source and complete bundle | Done - 2026-12-22 | OCI client, inspect/download, variants, allowlist, bearer auth, lock bundle metadata, UI flow and tests. Runner client and OCI server endpoint remain S4. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
 | S6 — Git history, LFS, submodules | Not started | Depends on S1/S2. |
@@ -103,6 +103,21 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: S3 implemented and verified. An Ollama link or `name:tag` is
+  inspected through a minimal OCI client, shown with its platform variants and
+  bundle facts, and archived as a complete bundle: every layer plus the exact
+  manifest bytes. The lock records `repo_type = "ollama"`, the selected manifest
+  digest and `repo_meta.bundle`; old locks stay valid. New coverage: reference
+  forms, variant/digest selection, exact manifest round trip, digest-header
+  mismatch, Range resume, bearer challenge, redirect allowlist, private-host
+  opt-in, layer naming, licence and bundle facts, release metadata from lock and
+  source links. `cargo test --all-targets` passed with 623 tests, `cargo clippy
+  --all-targets -- -D warnings` passed, `cargo fmt --all` applied, and
+  `node --check` passed on `src/web/app.js` and `src/web/i18n.js`. The public
+  registry answered a manifest request for `library/llama3.2:1b` with
+  `200 application/vnd.docker.distribution.manifest.v2+json`. No production
+  write, restart or deployment was performed; the active production download
+  was not touched.
 - 2026-12-22: Download-to-object linking implemented and verified. With
   `registry.blob_store`, each verified Hugging Face file is hardlinked into the
   object store before the lock; an existing object relinks the target through a
@@ -150,8 +165,9 @@ Key findings:
 
 ## Next step
 
-Decide whether the first write should land in a temporary object before the
-target path exists; today the verified target is hardlinked into the store
-after the download. Then start S3 (Ollama source and complete bundle). Read
-`target-architecture.md` sections 5 and 6, `src/blob.rs`, the update path in
-`src/engine.rs` and the streaming path in `src/hf.rs`.
+S3 is complete for the archiving side: no runner client, OCI `/v2` endpoint or
+`ollama` binary dependency was added. S2 still has one open item: write the
+first bytes into a temporary object before the target path exists. S4 (runner
+client and Ollama store) is the next session; read `target-architecture.md`
+sections 5 and 6, the lock and release layout in `src/release.rs`, and the
+download flow in `src/engine.rs` and `src/ollama.rs`.

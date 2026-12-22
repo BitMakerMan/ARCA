@@ -131,12 +131,15 @@
       job: null,
       autoId: "",
       autoTarget: "",
+      autoSize: "",
+      inspectVariant: "",
       form: {
         source: "",
         kind: "auto",
         id: "",
         repo: "",
         revision: "main",
+        variant: "",
         target: "",
         family: "",
         categoryPick: "",
@@ -853,7 +856,10 @@
       (ready ? "complete" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
+      (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
       sharingBadgeHTML(item.id) +
       "</div>" +
       '<div class="card-head"><h3 data-no-i18n>' + esc(item.id) + "</h3>" +
@@ -1178,7 +1184,10 @@
       (ready ? "complete" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
+      (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
       '<span id="detailSharingBadge">' + sharingBadgeHTML(item.id) + "</span>";
 
     const sub = [];
@@ -3785,6 +3794,7 @@
       id: "",
       repo: "",
       revision: "main",
+      variant: "",
       target: "",
       family: "",
       categoryPick: "",
@@ -3810,14 +3820,50 @@
   }
 
   const HF_HOST_RE = /(^|\.)huggingface\.co$/i;
+  const OLLAMA_SITE_RE = /^(www\.)?ollama\.com$/i;
+  const OLLAMA_REGISTRY_RE = /^registry\.ollama\.ai$/i;
   const GIT_HOST_RE = /(^|\.)(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|git\.sr\.ht)$/i;
   const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|conin\$|conout\$|clock\$)(\..*)?$/i;
 
+  // Split the trailing `:tag` without confusing a registry host:port.
+  function splitOllamaTag(value) {
+    const raw = String(value || "");
+    const colon = raw.lastIndexOf(":");
+    const slash = raw.lastIndexOf("/");
+    if (colon > slash && colon < raw.length - 1) {
+      return { repo: raw.slice(0, colon), tag: raw.slice(colon + 1) };
+    }
+    return { repo: raw, tag: "" };
+  }
+
+  function ollamaSourceParts(repoPath, tag) {
+    let repository = String(repoPath || "").trim().replace(/^\/+|\/+$/g, "");
+    let revision = String(tag || "").trim();
+    if (!repository) return { error: "The Ollama link has no model name." };
+    const split = splitOllamaTag(repository);
+    repository = split.repo;
+    if (!revision && split.tag) revision = split.tag;
+    if (!repository) return { error: "The Ollama link has no model name." };
+    if (repository.indexOf("/") === -1) repository = "library/" + repository;
+    if (/\s/.test(repository) || !/^[A-Za-z0-9][A-Za-z0-9._\/:-]*$/.test(repository)) {
+      return { error: "This Ollama reference is not valid." };
+    }
+    return {
+      repo: "ollama://" + repository,
+      kind: "model",
+      revision: revision,
+      network: true,
+      hf: false,
+      git: false,
+      ollama: true,
+    };
+  }
+
   /**
-   * Accepts a Hugging Face link, an `org/model` shorthand or a git remote and
-   * returns the canonical fields the manifest needs. A leading sentence with a
-   * URL is deliberately rejected: silently choosing one of several links would
-   * make the download unpredictable.
+   * Accepts a Hugging Face link, an `org/model` shorthand, a git remote or an
+   * Ollama reference and returns the canonical fields the manifest needs. A
+   * leading sentence with a URL is deliberately rejected: silently choosing
+   * one of several links would make the download unpredictable.
    */
   function downloadSourceParts(value, hint) {
     const raw = String(value == null ? "" : value).trim();
@@ -3827,6 +3873,10 @@
     if (/^hf\.co\//i.test(candidate)) candidate = "https://huggingface.co/" + candidate.slice(6);
     if (/^huggingface\.co\//i.test(candidate)) candidate = "https://" + candidate;
 
+    if (/^ollama:\/\//i.test(candidate)) {
+      return ollamaSourceParts(candidate.replace(/^ollama:\/\//i, ""), "");
+    }
+
     if (/^https?:\/\//i.test(candidate)) {
       let url;
       try {
@@ -3835,6 +3885,22 @@
         return { error: "This link is not a valid URL." };
       }
       const host = url.hostname.toLowerCase();
+      if (OLLAMA_SITE_RE.test(host) || OLLAMA_REGISTRY_RE.test(host)) {
+        let repository = url.pathname;
+        let tag = "";
+        const parts = repository.split("/").filter(Boolean);
+        if (parts[0] === "v2") {
+          const index = parts.indexOf("manifests");
+          if (index < 2 || index === parts.length - 1) {
+            return { error: "This registry link needs /manifests/<tag>." };
+          }
+          tag = parts.slice(index + 1).join("/");
+          repository = parts.slice(1, index).join("/");
+        } else {
+          repository = parts.join("/");
+        }
+        return ollamaSourceParts(repository, tag);
+      }
       if (HF_HOST_RE.test(host)) {
         const parts = url.pathname.split("/").filter(Boolean);
         let kind = kindHint === "dataset" ? "dataset" : "model";
@@ -3872,9 +3938,12 @@
       return { repo: raw, kind: "git", revision: "", network: false, hf: false, git: true };
     }
 
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw)) {
+      return ollamaSourceParts(raw, "");
+    }
     const repo = raw.replace(/^\/+|\/+$/g, "");
     if (/\s/.test(repo) || !/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) {
-      return { error: "Paste a Hugging Face model/dataset link, an org/model, or a git repository URL." };
+      return { error: "Paste a Hugging Face link, an org/model, a git repository URL or an Ollama reference." };
     }
     if (kindHint === "git") {
       return { repo: "https://github.com/" + repo, kind: "git", revision: "", network: false, hf: false, git: true };
@@ -3907,6 +3976,13 @@
       .replace(/^git@([^:]+):/i, "https://$1/")
       .replace(/\.git$/i, "")
       .replace(/[?#].*$/, "");
+    if (/^ollama:\/\//i.test(raw)) {
+      const rest = raw.replace(/^ollama:\/\//i, "").replace(/^\/+|\/+$/g, "");
+      const parts = rest.split("/").filter(Boolean);
+      const tail = parts.length ? parts[parts.length - 1] : "";
+      const org = parts.length > 1 ? parts[parts.length - 2] : "";
+      return { org: org, tail: tail, repo: parts.join("/") };
+    }
     const parts = [];
     if (/^[a-z]+:\/\//i.test(raw)) {
       try {
@@ -4071,6 +4147,9 @@
       form.size_gb = "";
       form.license = "";
       form.format = "";
+      form.variant = "";
+      admin.download.autoSize = "";
+      admin.download.inspectVariant = "";
       const gated = $("#downloadGated");
       if (gated) gated.checked = false;
       setDownloadField("downloadSize", "");
@@ -4108,7 +4187,7 @@
     }
     if (parsed.revision) {
       const revision = $("#manifestRevision");
-      if (revision && !revision.value.trim()) revision.value = parsed.revision;
+      if (revision && (!revision.value.trim() || revision.value.trim() === "main")) revision.value = parsed.revision;
     }
   }
 
@@ -4217,6 +4296,7 @@
       repo: repo,
       revision: kind === "git" ? (String(form.revision || "").trim() || "main") :
         (String(form.revision || "").trim() || parsed.revision || "main"),
+      variant: String(form.variant || "").trim(),
       target: target,
       family: String(form.family || "").trim(),
       category: category,
@@ -4298,12 +4378,26 @@
       form.license = info.license;
       setDownloadField("downloadLicense", info.license);
     }
+    if (info.format && !String(form.format || "").trim()) {
+      form.format = info.format;
+      setDownloadField("downloadFormat", info.format);
+    }
+    if (info.family && !String(form.family || "").trim()) {
+      form.family = info.family;
+      setDownloadField("downloadFamily", info.family);
+    }
     form.gated = isTrue(info.gated);
     const gated = $("#downloadGated");
     if (gated) gated.checked = form.gated;
-    if (info.suggested_size_gb != null && !String(form.size_gb || "").trim()) {
-      form.size_gb = info.suggested_size_gb;
-      setDownloadField("downloadSize", info.suggested_size_gb);
+    if (info.suggested_size_gb != null) {
+      // Re-inspecting after a variant change must refresh the estimate without
+      // overwriting a size the operator typed by hand.
+      const autoSize = admin.download.autoSize;
+      if (!String(form.size_gb || "").trim() || String(form.size_gb) === String(autoSize)) {
+        form.size_gb = info.suggested_size_gb;
+        admin.download.autoSize = String(info.suggested_size_gb);
+        setDownloadField("downloadSize", info.suggested_size_gb);
+      }
     }
   }
 
@@ -4348,6 +4442,7 @@
         });
       }
       admin.download.inspect = info;
+      admin.download.inspectVariant = built.item.variant || "";
       applyDownloadInspectInfo(info);
       suggestDownloadIdentity();
       admin.download.notice = info && info.network
@@ -4356,6 +4451,7 @@
       markDownloadStale();
     } catch (err) {
       admin.download.inspect = null;
+      admin.download.inspectVariant = "";
       admin.download.error = (err && err.message) || "Inspection failed";
     } finally {
       admin.download.busy = false;
@@ -4403,8 +4499,10 @@
     try {
       let item = built.item;
       const inspected = admin.download.inspect;
+      const inspectVariant = admin.download.inspectVariant || "";
+      const variantChanged = String(item.variant || "") !== inspectVariant;
       if (item.kind !== "git" &&
-          (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo))) {
+          (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo) || variantChanged)) {
         admin.download.phase = "inspect";
         updateDownloadPhase();
         try {
@@ -4413,11 +4511,13 @@
             body: { volume: volume, item: item },
           });
           admin.download.inspect = info;
+          admin.download.inspectVariant = item.variant || "";
           applyDownloadInspectInfo(info);
           const rebuilt = downloadItemFromForm(true);
           if (!rebuilt.error) item = rebuilt.item;
         } catch (inspectErr) {
           admin.download.inspect = null;
+          admin.download.inspectVariant = "";
         }
         admin.download.phase = "preview";
         updateDownloadPhase();
@@ -4520,6 +4620,8 @@
       admin.download.form = blankDownloadForm(volume);
       admin.download.autoId = "";
       admin.download.autoTarget = "";
+      admin.download.autoSize = "";
+      admin.download.inspectVariant = "";
       admin.download.lastSource = "";
       try {
         await fetchDownloadPlan(volume);
@@ -4654,6 +4756,26 @@
       "</p></section>";
   }
 
+  function downloadVariantFieldHTML() {
+    const form = admin.download.form;
+    const info = admin.download.inspect;
+    const variants = info && Array.isArray(info.variants) ? info.variants : [];
+    if (!variants.length) {
+      return '<label class="field"><span>Ollama platform</span><input class="form-input" id="downloadVariant" data-download-field="variant" value="' +
+        esc(form.variant) + '" spellcheck="false" placeholder="automatic or linux/arm64"></label>';
+    }
+    const current = String(form.variant || "");
+    const options = ['<option value=""' + (current ? "" : " selected") + ">Automatic (prefer linux/amd64)</option>"];
+    variants.forEach(function (entry) {
+      const platform = [entry.os, entry.architecture, entry.variant].filter(Boolean).join("/");
+      const label = (platform || "manifest") + " · " + fmtBytes(entry.total_bytes) + (entry.selected ? " · selected" : "");
+      options.push('<option value="' + esc(entry.digest) + '"' + (current === entry.digest ? " selected" : "") + ">" +
+        esc(label) + "</option>");
+    });
+    return '<label class="field"><span>Ollama platform</span><select class="form-input" id="downloadVariant" data-download-field="variant">' +
+      options.join("") + "</select></label>";
+  }
+
   function downloadFormHTML() {
     const plan = admin.download.plan || {};
     const form = admin.download.form;
@@ -4689,7 +4811,7 @@
       '<div class="admin-form-grid">' +
       '<label class="field wide"><span>Source</span>' +
       '<input class="form-input" id="downloadSource" data-download-field="source" value="' + esc(form.source) +
-      '" spellcheck="false" placeholder="https://huggingface.co/Qwen/Qwen3-8B · org/model · https://github.com/org/repo"></label>' +
+      '" spellcheck="false" placeholder="https://huggingface.co/Qwen/Qwen3-8B · https://ollama.com/library/qwen3 · https://github.com/org/repo"></label>' +
       '<label class="field"><span>Volume</span><select class="form-input" id="downloadVolume" data-download-field="volume">' + volumeOptions + "</select></label>" +
       '<label class="field"><span>Type</span><select class="form-input" id="downloadKind" data-download-field="kind">' +
       kindOption("auto", "Auto-detect") + kindOption("model", "Model") + kindOption("dataset", "Dataset") + kindOption("git", "Git repository") +
@@ -4705,6 +4827,7 @@
       '<details class="doc-details"><summary>Advanced fields</summary><div class="admin-form-grid">' +
       '<label class="field"><span>Revision</span><input class="form-input" id="downloadRevision" data-download-field="revision" value="' +
       esc(form.revision) + '" placeholder="main"></label>' +
+      downloadVariantFieldHTML() +
       '<label class="field wide"><span>Repository</span><input class="form-input" id="downloadRepo" data-download-field="repo" value="' +
       esc(form.repo) + '" spellcheck="false" placeholder="Qwen/Qwen3-8B"></label>' +
       '<label class="field wide"><span>Target folder</span><input class="form-input" id="downloadTarget" data-download-field="target" value="' +
@@ -4796,13 +4919,13 @@
       '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Add a model, dataset or repository</h2><span class="panel-note">' +
       esc(volume.id || "") + (volume.read_only ? " · read-only" : "") + "</span></div>" +
-      '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then choose whether to download now.</p>' +
+      '<p class="panel-caption">Paste a Hugging Face model or dataset link, an Ollama model link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then choose whether to download now.</p>' +
       '<p class="panel-caption">The JSON manifest box remains available under <strong>Admin &gt; Plan &gt; Manifest</strong> for bulk edits.</p>' +
       downloadFormHTML() +
       "</section>" +
       '<section class="panel"><div class="panel-head"><h2>How it works</h2><span class="panel-note">safe by default</span></div>' +
       '<ol class="steps-list">' +
-      '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</p></div></li>' +
+      '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Ollama links resolve the manifest and its platform variants. Git repositories skip the network estimate.</p></div></li>' +
       '<li><span class="step-index">2</span><div><strong>Review</strong><p>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</p></div></li>' +
       '<li><span class="step-index">3</span><div><strong>Add</strong><p><strong>Add &amp; download</strong> writes the manifest entry and queues a job. <strong>Add to list</strong> writes only the manifest entry: nothing is copied.</p></div></li>' +
       '<li><span class="step-index">4</span><div><strong>Verify</strong><p>The job downloads and verifies each file; only then is a lock written. A manifest entry alone is not downloaded content.</p></div></li>' +
@@ -5453,7 +5576,8 @@
       "</select></label>" +
       '<label class="field"><span>ID</span><input class="form-input" id="manifestId" value="' + esc(source.id || "") + '"' + (editing ? " readonly" : "") + ' placeholder="e.g. qwen3.8-27b-bf16"></label>' +
       '<label class="field"><span>Revision</span><input class="form-input" id="manifestRevision" value="' + esc(source.revision || "main") + '" placeholder="main"></label>' +
-      '<label class="field wide"><span>Repository</span><input class="form-input" id="manifestRepo" value="' + esc(source.repo || "") + '" placeholder="Qwen/Qwen3.8-27B"></label>' +
+      '<label class="field"><span>Ollama platform</span><input class="form-input" id="manifestVariant" value="' + esc(source.variant || "") + '" spellcheck="false" placeholder="automatic or linux/arm64"></label>' +
+      '<label class="field wide"><span>Repository</span><input class="form-input" id="manifestRepo" value="' + esc(source.repo || "") + '" placeholder="Qwen/Qwen3.8-27B · ollama://library/qwen3"></label>' +
       '<label class="field wide"><span>Target</span><input class="form-input" id="manifestTarget" value="' + esc(source.target || "") + '" placeholder="01_modelli/01_llm/qwen3.8-27b/bf16"></label>' +
       '<label class="field"><span>Family</span><input class="form-input" id="manifestFamily" value="' + esc(source.family || "") + '"></label>' +
       '<label class="field"><span>Category</span><input class="form-input" id="manifestCategory" value="' + esc(source.category || "") + '" placeholder="01_llm"></label>' +
@@ -5550,6 +5674,32 @@
     if (!info.network) {
       return '<div class="admin-line"><strong>Preview</strong><span>' + esc(info.message || "source without Hugging Face files") + "</span></div>";
     }
+    const variants = Array.isArray(info.variants) ? info.variants : [];
+    if (info.source === "ollama" || /^ollama:\/\//i.test(String(info.repo || ""))) {
+      const facts = [
+        info.format ? "format " + info.format : "",
+        info.family ? "family " + info.family : "",
+        info.parameters ? "parameters " + info.parameters : "",
+        info.quantization ? "quantization " + info.quantization : "",
+        info.context_length ? "context " + fmtNum(info.context_length) : "",
+      ].filter(Boolean).join(" · ");
+      const list = variants.map(function (entry) {
+        const platform = [entry.os, entry.architecture, entry.variant].filter(Boolean).join("/") || "manifest";
+        return '<div class="admin-line"><strong>' + esc(platform) + "</strong><span>" +
+          fmtBytes(entry.total_bytes) + " · " + esc(String(entry.digest || "").slice(0, 19)) +
+          (entry.selected ? " · selected" : "") + "</span></div>";
+      }).join("");
+      const layers = (info.sample || []).map(function (layer) {
+        return layer.role ? layer.role + ": " + layer.path : layer.path;
+      }).join(" · ");
+      return '<div class="admin-line"><strong>Manifest</strong><span><code>' + esc(String(info.commit || "").slice(0, 19)) + "</code></span></div>" +
+        '<div class="admin-line"><strong>License</strong><span>' + esc(info.license || "not declared") + "</span></div>" +
+        '<div class="admin-line"><strong>Platform</strong><span>' + esc(info.platform || "automatic") + "</span></div>" +
+        (facts ? '<div class="admin-line"><strong>Facts</strong><span>' + esc(facts) + "</span></div>" : "") +
+        '<div class="admin-line"><strong>Bundle</strong><span>' + fmtNum(info.selected_files) + " files · " + esc(info.selected_human || "0 B") + "</span></div>" +
+        (layers ? '<p class="panel-caption">' + esc(layers) + (info.truncated ? " …" : "") + "</p>" : "") +
+        (list ? '<p class="panel-caption"><strong>Platform variants</strong></p>' + list : "");
+    }
     const sample = (info.sample || []).map(function (file) { return file.path; }).join(" · ");
     return '<div class="admin-line"><strong>Commit</strong><span><code>' + esc(info.commit || "—") + "</code></span></div>" +
       '<div class="admin-line"><strong>License</strong><span>' + esc(info.license || "not declared") + "</span></div>" +
@@ -5591,7 +5741,12 @@
       if (parsedRepo.git) item.kind = "git";
       else if (parsedRepo.kind === "dataset" && item.kind === "model") item.kind = "dataset";
     }
-    item.revision = value("manifestRevision").trim() || parsedRepo.revision || "main";
+    item.revision = value("manifestRevision").trim();
+    if (!item.revision || (item.revision === "main" && parsedRepo.revision)) {
+      item.revision = parsedRepo.revision || item.revision || "main";
+    }
+    item.variant = value("manifestVariant").trim();
+    if (!item.variant) delete item.variant;
     item.target = value("manifestTarget").trim();
     item.family = value("manifestFamily").trim();
     item.category = value("manifestCategory").trim();

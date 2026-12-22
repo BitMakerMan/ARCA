@@ -132,6 +132,10 @@ pub struct ManifestItem {
     pub docs: Vec<String>,
     #[serde(default)]
     pub download_last: bool,
+    /// Ollama platform selector (`linux/amd64`) or a manifest digest. Other
+    /// sources ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant: String,
 }
 
 impl ManifestItem {
@@ -148,6 +152,15 @@ impl ManifestItem {
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or("main")
+    }
+
+    /// Ollama entries keep the normal `model` kind so old readers still
+    /// understand them; the canonical `ollama://` repository marks the source.
+    pub fn is_ollama(&self) -> bool {
+        let repo = self.repo.trim_start().to_ascii_lowercase();
+        repo.starts_with("ollama://")
+            || repo.starts_with("https://ollama.com/")
+            || repo.starts_with("https://registry.ollama.ai/")
     }
 
     pub fn expected_bytes(&self) -> u64 {
@@ -225,6 +238,49 @@ pub struct RepoMetadata {
     /// the item. These are the evidence used by the redistribution policy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub documentation: Vec<String>,
+    /// Facts from an OCI/Ollama manifest. Old locks have no bundle and stay
+    /// valid; the field is only written when a bundle was actually resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<BundleMetadata>,
+}
+
+/// Provenance for a complete Ollama/OCI bundle. The lock file list remains the
+/// authority for content; these fields describe the source manifest and the
+/// runtime facts extracted from its config layer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BundleMetadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parameters: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quantization: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manifest_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<BundleLayer>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BundleLayer {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -496,6 +552,24 @@ impl Manifest {
 /// git entries usually arrive as HTTPS URLs. Local paths produce no link.
 pub fn source_links(repo: &str, repo_type: &str, commit: &str) -> (String, String) {
     let repo = repo.trim();
+    if repo_type.eq_ignore_ascii_case("ollama") || repo.starts_with("ollama://") {
+        let repository = repo
+            .trim_start_matches("ollama://")
+            .trim_matches('/')
+            .to_string();
+        if repository.is_empty() {
+            return (String::new(), String::new());
+        }
+        let commit = commit.trim();
+        let is_digest = commit.starts_with("sha256:")
+            || (commit.len() == 64 && commit.chars().all(|ch| ch.is_ascii_hexdigit()));
+        let source = if commit.is_empty() || is_digest {
+            format!("https://ollama.com/{repository}")
+        } else {
+            format!("https://ollama.com/{repository}:{commit}")
+        };
+        return (source.clone(), source);
+    }
     if repo.is_empty()
         || repo.contains('\\')
         || repo.starts_with('.')
@@ -910,6 +984,24 @@ mod tests {
             (String::new(), String::new())
         );
         assert_eq!(
+            source_links("ollama://library/qwen3", "ollama", "7b"),
+            (
+                "https://ollama.com/library/qwen3:7b".to_string(),
+                "https://ollama.com/library/qwen3:7b".to_string()
+            )
+        );
+        assert_eq!(
+            source_links(
+                "ollama://library/qwen3",
+                "ollama",
+                &format!("sha256:{}", "a".repeat(64))
+            ),
+            (
+                "https://ollama.com/library/qwen3".to_string(),
+                "https://ollama.com/library/qwen3".to_string()
+            )
+        );
+        assert_eq!(
             source_links("relative/path", "git", "abc"),
             (String::new(), String::new())
         );
@@ -957,6 +1049,7 @@ mod tests {
                 last_modified: "2026-01-02T03:04:05Z".to_string(),
                 used_storage: 42,
                 documentation: vec!["README.md".to_string()],
+                bundle: None,
             }),
             piece_size: None,
             pieces: None,
@@ -982,6 +1075,79 @@ mod tests {
         assert!(provenance.contains("\"source_url\":\"https://huggingface.co/demo/repo\""));
         assert!(provenance
             .contains("\"source_revision_url\":\"https://huggingface.co/demo/repo/tree/abc123\""));
+    }
+
+    #[test]
+    fn ollama_bundle_metadata_roundtrips_in_the_lock() {
+        let root = temp_root("lock-bundle");
+        let mut lock = Lock {
+            id: "demo".to_string(),
+            repo: "ollama://library/demo".to_string(),
+            repo_type: "ollama".to_string(),
+            commit: format!("sha256:{}", "c".repeat(64)),
+            revision_requested: "7b".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: "https://ollama.com/library/demo:7b".to_string(),
+            source_revision_url: String::new(),
+            target: "01_modelli/demo".to_string(),
+            total_bytes: 10,
+            files: vec![
+                FileEntry {
+                    path: "config.json".to_string(),
+                    size: 2,
+                    sha256: "A".repeat(64),
+                },
+                FileEntry {
+                    path: "manifest.json".to_string(),
+                    size: 3,
+                    sha256: "B".repeat(64),
+                },
+                FileEntry {
+                    path: "model.gguf".to_string(),
+                    size: 5,
+                    sha256: "D".repeat(64),
+                },
+            ],
+            selection: None,
+            repo_meta: Some(RepoMetadata {
+                license: "apache-2.0".to_string(),
+                license_source: "repository".to_string(),
+                bundle: Some(BundleMetadata {
+                    format: "gguf".to_string(),
+                    family: "demo".to_string(),
+                    parameters: "7B".to_string(),
+                    quantization: "Q4_K_M".to_string(),
+                    context_length: Some(32768),
+                    manifest_digest: format!("sha256:{}", "c".repeat(64)),
+                    media_type: "application/vnd.docker.distribution.manifest.v2+json".to_string(),
+                    platform: "linux/amd64".to_string(),
+                    layers: vec![BundleLayer {
+                        path: "model.gguf".to_string(),
+                        role: "weights".to_string(),
+                        media_type: "application/vnd.ollama.image.model".to_string(),
+                        digest: format!("sha256:{}", "d".repeat(64)),
+                        size: 5,
+                    }],
+                }),
+                ..RepoMetadata::default()
+            }),
+            piece_size: None,
+            pieces: None,
+            piece_protocol: None,
+            info_dict: None,
+        };
+        lock.write(&root).unwrap();
+        let loaded = Lock::load(&root, "demo").unwrap().unwrap();
+        let bundle = loaded
+            .repo_meta
+            .as_ref()
+            .and_then(|meta| meta.bundle.as_ref())
+            .expect("bundle metadata");
+        assert_eq!(bundle.format, "gguf");
+        assert_eq!(bundle.quantization, "Q4_K_M");
+        assert_eq!(bundle.context_length, Some(32768));
+        assert_eq!(bundle.platform, "linux/amd64");
+        assert_eq!(bundle.layers[0].role, "weights");
     }
 
     #[test]

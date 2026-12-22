@@ -276,7 +276,7 @@ async fn manifest_inspect(State(state): State<AppState>, Json(body): Json<Value>
             control.hf_token(&state.config),
         )
     };
-    match inspect_item(&manifest, &item, &hf_endpoint, hf_token).await {
+    match inspect_item(&manifest, &item, &hf_endpoint, hf_token, &state.config).await {
         Ok(mut info) => {
             info["ok"] = json!(true);
             ok(info)
@@ -290,6 +290,7 @@ async fn inspect_item(
     item: &ManifestItem,
     hf_endpoint: &str,
     hf_token: Option<String>,
+    config: &Config,
 ) -> Result<Value> {
     if item.kind == "git" || item.kind == "manual" || item.repo.trim().is_empty() {
         return Ok(json!({
@@ -298,6 +299,9 @@ async fn inspect_item(
             "repo": item.repo,
             "message": "size and files cannot be estimated without a Hugging Face source",
         }));
+    }
+    if item.is_ollama() {
+        return ollama_inspect(config, item).await;
     }
     let client = HfClient::new(hf_endpoint, hf_token.clone())?;
     let meta = client
@@ -334,6 +338,48 @@ async fn inspect_item(
         "sample": sample,
         "truncated": selected.len() > SAMPLE_FILES,
     }))
+}
+
+/// Ollama inspection resolves the tag through the OCI registry, lists the
+/// available platforms and reports the bundle facts the review needs. Nothing
+/// is written: the download job repeats the resolution and verifies digests.
+async fn ollama_inspect(config: &Config, item: &ManifestItem) -> Result<Value> {
+    let report = crate::ollama::inspect_item(&config.registry, item).await?;
+    let total_files = report.layers.len();
+    let sample: Vec<Value> = report
+        .layers
+        .iter()
+        .take(SAMPLE_FILES)
+        .map(|layer| json!({ "path": layer.path, "size": layer.size, "role": layer.role }))
+        .collect();
+    let mut value = serde_json::to_value(&report)?;
+    let object = value.as_object_mut().context("inspect report object")?;
+    object.insert("network".to_string(), json!(true));
+    object.insert("source".to_string(), json!("ollama"));
+    object.insert("id".to_string(), json!(item.id));
+    object.insert("kind".to_string(), json!(item.kind));
+    object.insert("repo".to_string(), json!(item.repo));
+    object.insert("revision_requested".to_string(), json!(item.revision()));
+    object.insert("commit".to_string(), json!(report.manifest_digest));
+    object.insert("gated".to_string(), json!(false));
+    object.insert("total_files".to_string(), json!(total_files));
+    object.insert(
+        "total_human".to_string(),
+        json!(human_bytes(report.total_bytes)),
+    );
+    object.insert("selected_files".to_string(), json!(total_files));
+    object.insert("selected_bytes".to_string(), json!(report.total_bytes));
+    object.insert(
+        "selected_human".to_string(),
+        json!(human_bytes(report.total_bytes)),
+    );
+    object.insert(
+        "suggested_size_gb".to_string(),
+        json!(round6(report.total_bytes as f64 / 1_000_000_000.0)),
+    );
+    object.insert("sample".to_string(), json!(sample));
+    object.insert("truncated".to_string(), json!(total_files > SAMPLE_FILES));
+    Ok(value)
 }
 
 fn decode_item(value: &Value) -> Result<ManifestItem> {
@@ -626,7 +672,7 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
             errors.push(format!("{id}: {err:#}"));
             continue;
         }
-        if item.kind != "git" && item.kind != "manual" {
+        if item.kind != "git" && item.kind != "manual" && !item.is_ollama() {
             let gated = item.gated.as_bool().unwrap_or(false)
                 || item.gated.as_str().is_some_and(|value| !value.is_empty());
             if gated && hf_token.is_none() {
@@ -634,13 +680,21 @@ async fn manifest_preview(State(state): State<AppState>, Json(body): Json<Value>
                     "{id}: gated repo without HF token; set one in Settings or arca.toml before downloading"
                 ));
             }
-            if item.size_gb <= 0.0 {
-                warnings.push(format!(
-                    "{id}: size_gb not set, the budget may be underestimated"
-                ));
-            }
         }
-        match inspect_item(&candidate, item, &hf_endpoint, hf_token.clone()).await {
+        if item.kind != "git" && item.kind != "manual" && item.size_gb <= 0.0 {
+            warnings.push(format!(
+                "{id}: size_gb not set, the budget may be underestimated"
+            ));
+        }
+        match inspect_item(
+            &candidate,
+            item,
+            &hf_endpoint,
+            hf_token.clone(),
+            &state.config,
+        )
+        .await
+        {
             Ok(info) => {
                 if let Some(actual) = info.get("selected_bytes").and_then(Value::as_u64) {
                     if item.size_gb > 0.0 && actual > 0 {

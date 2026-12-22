@@ -88,6 +88,50 @@ pub struct RegistryConfig {
     /// Per-artifact overrides; the global value is the fallback.
     #[serde(default)]
     pub retention: Vec<ArtifactRetentionConfig>,
+    /// OCI registry used for bare Ollama references. Empty selects
+    /// `https://registry.ollama.ai`; an explicit `http://` base is accepted
+    /// only for a private registry or a local test instance.
+    #[serde(default)]
+    pub ollama_registry: String,
+    /// Bearer token for private Ollama/OCI repositories.
+    #[serde(default)]
+    pub ollama_token: String,
+    /// Environment variable read when `ollama_token` is empty.
+    #[serde(default)]
+    pub ollama_token_env: String,
+    /// Permit loopback, link-local and private registry hosts. Off by default.
+    #[serde(default)]
+    pub allow_private_registry: bool,
+    /// Extra registry hosts accepted for redirects and token realms.
+    #[serde(default)]
+    pub registry_hosts: Vec<String>,
+}
+
+impl RegistryConfig {
+    pub fn ollama_registry_base(&self) -> String {
+        let value = self.ollama_registry.trim();
+        if value.is_empty() {
+            "https://registry.ollama.ai".to_string()
+        } else {
+            value.trim_end_matches('/').to_string()
+        }
+    }
+
+    pub fn ollama_token(&self) -> Option<String> {
+        let value = self.ollama_token.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+        let env_name = if self.ollama_token_env.trim().is_empty() {
+            "OLLAMA_REGISTRY_TOKEN"
+        } else {
+            self.ollama_token_env.trim()
+        };
+        std::env::var(env_name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
 }
 
 impl RegistryConfig {

@@ -116,26 +116,32 @@ is enabled and marks it metadata-only otherwise.
 **Goal:** paste an Ollama link or `name:tag`, inspect it, and archive the complete
 bundle as a normal item plus release.
 
-- [ ] Parse `ollama.com/library/...`, `ollama://...`, `name:tag` and registry
+**Status:** done — 2026-12-22. Archiving side only: the OCI client and bundle
+download exist; the runner client and OCI `/v2` endpoint are deliberately left
+to S4.
+
+- [x] Parse `ollama.com/library/...`, `ollama://...`, `name:tag` and registry
       manifest URLs into a registry repository and tag.
-- [ ] Implement a minimal OCI registry client: manifest, manifest list, blob,
+- [x] Implement a minimal OCI registry client: manifest, manifest list, blob,
       redirects, Range/resume and bearer challenge.
-- [ ] Add a host allowlist (`ollama.com`, `registry.ollama.ai`) and reject
+- [x] Add a host allowlist (`ollama.com`, `registry.ollama.ai`) and reject
       private/loopback hosts unless a private registry is explicitly enabled.
-- [ ] Preserve the exact manifest bytes and media types; verify every layer
+- [x] Preserve the exact manifest bytes and media types; verify every layer
       digest and size.
-- [ ] Store all layers with roles: weights, template, params, system, license,
+- [x] Store all layers with roles: weights, template, params, system, license,
       config, projector/adapter, manifest.
-- [ ] Capture metadata: parameter size, quantization, context length, family,
+- [x] Capture metadata: parameter size, quantization, context length, family,
       format, licence, gated status, original URL, manifest digest.
-- [ ] Create the item, lock, release descriptor and aliases after all layers
+- [x] Create the item, lock, release descriptor and aliases after all layers
       pass. A failed layer leaves no visible release.
-- [ ] Add the UI flow: link input, inspect, variant choice, licence, size, target,
+- [x] Add the UI flow: link input, inspect, variant choice, licence, size, target,
       **Add & download**. Reuse the existing Add & download review.
-- [ ] Add catalog filters/badges for source `Ollama`, format `GGUF`/`OCI`,
-      quantization and parameter size.
-- [ ] Tests: fake registry with manifest list, redirect, Range and auth; digest
-      mismatch; allowlist rejection; exact manifest round trip; UI flow.
+- [x] Add catalog badges for source `Ollama`, format, quantization and parameter
+      size. Separate source/format/quantization/parameter filters remain S7.
+- [x] Tests: fake registry with manifest list, redirect, Range and auth; digest
+      mismatch; allowlist rejection; exact manifest round trip. The web flow is
+      covered by `node --check` and the inspect/download tests; there is no
+      browser automation.
 
 **Exit:** a public Ollama model is archived as a complete bundle with provenance,
 and a tag change creates a new release instead of overwriting history.
