@@ -438,6 +438,26 @@ fn host_allowed(host: &str, extra: &[String], allow_private: bool) -> bool {
             .any(|entry| entry.trim().eq_ignore_ascii_case(&host))
 }
 
+/// Redirect policy for registry responses.
+///
+/// A registry may redirect manifest and blob downloads to an object store or
+/// CDN with an unpredictable public name, as `registry.ollama.ai` does with
+/// Cloudflare R2. Public HTTPS targets are therefore followed even when they
+/// are not in `registry_hosts`; plain HTTP and private targets still require
+/// the strict allowlist. The bearer token is never sent to a different host
+/// and every downloaded blob is verified against its descriptor digest.
+fn redirect_allowed(url: &reqwest::Url, extra: &[String], allow_private: bool) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match url.scheme() {
+        "https" if !is_private_host(host) => true,
+        "https" => host_allowed(host, extra, allow_private),
+        "http" if allow_private => host_allowed(host, extra, allow_private),
+        _ => false,
+    }
+}
+
 fn is_private_host(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost")
         || host.ends_with(".localhost")
@@ -556,11 +576,10 @@ impl OciClient {
             if attempt.previous().len() > 5 {
                 return attempt.error("too many registry redirects");
             }
-            match attempt.url().host_str() {
-                Some(host) if host_allowed(host, &allowed_for_redirect, allow_private) => {
-                    attempt.follow()
-                }
-                _ => attempt.error("redirect to a host outside the registry allowlist"),
+            if redirect_allowed(attempt.url(), &allowed_for_redirect, allow_private) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect target is not allowed")
             }
         });
         let http = reqwest::Client::builder()
@@ -2625,7 +2644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_redirects_outside_the_allowlist() {
+    async fn refuses_redirects_to_unknown_hosts() {
         let base = fake_registry(|_request, _headers, _base| {
             (
                 302,
@@ -2645,6 +2664,94 @@ mod tests {
             text.contains("redirect") || text.contains("allowlist"),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn follows_a_blob_redirect_to_allowed_storage() {
+        let blob_bytes = b"redirected layer bytes".to_vec();
+        let blob_digest = digest_of(&blob_bytes);
+        let storage_base = fake_registry({
+            let blob_bytes = blob_bytes.clone();
+            move |_request, _headers, _base| (200, Vec::new(), blob_bytes.clone())
+        });
+        let registry_base = fake_registry({
+            let storage_base = storage_base.clone();
+            let blob_digest = blob_digest.clone();
+            move |request, _headers, _base| {
+                if request.contains(&format!("/blobs/{blob_digest}")) {
+                    (
+                        302,
+                        vec![(
+                            "Location".to_string(),
+                            format!("{storage_base}/storage/{blob_digest}"),
+                        )],
+                        Vec::new(),
+                    )
+                } else {
+                    (404, Vec::new(), Vec::new())
+                }
+            }
+        });
+        let config = registry_config(&registry_base);
+        let reference = reference_for_item(&config, &bundle_item(item("demo"))).expect("reference");
+        let client = OciClient::new(&config).unwrap();
+        let layer = Descriptor {
+            media_type: "application/vnd.ollama.image.model".to_string(),
+            digest: blob_digest,
+            size: blob_bytes.len() as u64,
+            ..Descriptor::default()
+        };
+        let fetched = client
+            .fetch_blob(&reference, &layer, 1024, &reference.scope())
+            .await
+            .expect("redirected blob");
+        assert_eq!(fetched, blob_bytes);
+    }
+
+    #[test]
+    fn redirect_policy_allows_public_https_and_blocks_unsafe_targets() {
+        let url = |value: &str| reqwest::Url::parse(value).unwrap();
+        let extra = vec!["127.0.0.1".to_string()];
+        assert!(redirect_allowed(
+            &url("https://dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com/ollama/blob"),
+            &[],
+            false
+        ));
+        assert!(redirect_allowed(
+            &url("https://example.com/manifest"),
+            &[],
+            false
+        ));
+        assert!(!redirect_allowed(
+            &url("https://127.0.0.1/manifest"),
+            &extra,
+            false
+        ));
+        assert!(!redirect_allowed(
+            &url("https://localhost/manifest"),
+            &[],
+            false
+        ));
+        assert!(!redirect_allowed(
+            &url("http://127.0.0.1:9000/manifest"),
+            &extra,
+            false
+        ));
+        assert!(redirect_allowed(
+            &url("http://127.0.0.1:9000/manifest"),
+            &extra,
+            true
+        ));
+        assert!(!redirect_allowed(
+            &url("http://example.com/manifest"),
+            &[],
+            true
+        ));
+        assert!(!redirect_allowed(
+            &url("ftp://example.com/manifest"),
+            &[],
+            false
+        ));
     }
 
     #[tokio::test]

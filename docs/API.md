@@ -560,12 +560,14 @@ the chosen variant.
 `variant` accepts an `os`, `os/arch` or `os/arch/variant` selector, or a full
 `sha256:` manifest digest. Without it Arca prefers `linux/amd64`, then
 `linux/arm64`, then the first entry. Only `ollama.com`, `registry.ollama.ai`
-and other `ollama.ai` subdomains are allowed by default, including redirects; a
+and other `ollama.ai` subdomains are accepted as item references by default; a
 private/loopback registry also needs `allow_private_registry`, and another
-public host must be listed in `registry_hosts`. Inspection returns `400` with
-the reason for a rejected host, a missing tag or a digest mismatch. During a
-download, a failed layer or digest check fails the job and writes no lock,
-descriptor or alias.
+public reference host must be listed in `registry_hosts`. Manifest and blob
+downloads may redirect to a public HTTPS object store or CDN; those targets are
+followed even when they are not listed, while plain HTTP and private targets
+still follow the allowlist. Inspection returns `400` with the reason for a
+rejected host, a missing tag or a digest mismatch. During a download, a failed
+layer or digest check fails the job and writes no lock, descriptor or alias.
 
 ```powershell
 curl.exe -X POST `

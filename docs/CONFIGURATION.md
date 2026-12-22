@@ -199,10 +199,15 @@ verifies every layer digest and size, keeps the selected manifest verbatim as
 `repo_meta.bundle`. The file list in the lock remains the content authority.
 
 Only `ollama.com`, `registry.ollama.ai` and other `ollama.ai` subdomains are
-accepted by default, including for redirects. A private, loopback or link-local
-registry also needs `allow_private_registry = true`; any other public host must
-be listed in `registry_hosts`. The token is read from `ollama_token` first and then from the
-environment variable named by `ollama_token_env`. An OCI bearer challenge is
+accepted as item references by default. A private, loopback or link-local
+registry also needs `allow_private_registry = true`; any other public reference
+host must be listed in `registry_hosts`. Manifest and blob downloads may
+redirect to a public HTTPS object store or CDN, as `registry.ollama.ai` does
+with Cloudflare R2: those public HTTPS targets are followed even when they are
+not listed, while plain HTTP and private targets still follow the allowlist.
+The token is never forwarded to a different host and every blob is verified
+against its digest. The token is read from `ollama_token` first and then from
+the environment variable named by `ollama_token_env`. An OCI bearer challenge is
 answered with that token.
 
 The `variant` item field selects a platform from a manifest list. An explicit
