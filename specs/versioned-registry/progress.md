@@ -108,9 +108,11 @@ Key findings:
   redirect allowlist rejected; inspection silently lost the config facts and a
   real download would have failed. Redirect handling now follows any public
   HTTPS target, still refuses plain HTTP and private targets unless allowlisted,
-  never forwards the token across hosts, and verifies every blob digest. Added
-  regression coverage for a redirected blob and for the redirect decision.
-  `cargo test --all-targets` passed with 625 tests, clippy and fmt are clean.
+  never forwards the token across hosts, and verifies every blob digest. The
+  licence detector now recognises the Llama community licence, which the smoke
+  test exposed as an empty field. Added regression coverage for a redirected
+  blob, the redirect decision and the Llama licence. `cargo test --all-targets`
+  passed with 625 tests, clippy and fmt are clean.
 - 2026-12-22: S3 implemented and verified. An Ollama link or `name:tag` is
   inspected through a minimal OCI client, shown with its platform variants and
   bundle facts, and archived as a complete bundle: every layer plus the exact

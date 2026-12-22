@@ -1427,6 +1427,20 @@ fn quantization_from_tag(tag: &str) -> String {
 
 fn license_from_text(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
+    if lower.contains("community license") && lower.contains("llama") {
+        let version = lower
+            .split_whitespace()
+            .skip_while(|word| word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric()) != "llama")
+            .nth(1)
+            .unwrap_or("")
+            .trim_end_matches(|ch: char| !ch.is_ascii_digit() && ch != '.')
+            .trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
+        return if version.chars().any(|ch| ch.is_ascii_digit()) {
+            format!("Llama {version} Community License")
+        } else {
+            "Llama Community License".to_string()
+        };
+    }
     let checks = [
         ("apache license", "Apache-2.0"),
         ("mit license", "MIT"),
@@ -2953,6 +2967,14 @@ mod tests {
         assert_eq!(
             license_from_text("GNU GENERAL PUBLIC LICENSE Version 3"),
             "GPL-3.0"
+        );
+        assert_eq!(
+            license_from_text("LLAMA 3.2 COMMUNITY LICENSE AGREEMENT\nLlama 3.2 Version"),
+            "Llama 3.2 Community License"
+        );
+        assert_eq!(
+            license_from_text("Llama Community License"),
+            "Llama Community License"
         );
         assert_eq!(license_from_text("something else"), "");
     }
