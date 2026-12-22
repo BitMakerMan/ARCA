@@ -1537,11 +1537,12 @@ impl JobManager {
             append_log(
                 &log,
                 &format!(
-                    "\nImport complete: {} files, {} copied, {} moved, {} reused, {}.\n",
+                    "\nImport complete: {} files, {} copied, {} moved, {} reused, {} objects, {}.\n",
                     result.files,
                     result.copied,
                     result.moved,
                     result.reused,
+                    result.object_sourced,
                     crate::index::human_bytes(result.bytes)
                 ),
             );

@@ -153,8 +153,8 @@ inside the target volume.
 | Mode | Requirements | What happens |
 |---|---|---|
 | `adopt` | Source is inside the selected volume. | Files stay in place. The target is derived from the source's path relative to the volume. |
-| `copy` | Source can be anywhere. | Files are copied, then verified against the SHA-256 computed during the preview. |
-| `move` | Source can be anywhere. | Same-volume moves are rename-based; cross-volume moves copy, verify, and then delete the source. Empty source directories are pruned. |
+| `copy` | Source can be anywhere. | Files are copied, then verified against the SHA-256 computed during the preview. When `registry.blob_store` is enabled and the destination volume already holds an object with the same size, the target is written from that object instead of the source. |
+| `move` | Source can be anywhere. | Same-volume moves are rename-based; cross-volume moves copy, verify, and then delete the source. Empty source directories are pruned. A matching object can replace the read of the source before it is deleted. |
 | `hardlink` | Source and volume must be on the same filesystem. | Files are hard-linked into the volume, so bytes are not duplicated. |
 
 ### Import from the admin console

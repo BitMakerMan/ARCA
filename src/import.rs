@@ -96,6 +96,9 @@ pub struct ImportResult {
     pub bytes: u64,
     pub copied: usize,
     pub reused: usize,
+    /// Files materialized from an existing content-addressed object instead
+    /// of reading the import source again.
+    pub object_sourced: usize,
     /// Files removed from the source in move mode.
     pub moved: usize,
     pub quarantined: Vec<String>,
@@ -506,6 +509,7 @@ pub fn apply_import_with_progress(
                 bytes: plan.total_bytes,
                 copied: 0,
                 reused: 0,
+                object_sourced: 0,
                 moved: 0,
                 quarantined: Vec::new(),
                 skipped_duplicate: Some(other.clone()),
@@ -527,6 +531,7 @@ pub fn apply_import_with_progress(
     }
     let mut copied = 0usize;
     let mut reused = 0usize;
+    let mut object_sourced = 0usize;
     let mut moved = 0usize;
     let mut quarantined = Vec::new();
     let mut done_bytes = 0u64;
@@ -553,6 +558,11 @@ pub fn apply_import_with_progress(
             });
         };
         let source_path = resolve_entry_source(plan, entry)?;
+        let object_source = if config.registry.blob_store {
+            existing_object(&plan.root_path, entry)
+        } else {
+            None
+        };
         let destination = crate::engine::safe_join(&target_root, &entry.path)?;
         let mut on_bytes = |current: u64| {
             progress(ImportProgress {
@@ -632,7 +642,11 @@ pub fn apply_import_with_progress(
             ImportMode::Adopt => unreachable!(),
             ImportMode::Copy => {
                 verify_fingerprint(plan, &source_path, entry)?;
-                copy_verified_with(&source_path, &destination, entry, &mut on_bytes)?;
+                let read_from = object_source.as_deref().unwrap_or(&source_path);
+                copy_verified_with(read_from, &destination, entry, &mut on_bytes)?;
+                if object_source.is_some() {
+                    object_sourced += 1;
+                }
                 copied += 1;
             }
             ImportMode::Hardlink => {
@@ -657,8 +671,19 @@ pub fn apply_import_with_progress(
             }
             ImportMode::Move => {
                 verify_fingerprint(plan, &source_path, entry)?;
-                move_verified_with(&source_path, &destination, entry, &mut on_bytes)?;
-                moved += 1;
+                if let Some(object) = object_source.as_deref() {
+                    // The object already holds the previewed content: write a
+                    // verified copy first, then remove the source only after
+                    // the target is complete.
+                    copy_verified_with(object, &destination, entry, &mut on_bytes)?;
+                    fs::remove_file(&source_path)
+                        .with_context(|| format!("removal of {}", source_path.display()))?;
+                    object_sourced += 1;
+                    moved += 1;
+                } else {
+                    move_verified_with(&source_path, &destination, entry, &mut on_bytes)?;
+                    moved += 1;
+                }
             }
         }
         done_bytes = done_bytes.saturating_add(entry.size);
@@ -833,6 +858,7 @@ pub fn apply_import_with_progress(
         bytes: plan.total_bytes,
         copied,
         reused,
+        object_sourced,
         moved,
         quarantined,
         skipped_duplicate: None,
@@ -910,6 +936,17 @@ fn resolve_entry_source(plan: &ImportPlan, entry: &FileEntry) -> Result<PathBuf>
     // In all modes file paths are relative to the chosen source
     // folder (in adopt the source is already inside the volume).
     crate::engine::safe_join(&plan.source_path, &entry.path)
+}
+
+/// An object is a safe substitute for the source only when its size matches
+/// the previewed entry. `copy_verified` still hashes it before the counter
+/// reports success, so a corrupt object cannot become a target.
+fn existing_object(root: &Path, entry: &FileEntry) -> Option<PathBuf> {
+    let path = crate::blob::object_path(root, &entry.sha256)?;
+    match fs::metadata(&path) {
+        Ok(meta) if meta.len() == entry.size => Some(path),
+        _ => None,
+    }
 }
 
 fn modified_ms(meta: &fs::Metadata) -> i64 {
@@ -1462,6 +1499,33 @@ mod tests {
         assert!(object.is_file());
         assert_eq!(fs::read(&object).unwrap(), vec![5u8; 4096]);
         assert!(root.join("00_meta/releases/demo").is_dir());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_missing_target_is_rebuilt_from_an_existing_object() {
+        let base = unique_dir("copy-from-object");
+        let mut config = demo_config(&base, false);
+        config.registry.blob_store = true;
+        let source = base.join("external/object-source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("model.gguf"), vec![9u8; 3072]).unwrap();
+        let opts = options(ImportMode::Copy, &source, Some("01_modelli/object-source"));
+        let plan = plan_import(&config, &base.join("arca.toml"), &opts).unwrap();
+        let first = apply_import(&config, &plan, false).unwrap();
+        assert_eq!(first.object_sourced, 0);
+        let root = config.volumes[0].root.clone();
+        let target = root.join("01_modelli/object-source");
+        assert!(target.join("model.gguf").is_file());
+        fs::remove_dir_all(&target).unwrap();
+        let plan = plan_import(&config, &base.join("arca.toml"), &opts).unwrap();
+        let second = apply_import(&config, &plan, false).unwrap();
+        assert_eq!(second.object_sourced, 1);
+        assert_eq!(second.copied, 1);
+        assert_eq!(
+            fs::read(target.join("model.gguf")).unwrap(),
+            vec![9u8; 3072]
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

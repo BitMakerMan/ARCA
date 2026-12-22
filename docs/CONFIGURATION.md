@@ -184,9 +184,13 @@ When `blob_store` is enabled, Arca stores the files of a completed lock in the
 content-addressed object store. A hardlink is preferred when the target and the
 object are on the same filesystem; otherwise Arca writes a verified copy. Adopted
 content and git checkouts are copied rather than hardlinked, so a later edit of
-an external file cannot change an object. Ingest and garbage collection are also
-available as explicit admin actions under **Settings > Advanced**; automatic
-ingest never fails a completed download, it only logs a warning.
+an external file cannot change an object. During a `copy` or `move` import, if
+the source preview matches an object already present on the destination volume,
+Arca writes the target from that object instead of reading the source again; a
+missing or differently sized object falls back to the source. Ingest and
+garbage collection are also available as explicit admin actions under
+**Settings > Advanced**; automatic ingest never fails a completed download, it
+only logs a warning.
 
 With `keep_releases` greater than zero, an update snapshots the current target
 under `00_meta/snapshots/<artifact>/<release>` before the download starts.

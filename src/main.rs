@@ -487,12 +487,17 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
         return Ok(());
     }
     println!(
-        "\nImport complete: {} files, {} ({} copied, {} moved, {} already present)",
+        "\nImport complete: {} files, {} ({} copied, {} moved, {} already present{})",
         result.files,
         human_bytes(result.bytes),
         result.copied,
         result.moved,
-        result.reused
+        result.reused,
+        if result.object_sourced > 0 {
+            format!(", {} from objects", result.object_sourced)
+        } else {
+            String::new()
+        }
     );
     if !result.quarantined.is_empty() {
         println!("Quarantined files:");

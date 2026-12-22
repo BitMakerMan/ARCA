@@ -70,8 +70,8 @@ pass.
 releases survive an update.
 
 **Status:** partially done — 2026-12-22. The object store, ingest/restore and
-previewed GC, retention snapshots, per-artifact retention and pinning are
-implemented. Download-to-object and import-from-object remain.
+previewed GC, retention snapshots, per-artifact retention, pinning and
+import-from-object are implemented. Download-to-object remains.
 
 - [x] Add `00_meta/objects/sha256/ab/<hex>` with atomic writes (temp file and
       rename; verified copy fallback).
@@ -90,8 +90,9 @@ implemented. Download-to-object and import-from-object remain.
 - [x] Add a GC dry run with bytes-to-free, reference counts, pinned releases and
       a confirmation. Write an audit record. Objects younger than one hour are
       skipped so an in-flight write cannot be collected.
-- [x] Import writes descriptors and stores objects after the lock. The copy
-      itself does not yet read an existing object.
+- [x] Import writes descriptors and stores objects after the lock. A `copy` or
+      `move` import reads an existing object with the same size instead of the
+      source, and falls back to the source when the object is absent.
 - [x] Tests: dedup, copy fallback, missing-target restore, GC reference safety,
       recent-object safety, read-only refusal, audit, hardlink and copy
       snapshots, unchanged-release cleanup, retention preview/apply, pinning.

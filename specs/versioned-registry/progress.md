@@ -6,7 +6,7 @@
 |---|---|---|
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
-| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, admin UI and tests done. Download-to-object and import-from-object remain. |
+| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, admin UI and tests done. Download-to-object remains. |
 | S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
@@ -103,6 +103,14 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: Import-from-object implemented and verified. A `copy` or `move`
+  import with `registry.blob_store` enabled materializes an existing object
+  whose size matches the preview, verifies it while writing and reports
+  `object_sourced`; a missing object falls back to the source. Move removes the
+  source only after the target is complete. New coverage: rebuild a missing
+  target from an existing object. `cargo test --all-targets` passed with 603
+  tests, clippy clean, web scripts parse. No production write or restart was
+  performed.
 - 2026-12-22: S2b implemented and verified. `cargo test --all-targets` passed
   with 602 tests, `cargo clippy --all-targets -- -D warnings` passed, and
   `node --check` passed on `src/web/app.js` and `src/web/i18n.js`. New coverage:
@@ -135,7 +143,8 @@ Key findings:
 ## Next step
 
 Finish the object-materialization half of S2: download into a temporary object
-and read existing objects during import instead of storing them only after the
-lock. Then start S3 (Ollama source and complete bundle). Read
-`target-architecture.md` sections 5 and 6, `src/blob.rs`, the update path in
-`src/engine.rs` and the copy loop in `src/import.rs`.
+inside the store, verify it and only then publish the target, keeping the
+target-first path when `blob_store` is off. Then start S3 (Ollama source and
+complete bundle). Read `target-architecture.md` sections 5 and 6,
+`src/blob.rs`, the update path in `src/engine.rs` and the streaming path in
+`src/hf.rs`.
