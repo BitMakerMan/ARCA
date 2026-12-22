@@ -193,6 +193,97 @@ pub(crate) fn copy_verified(
     Ok(())
 }
 
+/// After a download has verified a file, make the object store the primary
+/// copy and leave the target as a hardlink to it. The object is created with a
+/// hardlink when possible, so no bytes are rewritten. Replacing an existing
+/// target is best-effort: a file in use stays independent and the post-lock
+/// ingest can still copy it. Returns true when target and object are linked.
+pub fn link_verified_target(root: &Path, target: &Path, sha256: &str, size: u64) -> Result<bool> {
+    let sha = normalize_sha256(sha256)
+        .with_context(|| format!("invalid SHA-256 for {}", target.display()))?;
+    let object = object_path(root, &sha).context("invalid object path")?;
+    if !target.is_file() {
+        return Ok(false);
+    }
+    let existing = fs::metadata(&object).ok();
+    match existing {
+        Some(meta) if meta.is_file() && meta.len() == size => relink_target(&object, target),
+        Some(_) => {
+            fs::remove_file(&object)
+                .with_context(|| format!("removing invalid object {}", object.display()))?;
+            link_object(&object, target)
+        }
+        None => link_object(&object, target),
+    }
+}
+
+fn link_object(object: &Path, target: &Path) -> Result<bool> {
+    if let Some(parent) = object.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    match fs::hard_link(target, object) {
+        Ok(()) => Ok(true),
+        Err(err) => {
+            // A store on another filesystem or a policy that forbids hardlinks
+            // is a fallback, not a failed download.
+            tracing::debug!(
+                target = %target.display(),
+                "object hardlink failed, target stays independent: {err}"
+            );
+            Ok(false)
+        }
+    }
+}
+
+fn relink_target(object: &Path, target: &Path) -> Result<bool> {
+    let name = target
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = target.with_file_name(format!(".{name}.arca-object-{}", std::process::id()));
+    let backup = target.with_file_name(format!(".{name}.arca-old-{stamp}"));
+    let _ = fs::remove_file(&temp);
+    if let Err(err) = fs::hard_link(object, &temp) {
+        tracing::debug!(
+            target = %target.display(),
+            "object relink skipped: {err}"
+        );
+        return Ok(false);
+    }
+    if let Err(err) = fs::rename(target, &backup) {
+        let _ = fs::remove_file(&temp);
+        tracing::debug!(
+            target = %target.display(),
+            "target is in use, relink skipped: {err}"
+        );
+        return Ok(false);
+    }
+    match fs::rename(&temp, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(true)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            let restore = fs::rename(&backup, target);
+            if restore.is_err() {
+                return Err(err).with_context(|| {
+                    format!(
+                        "relinking {} failed and the old target is at {}",
+                        target.display(),
+                        backup.display()
+                    )
+                });
+            }
+            Ok(false)
+        }
+    }
+}
+
 /// Restore a missing target file from its object. Returns true when the target
 /// was materialized.
 fn materialize(root: &Path, sha256: &str, destination: &Path, hardlink: bool) -> Result<bool> {
@@ -628,6 +719,34 @@ mod tests {
         assert_eq!(report.copied_objects, 1);
         let object = object_path(&root, &lock.files[0].sha256).unwrap();
         assert_eq!(fs::read(&object).unwrap(), b"copy me");
+    }
+
+    #[test]
+    fn a_verified_download_becomes_the_object_link() {
+        let root = temp_root("download-link");
+        let entry = target_entry(&root, "model.gguf", b"verified download");
+        let target = root.join("01_modelli/demo/model.gguf");
+        assert!(link_verified_target(&root, &target, &entry.sha256, entry.size).unwrap());
+        let object = object_path(&root, &entry.sha256).unwrap();
+        assert_eq!(fs::read(&object).unwrap(), b"verified download");
+        // A repeated download of the same content is idempotent and keeps the
+        // bytes readable through the object after the target is removed.
+        assert!(link_verified_target(&root, &target, &entry.sha256, entry.size).unwrap());
+        fs::remove_file(&target).unwrap();
+        assert_eq!(fs::read(&object).unwrap(), b"verified download");
+        assert!(!link_verified_target(&root, &target, &entry.sha256, entry.size).unwrap());
+    }
+
+    #[test]
+    fn a_corrupt_existing_object_is_replaced_from_the_verified_target() {
+        let root = temp_root("download-replace");
+        let entry = target_entry(&root, "model.gguf", b"right bytes");
+        let target = root.join("01_modelli/demo/model.gguf");
+        let object = object_path(&root, &entry.sha256).unwrap();
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        fs::write(&object, b"short").unwrap();
+        assert!(link_verified_target(&root, &target, &entry.sha256, entry.size).unwrap());
+        assert_eq!(fs::read(&object).unwrap(), b"right bytes");
     }
 
     #[test]

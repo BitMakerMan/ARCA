@@ -6,7 +6,7 @@
 |---|---|---|
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
-| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, admin UI and tests done. Download-to-object remains. |
+| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, download-to-object linking, admin UI and tests done. Writing the first bytes into a temporary object remains. |
 | S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
@@ -103,6 +103,14 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: Download-to-object linking implemented and verified. With
+  `registry.blob_store`, each verified Hugging Face file is hardlinked into the
+  object store before the lock; an existing object relinks the target through a
+  same-directory temporary link and an old-target backup. A target in use or a
+  filesystem without hardlinks leaves the target independent and does not fail
+  the download. New coverage: idempotent link, missing target, corrupt object
+  replacement. `cargo test --all-targets` passed with 605 tests, clippy clean.
+  No production write or restart was performed.
 - 2026-12-22: Import-from-object implemented and verified. A `copy` or `move`
   import with `registry.blob_store` enabled materializes an existing object
   whose size matches the preview, verifies it while writing and reports
@@ -142,9 +150,8 @@ Key findings:
 
 ## Next step
 
-Finish the object-materialization half of S2: download into a temporary object
-inside the store, verify it and only then publish the target, keeping the
-target-first path when `blob_store` is off. Then start S3 (Ollama source and
-complete bundle). Read `target-architecture.md` sections 5 and 6,
-`src/blob.rs`, the update path in `src/engine.rs` and the streaming path in
-`src/hf.rs`.
+Decide whether the first write should land in a temporary object before the
+target path exists; today the verified target is hardlinked into the store
+after the download. Then start S3 (Ollama source and complete bundle). Read
+`target-architecture.md` sections 5 and 6, `src/blob.rs`, the update path in
+`src/engine.rs` and the streaming path in `src/hf.rs`.

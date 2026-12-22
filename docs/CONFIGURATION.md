@@ -217,9 +217,13 @@ keep = 3
 
 The object store does not replace the lock. A lock remains the proof that the
 item is complete, and release descriptors remain derived metadata. Old archives
-without `00_meta/objects` keep working. The store holds one object per SHA-256,
-but it does not yet replace an existing target with a link to a shared object, so
-duplicate bytes inside item targets are not reclaimed.
+without `00_meta/objects` keep working. The store holds one object per SHA-256.
+With `blob_store` enabled, a Hugging Face download hardlinks each verified target
+into the store, so the target is a link to the object and bytes are not
+duplicated; when the object already exists, the target is relinked to it on a
+best-effort basis (a target in use stays independent). Admin ingest on an older
+archive stores objects but does not relink existing targets, so it does not
+reclaim their duplicate bytes.
 
 ## Settings in the admin console
 

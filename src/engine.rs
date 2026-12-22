@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
 pub struct SelectionOptions {
@@ -660,6 +660,7 @@ pub async fn download(
                     reserve_bytes,
                     cancelled.clone(),
                     progress.clone(),
+                    config.registry.blob_store,
                 )
                 .await
             }
@@ -770,6 +771,7 @@ async fn download_hf_item(
     reserve_bytes: u64,
     cancelled: Arc<AtomicBool>,
     progress: ProgressFn,
+    blob_store: bool,
 ) -> Result<Option<Lock>> {
     if cancelled.load(Ordering::SeqCst) {
         bail!("download canceled");
@@ -843,7 +845,10 @@ async fn download_hf_item(
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicUsize::new(0));
     let total_files = files.len();
-    let force = options.force;
+    // `update` resolves a new revision: an existing file may legitimately have
+    // a different size or hash and must be replaced. Identical content is still
+    // detected by hash and not downloaded again.
+    let force = options.force || options.update;
 
     // Partial files are read again to seed the SHA-256 state before the Range
     // request. On multi-gigabyte models that check can take minutes, so report
@@ -889,6 +894,7 @@ async fn download_hf_item(
         let repo_type = item.repo_type().to_string();
         let commit = commit.clone();
         let target_root = target_root.clone();
+        let root = root.to_path_buf();
         let cancelled = cancelled.clone();
         let bytes_done = bytes_done.clone();
         let files_done = files_done.clone();
@@ -950,6 +956,19 @@ async fn download_hf_item(
                 let mut inflight = inflight.lock().unwrap_or_else(|poison| poison.into_inner());
                 inflight.remove(&file.path);
                 bytes_done.fetch_add(file.size, Ordering::SeqCst);
+            }
+            if blob_store {
+                match crate::blob::link_verified_target(&root, &path, &hash, file.size) {
+                    Ok(true) => {}
+                    Ok(false) => debug!(
+                        path = %file.path,
+                        "object store link unavailable; target stays independent"
+                    ),
+                    Err(err) => warn!(
+                        path = %file.path,
+                        "object store link failed: {err:#}"
+                    ),
+                }
             }
             files_done.fetch_add(1, Ordering::SeqCst);
             Ok(FileEntry {

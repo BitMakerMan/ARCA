@@ -70,14 +70,19 @@ pass.
 releases survive an update.
 
 **Status:** partially done — 2026-12-22. The object store, ingest/restore and
-previewed GC, retention snapshots, per-artifact retention, pinning and
-import-from-object are implemented. Download-to-object remains.
+previewed GC, retention snapshots, per-artifact retention, pinning,
+import-from-object and download-to-object linking are implemented. Writing the
+first bytes into a temporary object remains.
 
 - [x] Add `00_meta/objects/sha256/ab/<hex>` with atomic writes (temp file and
       rename; verified copy fallback).
-- [ ] Download into a temporary object, verify, then atomically publish.
-      Download still writes the target and the object store links or copies it
-      after the lock.
+- [ ] Download into a temporary object, verify, then atomically publish. The
+      verified target is already hardlinked into the object store and kept as a
+      link, so bytes are not duplicated, but the first write still lands in the
+      target path.
+- [x] A verified download hardlinks the target into the store; an existing
+      object relinks the target when the filesystem allows it. A target in use
+      falls back to an independent file without failing the download.
 - [x] Materialize a missing target with a hardlink or a verified copy.
 - [x] Keep target-only mode as a fallback when `blob_store` is off; the admin
       panel shows what was stored, reused or restored.
