@@ -1371,12 +1371,19 @@
             '<div class="release-row-id"><code title="' + esc(release.release || "") + '">' +
             esc(releaseShort(release.release)) + "</code>" +
             (release.current ? '<span class="badge">current</span>' : "") +
-            (release.synthetic ? '<span class="badge">derived</span>' : "") + "</div>" +
+            (release.synthetic ? '<span class="badge">derived</span>' : "") +
+            (release.pinned ? '<span class="badge">pinned</span>' : "") + "</div>" +
             '<div class="release-row-meta">' + esc(release.created_at ? fmtDate(release.created_at) : "—") +
             " · " + esc(fmtBytes(release.total_bytes || 0)) +
             " · " + esc(releaseStatus(release)) +
-            " · " + esc(release.materialization || "target") + "</div>" +
-            "</div>";
+            " · " + esc(release.materialization || "target") +
+            (admin.ready && release.available && !release.synthetic
+              ? ' <button class="btn btn-ghost btn-xs" type="button" data-release-pin="' +
+                (release.pinned ? "false" : "true") + '" data-release-artifact="' + esc(item.id) +
+                '" data-release-id="' + esc(release.release || "") + '" data-release-volume="' + esc(release.volume || item.volume) +
+                '" data-item-id="' + esc(item.id) + '">' + (release.pinned ? "Unpin" : "Pin") + "</button>"
+              : "") +
+            "</div></div>";
         }).join("") + "</div></details>"
       : "";
     const warning = item.release_warning
@@ -2051,6 +2058,18 @@
     if (releaseBackfill) {
       event.preventDefault();
       runReleaseBackfill(releaseBackfill.dataset.releaseBackfill === "apply");
+      return;
+    }
+    const releasePin = target.closest("[data-release-pin]");
+    if (releasePin) {
+      event.preventDefault();
+      toggleReleasePin(releasePin);
+      return;
+    }
+    const releasePrune = target.closest("[data-release-prune]");
+    if (releasePrune) {
+      event.preventDefault();
+      runReleasePrune(releasePrune.dataset.releasePrune === "apply");
       return;
     }
     const objectsAction = target.closest("[data-objects-action]");
@@ -6086,6 +6105,16 @@
       '<button class="btn btn-ghost btn-sm" type="button" data-release-backfill="preview">Preview backfill</button>' +
       '<button class="btn btn-primary btn-sm" type="button" data-release-backfill="apply">Apply backfill</button>' +
       "</div><div id=\"releaseBackfillResult\" class=\"release-backfill-result\"></div></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Release retention</h2><span class="panel-note">preview before deleting</span></div>' +
+      '<p class="panel-caption">Updates snapshot the previous target when <code>[registry] keep_releases</code> is greater than zero. Pruning keeps the current release plus the newest historical releases and turns older descriptors into metadata-only entries; pinned releases are never pruned. Apply refuses read-only volumes.</p>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Artifact ID</span><input class="form-input" id="releasePruneArtifact" spellcheck="false" placeholder="org/model"></label>' +
+      '<label class="field"><span>Keep historical releases</span><input class="form-input" type="number" min="0" id="releasePruneKeep" placeholder="config default"></label>' +
+      "</div>" +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-release-prune="preview">Preview prune</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-release-prune="apply">Apply prune</button>' +
+      "</div><div id=\"releasePruneResult\" class=\"release-backfill-result\"></div></section>" +
       '<section class="panel"><div class="panel-head"><h2>Blob store</h2><span class="panel-note">content-addressed objects</span></div>' +
       '<p class="panel-caption">Store each locked file once under <code>00_meta/objects/sha256</code>. Ingest also restores a target file from its object when the object is present. Garbage collection previews unreferenced objects; apply deletes them only on writable volumes, keeps every lock and available release, and skips objects younger than an hour.</p>' +
       '<div class="admin-actions">' +
@@ -6599,6 +6628,76 @@
     } catch (err) {
       out.innerHTML = '<p class="warning" data-no-i18n>' +
         esc((err && err.message) || "Release backfill failed") + "</p>";
+    }
+  }
+
+  async function toggleReleasePin(button) {
+    const pinned = button.dataset.releasePin === "true";
+    try {
+      await adminApi("/api/admin/releases/pin", {
+        method: "POST",
+        body: {
+          artifact: button.dataset.releaseArtifact,
+          release: button.dataset.releaseId,
+          volume: button.dataset.releaseVolume,
+          pinned: pinned,
+        },
+      });
+      showToast(pinned ? "Release pinned" : "Release unpinned");
+      if (button.dataset.itemId) await openDetail(button.dataset.itemId);
+    } catch (err) {
+      showToast((err && err.message) || "Release pin failed");
+    }
+  }
+
+  async function runReleasePrune(apply) {
+    const out = $("#releasePruneResult");
+    const artifact = ($("#releasePruneArtifact") && $("#releasePruneArtifact").value || "").trim();
+    const keepRaw = ($("#releasePruneKeep") && $("#releasePruneKeep").value || "").trim();
+    if (!artifact) {
+      showToast("Artifact ID is required");
+      return;
+    }
+    if (apply && !window.confirm("Turn releases beyond the retention window into metadata-only entries?")) {
+      return;
+    }
+    const body = { apply: !!apply, artifact: artifact };
+    if (keepRaw !== "") body.keep = Number(keepRaw);
+    if (out) {
+      out.innerHTML = '<p class="panel-caption">' +
+        (apply ? "Pruning snapshot directories…" : "Counting available releases…") + "</p>";
+    }
+    try {
+      const data = await adminApi("/api/admin/releases/prune", { method: "POST", body: body });
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const lines = volumes.map(function (report) {
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          esc(String(report.kept || 0)) + " kept · " +
+          esc(String(report.pinned || 0)) + " pinned · " +
+          esc(String(report.candidates || 0)) + " beyond window · " +
+          esc(String(report.removed || 0)) + " released · " +
+          esc(String(report.snapshot_dirs_removed || 0)) + " snapshot dirs</li>";
+      }).join("");
+      if (out) {
+        out.innerHTML =
+          '<div class="admin-line"><strong>Mode</strong><code>' + (data.apply ? "apply" : "preview") + "</code></div>" +
+          '<div class="admin-line"><strong>Window</strong><code>current + ' + esc(String(data.keep || 0)) + " historical</code></div>" +
+          '<div class="admin-line"><strong>Result</strong><code>' + esc(String(data.removed || 0)) + " released · " +
+            esc(String(data.candidates || 0)) + " beyond window · " +
+            esc(String(data.pinned || 0)) + " pinned</code></div>" +
+          (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+          (warnings.length
+            ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+            : '<p class="panel-caption">No warnings.</p>');
+      }
+      showToast(data.apply ? "Release retention applied" : "Release retention preview ready");
+      if (data.apply) await loadCatalog();
+    } catch (err) {
+      if (out) {
+        out.innerHTML = '<p class="warning" data-no-i18n>' +
+          esc((err && err.message) || "Release retention failed") + "</p>";
+      }
     }
   }
 

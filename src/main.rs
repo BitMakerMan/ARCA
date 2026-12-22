@@ -18,6 +18,7 @@ mod llm;
 mod metainfo;
 mod planning;
 mod release;
+mod retention;
 mod scan;
 mod server;
 mod settings;

@@ -50,6 +50,8 @@ pub fn router() -> Router<AppState> {
         .route("/proposals/{id}/reject", post(proposal_reject))
         .route("/index", post(index_rebuild))
         .route("/releases/backfill", post(releases_backfill))
+        .route("/releases/prune", post(releases_prune))
+        .route("/releases/pin", post(releases_pin))
         .route("/objects/ingest", post(objects_ingest))
         .route("/objects/gc", post(objects_gc))
         .route("/sources/scan", post(source_scan))
@@ -1277,6 +1279,151 @@ async fn releases_backfill(State(state): State<AppState>, Json(body): Json<Value
         "warnings": warnings,
         "index": index,
     }))
+}
+
+async fn releases_prune(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let artifact = body
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if artifact.is_empty() {
+        return bad("artifact is required");
+    }
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let keep = body
+        .get("keep")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or_else(|| state.config.registry.keep_for(&artifact));
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        if apply && volume.read_only {
+            if !requested.is_empty() {
+                return bad(format!("volume {} is read-only", volume.id));
+            }
+            warnings.push(format!("{}: read-only, nothing pruned", volume.id));
+            continue;
+        }
+        match crate::retention::prune(&volume.root, &volume.id, &artifact, keep, apply) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let changed = reports.iter().any(|report| report.removed > 0);
+    let index = if apply && changed {
+        match state.jobs.rebuild_index().await {
+            Ok(index) => json!({
+                "items": index.items.len(),
+                "complete": index.complete_count(),
+                "generated_at": index.generated_at,
+            }),
+            Err(err) => {
+                warnings.push(format!("index not rebuilt immediately: {err:#}"));
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
+    let kept: usize = reports.iter().map(|report| report.kept).sum();
+    let pinned: usize = reports.iter().map(|report| report.pinned).sum();
+    let candidates: usize = reports.iter().map(|report| report.candidates).sum();
+    let removed: usize = reports.iter().map(|report| report.removed).sum();
+    ok(json!({
+        "ok": true,
+        "artifact": artifact,
+        "keep": keep,
+        "available": keep.saturating_add(1),
+        "apply": apply,
+        "kept": kept,
+        "pinned": pinned,
+        "candidates": candidates,
+        "removed": removed,
+        "volumes": reports,
+        "warnings": warnings,
+        "index": index,
+    }))
+}
+
+async fn releases_pin(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let artifact = body
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let release = body
+        .get("release")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if artifact.is_empty() || release.is_empty() {
+        return bad("artifact and release are required");
+    }
+    let volume_id = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if volume_id.is_empty() {
+        return bad("volume is required");
+    }
+    let volume = match state.config.volume(&volume_id) {
+        Some(volume) => volume,
+        None => return bad(format!("unknown volume: {volume_id}")),
+    };
+    if volume.read_only {
+        return bad(format!("volume {} is read-only", volume.id));
+    }
+    let pinned = body.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+    match crate::retention::set_pinned(&volume.root, &volume.id, &artifact, &release, pinned) {
+        Ok(descriptor) => {
+            let index = match state.jobs.rebuild_index().await {
+                Ok(index) => json!({
+                    "items": index.items.len(),
+                    "complete": index.complete_count(),
+                    "generated_at": index.generated_at,
+                }),
+                Err(err) => json!({ "warning": format!("index not rebuilt immediately: {err:#}") }),
+            };
+            ok(json!({
+                "ok": true,
+                "artifact": artifact,
+                "release": descriptor.release,
+                "pinned": descriptor.pinned,
+                "volume": volume.id,
+                "index": index,
+            }))
+        }
+        Err(err) => bad(format!("{err:#}")),
+    }
 }
 
 async fn objects_ingest(State(state): State<AppState>, Json(body): Json<Value>) -> Response {

@@ -80,6 +80,32 @@ pub struct RegistryConfig {
     /// release layer works without moving or linking a single file.
     #[serde(default)]
     pub blob_store: bool,
+    /// Non-current releases to snapshot before an update. Zero keeps only the
+    /// current release and marks an older descriptor metadata-only when its
+    /// target is reused.
+    #[serde(default)]
+    pub keep_releases: usize,
+    /// Per-artifact overrides; the global value is the fallback.
+    #[serde(default)]
+    pub retention: Vec<ArtifactRetentionConfig>,
+}
+
+impl RegistryConfig {
+    pub fn keep_for(&self, artifact: &str) -> usize {
+        self.retention
+            .iter()
+            .find(|entry| entry.artifact == artifact)
+            .map(|entry| entry.keep.unwrap_or(self.keep_releases))
+            .unwrap_or(self.keep_releases)
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtifactRetentionConfig {
+    pub artifact: String,
+    #[serde(default)]
+    pub keep: Option<usize>,
 }
 
 #[allow(dead_code)]

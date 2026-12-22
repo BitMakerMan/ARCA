@@ -123,7 +123,9 @@ Per volume, additive:
     releases/
       <artifact-key>/
         <release-key>.json              immutable release descriptor
-        <release-key>/files/...         optional hardlink/copy snapshot
+    snapshots/
+      <artifact-key>/
+        <release-key>/...               optional hardlink/copy snapshot
     aliases/
       <artifact-key>.json               mutable alias map
     objects/
@@ -198,7 +200,7 @@ Materialization modes:
 | Mode | Meaning |
 |---|---|
 | `target` | The target directory is the only copy; no snapshot. |
-| `snapshot` | A hardlink/copy snapshot exists under `releases/<artifact-key>/<release-key>/files`. |
+| `snapshot` | A hardlink/copy snapshot exists under `snapshots/<artifact-key>/<release-key>`. |
 | `blob` | The target is hardlinked/reflinked from the object store. |
 | `copy` | The target is a verified copy of the object store (no hardlink support). |
 | `metadata` | Only the descriptor remains; content is not available locally. |

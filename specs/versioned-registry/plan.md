@@ -70,8 +70,8 @@ pass.
 releases survive an update.
 
 **Status:** partially done — 2026-12-22. The object store, ingest/restore and
-previewed GC are implemented. Retention snapshots, download-to-object and
-import-from-object remain.
+previewed GC, retention snapshots, per-artifact retention and pinning are
+implemented. Download-to-object and import-from-object remain.
 
 - [x] Add `00_meta/objects/sha256/ab/<hex>` with atomic writes (temp file and
       rename; verified copy fallback).
@@ -81,24 +81,26 @@ import-from-object remain.
 - [x] Materialize a missing target with a hardlink or a verified copy.
 - [x] Keep target-only mode as a fallback when `blob_store` is off; the admin
       panel shows what was stored, reused or restored.
-- [ ] Before `--update`/`--force`, snapshot the current target with hardlinks
+- [x] Before `--update`/`--force`, snapshot the current target with hardlinks
       when retention is enabled; otherwise the old descriptor is marked
       metadata-only when its target is reused.
-- [ ] Add per-artifact retention and pinning. Default: keep the current release
-      and do not auto-delete anything.
+- [x] Add per-artifact retention and pinning. Default: keep the current release
+      and do not auto-delete anything. Pruning is preview-first, refuses
+      read-only volumes and never removes a pinned release.
 - [x] Add a GC dry run with bytes-to-free, reference counts, pinned releases and
       a confirmation. Write an audit record. Objects younger than one hour are
       skipped so an in-flight write cannot be collected.
 - [x] Import writes descriptors and stores objects after the lock. The copy
       itself does not yet read an existing object.
 - [x] Tests: dedup, copy fallback, missing-target restore, GC reference safety,
-      recent-object safety, read-only refusal, audit.
+      recent-object safety, read-only refusal, audit, hardlink and copy
+      snapshots, unchanged-release cleanup, retention preview/apply, pinning.
 - [x] Migration is opt-in: ingest existing targets only when the operator
       requests it. A free-space preview is not implemented yet.
 
 **Exit:** two releases with identical files share one object; GC never deletes a
-live, pinned or recent blob. An update does not yet keep the previous release
-without a snapshot.
+live, pinned or recent blob. An update keeps the previous release when retention
+is enabled and marks it metadata-only otherwise.
 **Non-goals:** no cross-volume hardlinks, no automatic GC, no Ollama yet.
 
 ---

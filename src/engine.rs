@@ -567,7 +567,58 @@ pub async fn download(
             bail!("download canceled");
         }
         let existing = Lock::load(&root, &item.id)?;
+        let keep = config.registry.keep_for(&item.id);
+        let mut snapshot: Option<crate::retention::SnapshotOutcome> = None;
         if let Some(lock) = &existing {
+            if (options.force || options.update)
+                && keep > 0
+                && lock.target == item.target
+                && !lock.files.is_empty()
+                && item.kind != "manual"
+            {
+                // Preserve the bytes an update is about to replace. The
+                // descriptor is switched to the snapshot before the download
+                // starts, so a failed update cannot leave it pointing at a
+                // half-rewritten target.
+                match lock_files_present(&root, lock) {
+                    Ok(true) => {
+                        let meta = crate::release::ReleaseMeta::from_item_and_lock(item, lock);
+                        match crate::retention::snapshot_before_update(
+                            &root,
+                            &volume_id,
+                            lock,
+                            &item.kind,
+                            &meta,
+                            item.kind != "git",
+                        ) {
+                            Ok(outcome) => {
+                                if let Some(outcome) = &outcome {
+                                    info!(
+                                        item = %item.id,
+                                        release = %outcome.release,
+                                        target = %outcome.target,
+                                        copied = outcome.copied,
+                                        "previous release snapshotted"
+                                    );
+                                }
+                                snapshot = outcome;
+                            }
+                            Err(err) => warn!(
+                                item = %item.id,
+                                "previous release not snapshotted: {err:#}"
+                            ),
+                        }
+                    }
+                    Ok(false) => warn!(
+                        item = %item.id,
+                        "previous release not snapshotted: locked files are incomplete"
+                    ),
+                    Err(err) => warn!(
+                        item = %item.id,
+                        "previous release not snapshotted: {err:#}"
+                    ),
+                }
+            }
             if !options.force && !options.update {
                 if lock.target != item.target {
                     warn!(
@@ -628,6 +679,46 @@ pub async fn download(
                         }
                         for warning in outcome.warnings {
                             warn!(item = %item.id, "{warning}");
+                        }
+                        if let Some(snap) = &snapshot {
+                            if snap.release == outcome.descriptor.release
+                                && outcome.descriptor.materialization.mode != "snapshot"
+                            {
+                                // The update produced the same release: the
+                                // snapshot is redundant and the descriptor
+                                // already points at the live target again.
+                                match crate::retention::discard_snapshot(
+                                    &root,
+                                    &item.id,
+                                    &snap.release,
+                                ) {
+                                    Ok(true) => info!(
+                                        item = %item.id,
+                                        release = %snap.release,
+                                        "unchanged release snapshot removed"
+                                    ),
+                                    Ok(false) => {}
+                                    Err(err) => warn!(
+                                        item = %item.id,
+                                        "unchanged release snapshot not removed: {err:#}"
+                                    ),
+                                }
+                            }
+                        }
+                        if keep > 0 {
+                            match crate::retention::prune(&root, &volume_id, &item.id, keep, true) {
+                                Ok(report) if report.removed > 0 => info!(
+                                    item = %item.id,
+                                    kept = report.kept,
+                                    removed = report.removed,
+                                    snapshots = report.snapshot_dirs_removed,
+                                    "release retention applied"
+                                ),
+                                Ok(_) => {}
+                                Err(err) => {
+                                    warn!(item = %item.id, "release retention failed: {err:#}")
+                                }
+                            }
                         }
                     }
                     Err(err) => {

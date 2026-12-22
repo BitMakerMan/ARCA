@@ -177,6 +177,8 @@ source of truth to keep in sync.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `blob_store` | boolean | `false` | Store every locked file once under `00_meta/objects/sha256`. |
+| `keep_releases` | integer | `0` | Historical releases to snapshot before `--update` or `--force`. Zero keeps only the live target. |
+| `retention` | array of tables | empty | Per-artifact `keep` overrides; see below. |
 
 When `blob_store` is enabled, Arca stores the files of a completed lock in the
 content-addressed object store. A hardlink is preferred when the target and the
@@ -185,6 +187,29 @@ content and git checkouts are copied rather than hardlinked, so a later edit of
 an external file cannot change an object. Ingest and garbage collection are also
 available as explicit admin actions under **Settings > Advanced**; automatic
 ingest never fails a completed download, it only logs a warning.
+
+With `keep_releases` greater than zero, an update snapshots the current target
+under `00_meta/snapshots/<artifact>/<release>` before the download starts.
+Model and dataset files are hardlinked when possible; git checkouts are copied.
+The previous descriptor points at the snapshot, so it stays available after the
+target is replaced. Zero disables new snapshots: the previous descriptor is
+marked metadata-only when its target is reused, and its bytes are not preserved.
+Retention pruning never runs unless `keep_releases` is greater than zero or the
+operator runs it explicitly. Pruning keeps the current release plus the newest
+`keep` historical releases, turns older descriptors into metadata-only entries
+and removes their snapshot directories. A preview is read-only; apply refuses a
+read-only volume. Pinned releases are never pruned and do not consume a
+retention slot.
+
+```toml
+[registry]
+blob_store = true
+keep_releases = 1
+
+[[registry.retention]]
+artifact = "org/model-name"
+keep = 3
+```
 
 The object store does not replace the lock. A lock remains the proof that the
 item is complete, and release descriptors remain derived metadata. Old archives
@@ -373,6 +398,9 @@ The on-disk layout is a stable contract:
         <release-key>.json
     aliases/
       <artifact-key>.json
+    snapshots/
+      <artifact-key>/
+        <release-key>/
     objects/
       sha256/
         <xx>/
@@ -401,6 +429,10 @@ kept unchanged for compatibility with existing archives. Do not rename them.
   release. `00_meta/aliases` maps mutable names such as `latest` to a release.
   Both are derived sidecars: an archive without them still indexes, and the
   admin backfill can create them. The lock always wins on a mismatch.
+- `00_meta/snapshots` holds the previous target of an update when
+  `registry.keep_releases` is greater than zero. A snapshot is a hardlink or
+  verified copy; the descriptor points at it. Pruning removes the directory and
+  turns the descriptor into metadata only.
 - `00_meta/objects/sha256` holds content-addressed objects when
   `registry.blob_store` is enabled. Two hex characters are the fan-out
   directory; an object has no extension and its name is its SHA-256. The object

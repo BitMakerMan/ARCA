@@ -6,7 +6,7 @@
 |---|---|---|
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
-| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, admin UI and tests done. Retention snapshots, download-to-object and import-from-object remain. |
+| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, admin UI and tests done. Download-to-object and import-from-object remain. |
 | S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
@@ -103,6 +103,15 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: S2b implemented and verified. `cargo test --all-targets` passed
+  with 602 tests, `cargo clippy --all-targets -- -D warnings` passed, and
+  `node --check` passed on `src/web/app.js` and `src/web/i18n.js`. New coverage:
+  hardlink and copy snapshots, snapshot rollback on failure, preview never
+  writes, apply prunes only beyond the window, pinned releases survive pruning
+  without consuming a slot, metadata-only releases cannot be pinned, and a
+  forced re-download of identical content reclaims its snapshot while keeping
+  the pin. Docs, API, config example, UI and Italian labels updated. No
+  production write or restart was performed.
 - 2026-12-22: S2a implemented and verified. `cargo test --all-targets` passed
   with 591 tests, `cargo clippy --all-targets -- -D warnings` passed, and
   `node --check` passed on `src/web/app.js`. New coverage: object layout, store
@@ -125,8 +134,8 @@ Key findings:
 
 ## Next step
 
-Finish S2b: snapshot the current release before an update when retention is
-enabled, add per-artifact retention and pinning, and read existing objects during
-import and download instead of storing them only after the lock. Then start S3.
-Read `target-architecture.md` sections 5 and 6, `src/blob.rs` and the update
-path in `src/engine.rs`.
+Finish the object-materialization half of S2: download into a temporary object
+and read existing objects during import instead of storing them only after the
+lock. Then start S3 (Ollama source and complete bundle). Read
+`target-architecture.md` sections 5 and 6, `src/blob.rs`, the update path in
+`src/engine.rs` and the copy loop in `src/import.rs`.

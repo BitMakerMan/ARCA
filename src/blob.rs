@@ -147,7 +147,12 @@ fn ensure_object(
     }
 }
 
-fn copy_verified(source: &Path, destination: &Path, sha256: &str, size: u64) -> Result<()> {
+pub(crate) fn copy_verified(
+    source: &Path,
+    destination: &Path,
+    sha256: &str,
+    size: u64,
+) -> Result<()> {
     let mut reader =
         fs::File::open(source).with_context(|| format!("opening {}", source.display()))?;
     let mut writer = fs::File::create(destination)

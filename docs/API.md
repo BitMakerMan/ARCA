@@ -123,7 +123,7 @@ An item has these fields:
 | `target` | Path relative to the volume root. |
 | `size_bytes`, `size_gb`, `file_count` | Known or declared size information. |
 | `complete` | Whether the item has a lock. |
-| `release` | Current immutable release summary derived from the lock: `release`, `source_type`, `source_url`, `revision`, `created_at`, `total_bytes`, `file_count`, `available`, `materialization`, `target`, `current`, `synthetic`. Omitted when the item has no lock. |
+| `release` | Current immutable release summary derived from the lock: `release`, `source_type`, `source_url`, `revision`, `created_at`, `total_bytes`, `file_count`, `available`, `materialization`, `volume`, `target`, `current`, `synthetic`, `pinned`. Omitted when the item has no lock. |
 | `releases` | Release history found on the configured volumes, newest first. |
 | `aliases` | Mutable aliases such as `latest` or the requested revision. |
 | `release_warning` | Descriptor/lock mismatch, unavailable content, or an alias conflict between volumes. |
@@ -292,6 +292,8 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/proposals/{id}/reject` | Reject a proposal. |
 | `POST` | `/index` | Rebuild the index immediately. |
 | `POST` | `/releases/backfill` | Preview or apply immutable release descriptors for existing locks. Body `{"apply":false,"volume":"main"}`; omit `volume` for all volumes. Preview never writes; apply refuses read-only volumes, writes an audit record on each writable volume, and rebuilds the index when something changed. |
+| `POST` | `/releases/prune` | Preview or apply release retention. Body `{"apply":false,"artifact":"org/model","keep":1,"volume":"main"}`; `keep` falls back to `[registry] keep_releases`, `volume` to all volumes. Preview reports `candidates` without writing or deleting. Apply keeps the current release plus the newest historical releases, preserves pinned releases, turns older descriptors into metadata-only entries, removes their snapshot directories, refuses read-only volumes and audits each change. |
+| `POST` | `/releases/pin` | Pin or unpin an available release. Body `{"artifact":"org/model","release":"<id>","volume":"main","pinned":true}`. Pinned releases survive retention pruning. Refuses read-only volumes and metadata-only releases. |
 | `POST` | `/objects/ingest` | Store every locked file under `00_meta/objects/sha256` on the selected writable volumes. Body `{"volume":"main"}`; omit `volume` for all volumes. Restores a missing target from its object when possible and audits each volume. |
 | `POST` | `/objects/gc` | Preview or apply garbage collection for content-addressed objects. Body `{"apply":false,"volume":"main"}`. Preview never writes; apply refuses read-only volumes, keeps every lock and available release, skips objects younger than one hour, deletes only unreferenced objects, and audits each writable volume. |
 | `POST` | `/sources/scan` | Enqueue a read-only local source scan (default depth 12); an Arca archive also returns its manifest items. |

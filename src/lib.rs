@@ -19,6 +19,7 @@ pub mod llm;
 pub mod metainfo;
 pub mod planning;
 pub mod release;
+pub mod retention;
 pub mod scan;
 pub mod server;
 pub mod settings;

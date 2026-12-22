@@ -575,11 +575,12 @@ the local Ollama store, volume mirroring and state backup, git history and paper
 metadata. It is additive: the current manifest, locks, item APIs and public file
 routes keep working. The design and phased plan are in
 [`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
-layer and the additive blob store are implemented: immutable descriptors,
-aliases, synthetic releases for old locks, an admin backfill, and
-content-addressed objects with previewed garbage collection. Retention
-snapshots, the Ollama source, runner client, mirror, git history and papers are
-not implemented yet.
+layer, retention snapshots and the additive blob store are implemented:
+immutable descriptors, aliases, synthetic releases for old locks, an admin
+backfill, hardlink/copy snapshots before an update, per-artifact retention with
+pinning, and content-addressed objects with previewed garbage collection. The
+Ollama source, runner client, mirror, git history and papers are not implemented
+yet.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
@@ -593,15 +594,13 @@ soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. Release retention snapshots; the release descriptor/alias layer, blob store
-   and previewed garbage collection are implemented.
-2. An Ollama registry source, complete bundle import and a runner pull client
+1. An Ollama registry source, complete bundle import and a runner pull client
    that materializes the local Ollama store.
-3. Volume mirroring and automated state backup.
-4. Git history, LFS and submodules; paper and engine artifact metadata.
-5. Multi-location deduplication by SHA-256, with one catalog entry and several
+2. Volume mirroring and automated state backup.
+3. Git history, LFS and submodules; paper and engine artifact metadata.
+4. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-6. A Windows service installer and Docker images. The Windows path is
+5. A Windows service installer and Docker images. The Windows path is
    portable-only; the Linux/Raspberry Pi systemd packaging is included in this
    release. See [packaging/windows/README.md](packaging/windows/README.md).
 7. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`

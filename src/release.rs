@@ -46,6 +46,10 @@ pub struct ReleaseDescriptor {
     pub files: Vec<ReleaseFile>,
     #[serde(default)]
     pub available: bool,
+    /// Pinned releases are never removed by retention pruning. The content is
+    /// still kept in place; pinning is an operator promise, not a copy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     #[serde(default)]
     pub materialization: Materialization,
     #[serde(default)]
@@ -111,6 +115,10 @@ fn default_redistributable() -> Value {
     Value::String("unknown".to_string())
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A release as exposed by the item API. It is a summary, not the descriptor:
 /// the public API never grows a second file list.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -133,11 +141,15 @@ pub struct ReleaseSummary {
     #[serde(default)]
     pub materialization: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub volume: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
     #[serde(default)]
     pub current: bool,
     #[serde(default)]
     pub synthetic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -588,6 +600,7 @@ fn descriptor_from_view(
         },
         files: view.files.iter().map(release_file).collect(),
         available,
+        pinned: false,
         materialization: Materialization {
             volume: view.volume.to_string(),
             target: view.target.to_string(),
@@ -599,6 +612,43 @@ fn descriptor_from_view(
         },
         warnings,
     }
+}
+
+/// A descriptor for an existing lock with an explicit materialization target,
+/// used by retention snapshots. Writing stays the caller's responsibility.
+pub fn descriptor_for_lock(
+    lock: &Lock,
+    kind: &str,
+    volume: &str,
+    meta: &ReleaseMeta,
+    mode: &str,
+    target: &str,
+) -> ReleaseDescriptor {
+    let (derived_url, _) = archive::source_links(&lock.repo, &lock.repo_type, &lock.commit);
+    let source_url = if lock.source_url.trim().is_empty() {
+        derived_url
+    } else {
+        lock.source_url.clone()
+    };
+    let view = LockView {
+        volume,
+        artifact: &lock.id,
+        kind,
+        source_type: &meta.source_type,
+        repo: &lock.repo,
+        repo_type: &lock.repo_type,
+        revision: &lock.commit,
+        revision_requested: &lock.revision_requested,
+        downloaded_at: &lock.downloaded_at,
+        source_url: &source_url,
+        target: &lock.target,
+        total_bytes: lock.source_bytes(),
+        files: &lock.files,
+        complete: true,
+    };
+    let mut descriptor = descriptor_from_view(&view, meta, mode, true);
+    descriptor.materialization.target = target.to_string();
+    descriptor
 }
 
 fn summary_from_descriptor(
@@ -616,9 +666,11 @@ fn summary_from_descriptor(
         file_count: descriptor.files.len(),
         available: descriptor.available,
         materialization: descriptor.materialization.mode.clone(),
+        volume: descriptor.materialization.volume.clone(),
         target: descriptor.materialization.target.clone(),
         current,
         synthetic,
+        pinned: descriptor.pinned,
     }
 }
 
@@ -1095,13 +1147,43 @@ pub fn publish_lock(
         files: &lock.files,
         complete: true,
     };
-    let descriptor = descriptor_from_view(&view, meta, &meta.materialization_mode, true);
+    let mut descriptor = descriptor_from_view(&view, meta, &meta.materialization_mode, true);
+    if let Ok(existing) = read_descriptor(&release_descriptor_path(
+        root,
+        &descriptor.artifact,
+        &descriptor.release,
+    )) {
+        if existing.release == descriptor.release {
+            descriptor.pinned = existing.pinned;
+        }
+    }
     let mut warnings = Vec::new();
     let descriptor_written = match write_descriptor(root, &descriptor, false) {
         Ok(written) => written,
         Err(err) => {
-            warnings.push(format!("release descriptor not written: {err:#}"));
-            false
+            // A snapshot can rewrite the descriptor for this release before a
+            // forced re-download that produces identical content. The release
+            // identity is the same, so only its materialization changed:
+            // updating the derived sidecar is safe.
+            let path = release_descriptor_path(root, &descriptor.artifact, &descriptor.release);
+            if read_descriptor(&path)
+                .map(|existing| {
+                    existing.artifact == descriptor.artifact
+                        && existing.release == descriptor.release
+                })
+                .unwrap_or(false)
+            {
+                match write_descriptor(root, &descriptor, true) {
+                    Ok(written) => written,
+                    Err(err) => {
+                        warnings.push(format!("release descriptor not written: {err:#}"));
+                        false
+                    }
+                }
+            } else {
+                warnings.push(format!("release descriptor not written: {err:#}"));
+                false
+            }
         }
     };
     let descriptor_path = release_descriptor_path(root, &descriptor.artifact, &descriptor.release);
