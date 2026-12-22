@@ -2053,6 +2053,12 @@
       runReleaseBackfill(releaseBackfill.dataset.releaseBackfill === "apply");
       return;
     }
+    const objectsAction = target.closest("[data-objects-action]");
+    if (objectsAction) {
+      event.preventDefault();
+      runObjectsAction(objectsAction.dataset.objectsAction);
+      return;
+    }
     if (target.closest("[data-sharing-settings-reload]")) {
       event.preventDefault();
       reloadSharingSettings();
@@ -6080,6 +6086,13 @@
       '<button class="btn btn-ghost btn-sm" type="button" data-release-backfill="preview">Preview backfill</button>' +
       '<button class="btn btn-primary btn-sm" type="button" data-release-backfill="apply">Apply backfill</button>' +
       "</div><div id=\"releaseBackfillResult\" class=\"release-backfill-result\"></div></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Blob store</h2><span class="panel-note">content-addressed objects</span></div>' +
+      '<p class="panel-caption">Store each locked file once under <code>00_meta/objects/sha256</code>. Ingest also restores a target file from its object when the object is present. Garbage collection previews unreferenced objects; apply deletes them only on writable volumes, keeps every lock and available release, and skips objects younger than an hour.</p>' +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-objects-action="ingest">Store existing objects</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-objects-action="gc-preview">Preview GC</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-objects-action="gc-apply">Apply GC</button>' +
+      "</div><div id=\"objectsResult\" class=\"release-backfill-result\"></div></section>" +
       '<section class="panel"><div class="panel-head"><h2>Sharing, discovery and reachability</h2><span class="panel-note">raw TOML - restart required</span></div>' +
       rawSharingHTML + "</section>" +
       '<section class="panel"><div class="panel-head"><h2>Read-only configuration</h2><span class="panel-note">secrets redacted</span></div>' +
@@ -6586,6 +6599,68 @@
     } catch (err) {
       out.innerHTML = '<p class="warning" data-no-i18n>' +
         esc((err && err.message) || "Release backfill failed") + "</p>";
+    }
+  }
+
+  async function runObjectsAction(action) {
+    const out = $("#objectsResult");
+    if (!out) return;
+    const ingest = action === "ingest";
+    const apply = action === "gc-apply";
+    if (ingest && !window.confirm("Store every locked file under the blob store on writable volumes?")) {
+      return;
+    }
+    if (apply && !window.confirm("Delete unreferenced objects older than one hour on every writable volume?")) {
+      return;
+    }
+    out.innerHTML = '<p class="panel-caption">' + esc(
+      ingest ? "Storing objects…" : apply ? "Collecting unreferenced objects…" : "Reading objects and locks…"
+    ) + "</p>";
+    try {
+      const data = ingest
+        ? await adminApi("/api/admin/objects/ingest", { method: "POST", body: {} })
+        : await adminApi("/api/admin/objects/gc", { method: "POST", body: { apply: apply } });
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const lines = volumes.map(function (report) {
+        if (ingest) {
+          return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+            esc(String(report.locks || 0)) + " locks · " +
+            esc(String(report.objects_added || 0)) + " objects added · " +
+            esc(String(report.objects_reused || 0)) + " reused · " +
+            esc(String(report.materialized || 0)) + " restored · " +
+            esc(fmtBytes(report.bytes || 0)) + "</li>";
+        }
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          (report.read_only ? '<span class="badge">read-only</span> ' : "") +
+          esc(String(report.objects || 0)) + " objects · " +
+          esc(String(report.live || 0)) + " live · " +
+          esc(String(report.pinned || 0)) + " pinned · " +
+          esc(String(report.recent || 0)) + " recent · " +
+          esc(String(report.unreferenced || 0)) + " unreferenced · " +
+          esc(fmtBytes(report.reclaimable_bytes || 0)) + " reclaimable" +
+          (report.deleted ? " · " + esc(String(report.deleted)) + " deleted" : "") + "</li>";
+      }).join("");
+      const totals = data.totals || {};
+      const summary = ingest
+        ? '<div class="admin-line"><strong>Objects</strong><code>' +
+          esc(String((volumes.reduce(function (sum, report) { return sum + (report.objects_added || 0); }, 0)))) +
+          " added · " +
+          esc(String((volumes.reduce(function (sum, report) { return sum + (report.objects_reused || 0); }, 0)))) +
+          " reused</code></div>"
+        : '<div class="admin-line"><strong>Objects</strong><code>' +
+          esc(String(totals.objects || 0)) + " · " +
+          esc(String(totals.reclaimable_bytes ? fmtBytes(totals.reclaimable_bytes) : "0 B")) + " reclaimable · " +
+          esc(String(totals.deleted || 0)) + " deleted</code></div>";
+      out.innerHTML = summary +
+        (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+        (warnings.length
+          ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+          : '<p class="panel-caption">No warnings.</p>');
+      showToast(ingest ? "Blob store updated" : apply ? "Garbage collection applied" : "Garbage collection preview ready");
+    } catch (err) {
+      out.innerHTML = '<p class="warning" data-no-i18n>' +
+        esc((err && err.message) || "Blob store action failed") + "</p>";
     }
   }
 

@@ -279,6 +279,7 @@ pub struct BackfillReport {
     pub written: usize,
     pub existing: usize,
     pub repaired: usize,
+    pub aliases_written: usize,
     pub skipped: usize,
     pub content_bytes: u64,
     pub items: Vec<BackfillItem>,
@@ -1103,11 +1104,17 @@ pub fn publish_lock(
             false
         }
     };
-    if descriptor_written {
+    let descriptor_path = release_descriptor_path(root, &descriptor.artifact, &descriptor.release);
+    let descriptor_present = descriptor_written
+        || (descriptor_path.exists()
+            && read_descriptor(&descriptor_path)
+                .map(|existing| existing == descriptor)
+                .unwrap_or(false));
+    if descriptor_present {
         mark_replaced_descriptors(root, &descriptor, &mut warnings);
     }
     let mut aliases_written = false;
-    if descriptor_written {
+    if descriptor_present {
         let mut aliases = vec![("latest", descriptor.release.as_str())];
         let requested = lock.revision_requested.trim();
         if !requested.is_empty() && requested != "latest" {
@@ -1228,6 +1235,16 @@ pub fn backfill_volume(volume: &VolumeConfig, apply: bool) -> Result<BackfillRep
             match read_descriptor(&path) {
                 Ok(existing) if existing == descriptor => {
                     report.existing += 1;
+                    let aliases = alias_entries
+                        .entry(descriptor.artifact.clone())
+                        .or_default();
+                    aliases.insert("latest".to_string(), descriptor.release.clone());
+                    if !lock.revision_requested.trim().is_empty() {
+                        aliases.insert(
+                            lock.revision_requested.trim().to_string(),
+                            descriptor.release.clone(),
+                        );
+                    }
                     report.items.push(BackfillItem {
                         artifact: descriptor.artifact.clone(),
                         release: descriptor.release.clone(),
@@ -1292,20 +1309,26 @@ pub fn backfill_volume(volume: &VolumeConfig, apply: bool) -> Result<BackfillRep
                 ..AliasMap::default()
             });
             map.artifact = artifact.clone();
+            let before = map.aliases.clone();
             map.aliases.extend(entries);
-            if let Err(err) = write_aliases(&volume.root, &map) {
-                report
+            if map.aliases == before {
+                continue;
+            }
+            match write_aliases(&volume.root, &map) {
+                Ok(()) => report.aliases_written += 1,
+                Err(err) => report
                     .warnings
-                    .push(format!("aliases for {artifact} not written: {err:#}"));
+                    .push(format!("aliases for {artifact} not written: {err:#}")),
             }
         }
-        if report.written > 0 || report.repaired > 0 {
+        if report.written > 0 || report.repaired > 0 || report.aliases_written > 0 {
             let entry = json!({
                 "at": archive::now_iso(),
                 "action": "release.backfill",
                 "volume": volume.id,
                 "written": report.written,
                 "repaired": report.repaired,
+                "aliases_written": report.aliases_written,
                 "existing": report.existing,
                 "items": report.items.iter().filter(|item| item.action != "existing")
                     .map(|item| item.artifact.clone()).collect::<Vec<_>>(),
@@ -1543,6 +1566,26 @@ mod tests {
         let second = backfill_volume(&volume, true).unwrap();
         assert_eq!(second.existing, 1);
         assert_eq!(second.written, 0);
+    }
+
+    #[test]
+    fn backfill_repairs_missing_aliases_for_an_existing_descriptor() {
+        let root = temp_root("alias-repair");
+        let mut lock = lock("demo", "abc123");
+        lock.write(&root).unwrap();
+        let volume = VolumeConfig {
+            id: "main".to_string(),
+            root: root.clone(),
+            read_only: false,
+        };
+        backfill_volume(&volume, true).unwrap();
+        std::fs::remove_dir_all(root.join("00_meta/aliases")).unwrap();
+        let report = backfill_volume(&volume, true).unwrap();
+        assert_eq!(report.existing, 1);
+        assert_eq!(report.written, 0);
+        assert_eq!(report.aliases_written, 1);
+        let aliases = load_aliases(&root, "demo").unwrap().unwrap();
+        assert_eq!(aliases.aliases.get("latest"), Some(&"abc123".to_string()));
     }
 
     #[test]

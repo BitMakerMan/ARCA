@@ -64,31 +64,41 @@ pass.
 
 ---
 
-## Session 2 — Blob store, materialization and retention
+## Session 2 - Blob store, materialization and retention
 
 **Goal:** store content by SHA-256, deduplicate within a volume, and make old
 releases survive an update.
 
-- [ ] Add `00_meta/objects/sha256/ab/<hex>` with atomic writes.
+**Status:** partially done — 2026-12-22. The object store, ingest/restore and
+previewed GC are implemented. Retention snapshots, download-to-object and
+import-from-object remain.
+
+- [x] Add `00_meta/objects/sha256/ab/<hex>` with atomic writes (temp file and
+      rename; verified copy fallback).
 - [ ] Download into a temporary object, verify, then atomically publish.
-- [ ] Materialize the target with hardlink, reflink or verified copy; record the
-      mode in the descriptor.
-- [ ] Keep target-only mode as a fallback when the filesystem cannot link and
-      copying would double the space; surface it in the UI.
+      Download still writes the target and the object store links or copies it
+      after the lock.
+- [x] Materialize a missing target with a hardlink or a verified copy.
+- [x] Keep target-only mode as a fallback when `blob_store` is off; the admin
+      panel shows what was stored, reused or restored.
 - [ ] Before `--update`/`--force`, snapshot the current target with hardlinks
-      when retention is enabled; otherwise mark the old release metadata-only.
+      when retention is enabled; otherwise the old descriptor is marked
+      metadata-only when its target is reused.
 - [ ] Add per-artifact retention and pinning. Default: keep the current release
       and do not auto-delete anything.
-- [ ] Add a GC dry run with bytes-to-free, reference counts, pinned releases and
-      a confirmation. Write an audit record.
-- [ ] Import writes descriptors and deduplicates against the object store.
-- [ ] Tests: dedup, hardlink/copy fallback, interrupted write, update with and
-      without snapshot, GC reference safety, pinned release safety.
-- [ ] Migration is opt-in: backfill objects from existing targets only when the
-      operator requests it, with a preview and free-space check.
+- [x] Add a GC dry run with bytes-to-free, reference counts, pinned releases and
+      a confirmation. Write an audit record. Objects younger than one hour are
+      skipped so an in-flight write cannot be collected.
+- [x] Import writes descriptors and stores objects after the lock. The copy
+      itself does not yet read an existing object.
+- [x] Tests: dedup, copy fallback, missing-target restore, GC reference safety,
+      recent-object safety, read-only refusal, audit.
+- [x] Migration is opt-in: ingest existing targets only when the operator
+      requests it. A free-space preview is not implemented yet.
 
-**Exit:** two releases with identical files share one object; an update can keep
-the previous release; GC never deletes a live or pinned blob.
+**Exit:** two releases with identical files share one object; GC never deletes a
+live, pinned or recent blob. An update does not yet keep the previous release
+without a snapshot.
 **Non-goals:** no cross-volume hardlinks, no automatic GC, no Ollama yet.
 
 ---

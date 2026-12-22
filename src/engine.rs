@@ -636,6 +636,22 @@ pub async fn download(
                 }
                 report.bytes += lock.total_bytes;
                 report.done += 1;
+                if config.registry.blob_store {
+                    let hardlink = item.kind != "git";
+                    let stored = crate::blob::ingest_lock(&root, &lock, hardlink);
+                    for warning in stored.warnings {
+                        warn!(item = %item.id, "{warning}");
+                    }
+                    if stored.objects_added > 0 || stored.materialized > 0 {
+                        info!(
+                            item = %item.id,
+                            objects = stored.objects_added,
+                            reused = stored.objects_reused,
+                            materialized = stored.materialized,
+                            "blob store updated"
+                        );
+                    }
+                }
             }
             Ok(None) => {
                 report.skipped += 1;
@@ -1754,6 +1770,7 @@ mod tests {
                 reserve_gb: 0.0,
             },
             sharing: Default::default(),
+            registry: Default::default(),
             volumes: vec![VolumeConfig {
                 id: "v".to_string(),
                 root: root.to_path_buf(),

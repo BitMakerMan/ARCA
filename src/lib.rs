@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod adopt;
 pub mod archive;
+pub mod blob;
 pub mod config;
 pub mod control;
 pub mod discovery;

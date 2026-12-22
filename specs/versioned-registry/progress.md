@@ -6,7 +6,7 @@
 |---|---|---|
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
-| S2 - Blob store, materialization, retention | Next | Depends on S1. |
+| S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, admin UI and tests done. Retention snapshots, download-to-object and import-from-object remain. |
 | S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
@@ -103,6 +103,12 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: S2a implemented and verified. `cargo test --all-targets` passed
+  with 591 tests, `cargo clippy --all-targets -- -D warnings` passed, and
+  `node --check` passed on `src/web/app.js`. New coverage: object layout, store
+  once and reuse, verified copy mode, missing-target restore, GC preview keeps
+  live and recent objects, GC apply removes only old orphans and audits,
+  read-only apply refusal. No production write or restart was performed.
 - 2026-12-22: S1 implemented. `cargo test --all-targets` passed, `cargo clippy
   --all-targets -- -D warnings` passed, and `node --check` passed on the web
   scripts. New coverage: deterministic release IDs, synthetic old-lock release,
@@ -119,6 +125,8 @@ Key findings:
 
 ## Next step
 
-Start S2: blob store, materialization, retention and previewed GC. Read
-`target-architecture.md` sections 3, 5 and 6, and the release code in
-`src/release.rs`.
+Finish S2b: snapshot the current release before an update when retention is
+enabled, add per-artifact retention and pinning, and read existing objects during
+import and download instead of storing them only after the lock. Then start S3.
+Read `target-architecture.md` sections 5 and 6, `src/blob.rs` and the update
+path in `src/engine.rs`.

@@ -50,6 +50,8 @@ pub fn router() -> Router<AppState> {
         .route("/proposals/{id}/reject", post(proposal_reject))
         .route("/index", post(index_rebuild))
         .route("/releases/backfill", post(releases_backfill))
+        .route("/objects/ingest", post(objects_ingest))
+        .route("/objects/gc", post(objects_gc))
         .route("/sources/scan", post(source_scan))
         .route("/fs/list", post(fs_list))
         .route("/fs/usage", post(fs_usage))
@@ -1274,6 +1276,115 @@ async fn releases_backfill(State(state): State<AppState>, Json(body): Json<Value
         "volumes": reports,
         "warnings": warnings,
         "index": index,
+    }))
+}
+
+async fn objects_ingest(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        match crate::blob::ingest_volume(volume) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    ok(json!({
+        "ok": true,
+        "volumes": reports,
+        "warnings": warnings,
+    }))
+}
+
+async fn objects_gc(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        match crate::blob::gc_volume(volume, apply) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let mut totals = json!({
+        "volumes": 0,
+        "objects": 0,
+        "live": 0,
+        "pinned": 0,
+        "recent": 0,
+        "unreferenced": 0,
+        "reclaimable_bytes": 0,
+        "deleted": 0,
+        "deleted_bytes": 0,
+    });
+    if let Some(object) = totals.as_object_mut() {
+        for report in &reports {
+            let add = |object: &mut serde_json::Map<String, Value>, key: &str, value: u64| {
+                object.insert(
+                    key.to_string(),
+                    json!(object.get(key).and_then(Value::as_u64).unwrap_or(0) + value),
+                );
+            };
+            add(object, "volumes", 1);
+            add(object, "objects", report.objects as u64);
+            add(object, "live", report.live as u64);
+            add(object, "pinned", report.pinned as u64);
+            add(object, "recent", report.recent as u64);
+            add(object, "unreferenced", report.unreferenced as u64);
+            add(object, "reclaimable_bytes", report.reclaimable_bytes);
+            add(object, "deleted", report.deleted as u64);
+            add(object, "deleted_bytes", report.deleted_bytes);
+        }
+    }
+    ok(json!({
+        "ok": true,
+        "apply": apply,
+        "totals": totals,
+        "volumes": reports,
+        "warnings": warnings,
     }))
 }
 

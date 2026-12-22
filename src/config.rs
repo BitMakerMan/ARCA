@@ -15,6 +15,8 @@ pub struct Config {
     #[serde(default)]
     pub sharing: SharingConfig,
     #[serde(default)]
+    pub registry: RegistryConfig,
+    #[serde(default)]
     pub volumes: Vec<VolumeConfig>,
 }
 
@@ -69,6 +71,15 @@ impl Default for SharingConfig {
             reachability: ReachabilityConfig::default(),
         }
     }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RegistryConfig {
+    /// Content-addressed objects under `00_meta/objects`. Off by default: the
+    /// release layer works without moving or linking a single file.
+    #[serde(default)]
+    pub blob_store: bool,
 }
 
 #[allow(dead_code)]

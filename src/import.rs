@@ -734,6 +734,22 @@ pub fn apply_import_with_progress(
             tracing::warn!(item = %plan.id, "release descriptor not written: {err:#}");
         }
     }
+    if config.registry.blob_store {
+        let hardlink = plan.kind != "git" && plan.mode != ImportMode::Adopt;
+        let stored = crate::blob::ingest_lock(&plan.root_path, &lock, hardlink);
+        for warning in stored.warnings {
+            tracing::warn!(item = %plan.id, "{warning}");
+        }
+        if stored.objects_added > 0 || stored.materialized > 0 {
+            tracing::info!(
+                item = %plan.id,
+                objects = stored.objects_added,
+                reused = stored.objects_reused,
+                materialized = stored.materialized,
+                "blob store updated"
+            );
+        }
+    }
     let lock_path = plan
         .root_path
         .join("00_meta")
@@ -1346,6 +1362,7 @@ mod tests {
                 reserve_gb: 0.0,
             },
             sharing: Default::default(),
+            registry: Default::default(),
             volumes: vec![crate::config::VolumeConfig {
                 id: "archivio".to_string(),
                 root,
@@ -1424,6 +1441,27 @@ mod tests {
         let result = apply_import(&config, &plan, false).unwrap();
         assert_eq!(result.copied, 0);
         assert_eq!(result.reused, 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn copy_import_stores_objects_when_the_blob_store_is_enabled() {
+        let base = unique_dir("copy-objects");
+        let mut config = demo_config(&base, false);
+        config.registry.blob_store = true;
+        let source = base.join("external/objects");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("model.gguf"), vec![5u8; 4096]).unwrap();
+        let opts = options(ImportMode::Copy, &source, Some("01_modelli/objects"));
+        let plan = plan_import(&config, &base.join("arca.toml"), &opts).unwrap();
+        apply_import(&config, &plan, false).unwrap();
+        let root = config.volumes[0].root.clone();
+        let lock = Lock::load(&root, "demo").unwrap().unwrap();
+        assert_eq!(lock.files.len(), 1);
+        let object = crate::blob::object_path(&root, &lock.files[0].sha256).unwrap();
+        assert!(object.is_file());
+        assert_eq!(fs::read(&object).unwrap(), vec![5u8; 4096]);
+        assert!(root.join("00_meta/releases/demo").is_dir());
         let _ = fs::remove_dir_all(&base);
     }
 

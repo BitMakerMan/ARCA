@@ -3,6 +3,7 @@
 mod admin;
 mod adopt;
 mod archive;
+mod blob;
 mod config;
 mod control;
 mod discovery;

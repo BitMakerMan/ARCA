@@ -416,12 +416,14 @@ release layer strengthens it by making versions and blob identity explicit.
   fingerprinted per-item acknowledgement on a LAN, a hard block when
   redistribution is forbidden, and a wide-mode block. The Trust layer is still
   the gate before sharing with untrusted peers; see `RELEASE.md`.
-- **Versioned local registry: release layer implemented, the rest planned.**
-  Every complete item now has an immutable release descriptor and aliases, old
-  locks derive a synthetic release in memory, and the admin backfill writes
-  descriptors only on writable volumes. The blob store, retention, Ollama
-  ingest, runner pull client, mirror and state backup, git history and papers
-  remain in
+- **Versioned local registry: release layer and blob store implemented, the
+  rest planned.** Every complete item now has an immutable release descriptor
+  and aliases, old locks derive a synthetic release in memory, and the admin
+  backfill writes descriptors only on writable volumes. The optional blob store
+  keeps one content-addressed object per SHA-256, can restore a missing target,
+  and has previewed garbage collection under **Settings > Advanced**. Retention
+  snapshots, Ollama ingest, runner pull client, mirror and state backup, git
+  history and papers remain in
   [`specs/versioned-registry/`](specs/versioned-registry/README.md). No lock or
   manifest schema changed.
 - **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1

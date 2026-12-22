@@ -292,6 +292,8 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/proposals/{id}/reject` | Reject a proposal. |
 | `POST` | `/index` | Rebuild the index immediately. |
 | `POST` | `/releases/backfill` | Preview or apply immutable release descriptors for existing locks. Body `{"apply":false,"volume":"main"}`; omit `volume` for all volumes. Preview never writes; apply refuses read-only volumes, writes an audit record on each writable volume, and rebuilds the index when something changed. |
+| `POST` | `/objects/ingest` | Store every locked file under `00_meta/objects/sha256` on the selected writable volumes. Body `{"volume":"main"}`; omit `volume` for all volumes. Restores a missing target from its object when possible and audits each volume. |
+| `POST` | `/objects/gc` | Preview or apply garbage collection for content-addressed objects. Body `{"apply":false,"volume":"main"}`. Preview never writes; apply refuses read-only volumes, keeps every lock and available release, skips objects younger than one hour, deletes only unreferenced objects, and audits each writable volume. |
 | `POST` | `/sources/scan` | Enqueue a read-only local source scan (default depth 12); an Arca archive also returns its manifest items. |
 | `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |

@@ -575,9 +575,11 @@ the local Ollama store, volume mirroring and state backup, git history and paper
 metadata. It is additive: the current manifest, locks, item APIs and public file
 routes keep working. The design and phased plan are in
 [`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
-layer is implemented: immutable descriptors, aliases, synthetic releases for old
-locks and an admin backfill. The blob store, retention, Ollama source, runner
-client, mirror, git history and papers are not implemented yet.
+layer and the additive blob store are implemented: immutable descriptors,
+aliases, synthetic releases for old locks, an admin backfill, and
+content-addressed objects with previewed garbage collection. Retention
+snapshots, the Ollama source, runner client, mirror, git history and papers are
+not implemented yet.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
@@ -591,8 +593,8 @@ soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. The registry blob store, retention and garbage collection; the release
-   descriptor/alias layer is implemented.
+1. Release retention snapshots; the release descriptor/alias layer, blob store
+   and previewed garbage collection are implemented.
 2. An Ollama registry source, complete bundle import and a runner pull client
    that materializes the local Ollama store.
 3. Volume mirroring and automated state backup.

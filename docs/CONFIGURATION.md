@@ -97,6 +97,9 @@ hf_token_env = "HF_TOKEN"
 download_jobs = 8
 reserve_gb = 50.0
 
+[registry]
+blob_store = false
+
 [[volumes]]
 id = "archivio"
 root = 'C:\Arca\archivio'
@@ -168,6 +171,26 @@ console stores the live engine settings in `state/control.json`, initialized
 from these values. **Settings > Download engine** edits them, and the CLI reads
 the same file unless `--jobs` or `--reserve-gb` overrides it. There is no second
 source of truth to keep in sync.
+
+## [registry]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `blob_store` | boolean | `false` | Store every locked file once under `00_meta/objects/sha256`. |
+
+When `blob_store` is enabled, Arca stores the files of a completed lock in the
+content-addressed object store. A hardlink is preferred when the target and the
+object are on the same filesystem; otherwise Arca writes a verified copy. Adopted
+content and git checkouts are copied rather than hardlinked, so a later edit of
+an external file cannot change an object. Ingest and garbage collection are also
+available as explicit admin actions under **Settings > Advanced**; automatic
+ingest never fails a completed download, it only logs a warning.
+
+The object store does not replace the lock. A lock remains the proof that the
+item is complete, and release descriptors remain derived metadata. Old archives
+without `00_meta/objects` keep working. The store holds one object per SHA-256,
+but it does not yet replace an existing target with a link to a shared object, so
+duplicate bytes inside item targets are not reclaimed.
 
 ## Settings in the admin console
 
@@ -345,6 +368,15 @@ The on-disk layout is a stable contract:
   00_meta/
     locks/
       <id>.json
+    releases/
+      <artifact-key>/
+        <release-key>.json
+    aliases/
+      <artifact-key>.json
+    objects/
+      sha256/
+        <xx>/
+          <hex>
     checksums/
       <id>.sha256
     selections/
@@ -365,6 +397,14 @@ kept unchanged for compatibility with existing archives. Do not rename them.
 - `manifest.json` is the plan and the source of truth for item metadata.
 - `00_meta/locks/<id>.json` is the completion proof. A lock is written after
   every file is in place and verified.
+- `00_meta/releases` holds immutable release descriptors, one per artifact and
+  release. `00_meta/aliases` maps mutable names such as `latest` to a release.
+  Both are derived sidecars: an archive without them still indexes, and the
+  admin backfill can create them. The lock always wins on a mismatch.
+- `00_meta/objects/sha256` holds content-addressed objects when
+  `registry.blob_store` is enabled. Two hex characters are the fan-out
+  directory; an object has no extension and its name is its SHA-256. The object
+  store is additive and can be collected or repopulated independently.
 - `checksums` and `selections` are written alongside a lock when applicable.
 - `backups` contains timestamped manifest copies made before admin manifest
   edits.
