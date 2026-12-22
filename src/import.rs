@@ -676,18 +676,23 @@ pub fn apply_import_with_progress(
         bytes_total: plan.total_bytes,
     });
 
+    let repo_type = if plan.kind == "dataset" {
+        "dataset"
+    } else {
+        "model"
+    }
+    .to_string();
+    let (source_url, source_revision_url) =
+        crate::archive::source_links(&plan.repo, &repo_type, &plan.commit);
     let mut lock = Lock {
         id: plan.id.clone(),
         repo: plan.repo.clone(),
-        repo_type: if plan.kind == "dataset" {
-            "dataset"
-        } else {
-            "model"
-        }
-        .to_string(),
+        repo_type,
         commit: plan.commit.clone(),
         revision_requested: plan.revision.clone(),
         downloaded_at: crate::archive::now_iso(),
+        source_url,
+        source_revision_url,
         target: plan.target.clone(),
         total_bytes: plan.total_bytes,
         files: plan.files.clone(),
@@ -1506,6 +1511,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "v2".to_string(),
             downloaded_at: String::new(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/vendor/model".to_string(),
             total_bytes: 0,
             files: Vec::new(),

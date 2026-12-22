@@ -39,6 +39,12 @@ pub struct Item {
     pub revision_requested: String,
     #[serde(default)]
     pub downloaded_at: String,
+    /// Canonical upstream page and revision permalink captured with the lock.
+    /// Old caches and locks derive them from repo and commit on the fly.
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub source_revision_url: String,
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
@@ -335,7 +341,7 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
             .unwrap_or_else(|| m.gated.clone())
     };
     let license_files = documentation_files(repo_meta, &files);
-    Item {
+    let mut item = Item {
         id: m.id,
         kind: m.kind,
         repo: if m.repo.is_empty() {
@@ -353,6 +359,8 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
             .unwrap_or_else(|| m.revision.unwrap_or_default()),
         revision_requested: l.map(|x| x.revision_requested.clone()).unwrap_or_default(),
         downloaded_at: l.map(|x| x.downloaded_at.clone()).unwrap_or_default(),
+        source_url: String::new(),
+        source_revision_url: String::new(),
         tier: m.tier,
         category: m.category,
         format: m.format,
@@ -373,13 +381,48 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
         complete: l.is_some(),
         files,
         order,
-    }
+    };
+    let (source_url, source_revision_url) = item_source_links(&item);
+    item.source_url = l
+        .map(|lock| lock.source_url.clone())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(source_url);
+    item.source_revision_url = l
+        .map(|lock| lock.source_revision_url.clone())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(source_revision_url);
+    item
+}
+
+/// Locks written before source links existed still get a useful upstream
+/// address. Planned datasets have no lock, so fall back to their kind.
+fn item_source_links(item: &Item) -> (String, String) {
+    let repo_type = if !item.repo_type.is_empty() {
+        item.repo_type.as_str()
+    } else if item.kind.eq_ignore_ascii_case("dataset") {
+        "dataset"
+    } else {
+        ""
+    };
+    archive::source_links(&item.repo, repo_type, &item.revision)
 }
 
 fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
     let files: Vec<FileEntry> = lock.files.iter().map(normalize_entry).collect();
     let size_bytes = lock.source_bytes();
     let repo_meta = lock.repo_meta.clone();
+    let (derived_source_url, derived_source_revision_url) =
+        archive::source_links(&lock.repo, &lock.repo_type, &lock.commit);
+    let source_url = if lock.source_url.is_empty() {
+        derived_source_url
+    } else {
+        lock.source_url.clone()
+    };
+    let source_revision_url = if lock.source_revision_url.is_empty() {
+        derived_source_revision_url
+    } else {
+        lock.source_revision_url.clone()
+    };
     Item {
         id: lock.id,
         kind: if lock.repo_type.is_empty() {
@@ -392,6 +435,8 @@ fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
         revision: lock.commit,
         revision_requested: lock.revision_requested,
         downloaded_at: lock.downloaded_at,
+        source_url,
+        source_revision_url,
         tier: String::new(),
         category: String::new(),
         format: String::new(),
@@ -496,6 +541,43 @@ mod tests {
         assert_eq!(
             documentation_files(None, &files),
             vec!["README.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn source_links_are_derived_for_old_locks_and_planned_datasets() {
+        let planned: ManifestItem = serde_json::from_value(serde_json::json!({
+            "id": "arc",
+            "kind": "dataset",
+            "repo": "allenai/ai2_arc",
+            "revision": "main",
+            "target": "02_dataset/arc"
+        }))
+        .unwrap();
+        let item = from_manifest("main", planned, None, 0);
+        assert_eq!(
+            item.source_url,
+            "https://huggingface.co/datasets/allenai/ai2_arc"
+        );
+        assert_eq!(
+            item.source_revision_url,
+            "https://huggingface.co/datasets/allenai/ai2_arc/tree/main"
+        );
+
+        let lock: Lock = serde_json::from_value(serde_json::json!({
+            "id": "repo",
+            "repo": "https://github.com/ggml-org/llama.cpp.git",
+            "repo_type": "git",
+            "commit": "abc123",
+            "target": "03_software/llama.cpp",
+            "files": []
+        }))
+        .unwrap();
+        let indexed = from_lock("main", lock, 0);
+        assert_eq!(indexed.source_url, "https://github.com/ggml-org/llama.cpp");
+        assert_eq!(
+            indexed.source_revision_url,
+            "https://github.com/ggml-org/llama.cpp/commit/abc123"
         );
     }
 

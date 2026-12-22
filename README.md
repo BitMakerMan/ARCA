@@ -178,11 +178,13 @@ any pre-existing archive.
 `manifest.json` is the plan: IDs, kinds, tiers, targets, revisions, licenses,
 file-selection rules, and the archive budget. `00_meta/locks/<id>.json` is the
 completion record: the resolved commit, file list, sizes, SHA-256 values, and
-download metadata. The lock also keeps repository facts captured at download
-time, including the licence declared in the model card, the gated flag and the
-archived README/licence files. Locks are written last, using an atomic replace.
-An item is complete when it has a lock; `verify` checks that the recorded files
-are still present and intact.
+download metadata, including canonical source and revision URLs. The lock also
+keeps repository facts captured at download time, including the licence declared
+in the model card, the gated flag and the archived README/licence files. Locks
+are written last, using an atomic replace. An item is complete when it has a
+lock; `verify` checks that the recorded files are still present and intact.
+The item dialog links to the source page and exact revision when known, and
+shows the commit, download time, lock path, and API and file endpoints.
 
 ### Volumes
 
@@ -229,10 +231,13 @@ The interface separates daily acquisition from policy:
   manifest editor), volumes, sharing, documentation and settings.
 
 A fixed status dock is visible at the bottom of every view. It reports catalog
-readiness, the current job (live progress, a paused job's saved file counts, or
-the last outcome), and free space on the primary volume; each block opens
-**Catalog**, **Downloads > Jobs & queue**, or **Volumes**. Jobs are polled every
-two seconds while work is active and every fifteen seconds when idle.
+readiness, the current job (live progress, transfer speed and ETA when they can
+be measured, a paused job's saved file counts, or the last outcome), the explicit
+queue count and next job, and free space on the primary volume; each block opens
+**Catalog**, **Downloads > Jobs & queue**, or **Volumes**. If the server stops
+answering, the dock itself reports the outage and retries instead of leaving a
+stale ready count on screen. Jobs are polled every two seconds while work is
+active and every fifteen seconds when idle.
 
 ### Documentation pipeline
 
@@ -240,7 +245,11 @@ For an item, Arca builds a deterministic fact pack, asks an LLM for a structured
 proposal, validates the result in code, and keeps it in staging until a human
 approves it. Published documents and curation overlays live under
 `config\state\`, not in the archive. The LLM has no write access to the
-manifest, locks, or archive files.
+manifest, locks, or archive files. Generation is proposal-first: an "all items"
+or automatic run skips languages that are already published, waiting in a
+current pending proposal, or covered by an active documentation job. The admin
+table labels pending proposals separately from missing variants and offers
+review beside each pending language.
 
 ## Adding content
 

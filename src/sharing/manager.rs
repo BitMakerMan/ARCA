@@ -1501,6 +1501,8 @@ mod tests {
             commit: "abc".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/demo".to_string(),
             total_bytes: 3,
             files: vec![FileEntry {
@@ -1629,6 +1631,8 @@ mod tests {
             commit: "abc".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: target.to_string(),
             total_bytes: 3,
             files: vec![FileEntry {

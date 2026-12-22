@@ -877,13 +877,17 @@ async fn download_hf_item(
             .map(|entry| entry.path.clone())
             .collect();
     }
+    let repo_type = item.repo_type().to_string();
+    let (source_url, source_revision_url) = archive::source_links(&item.repo, &repo_type, &commit);
     let mut lock = Lock {
         id: item.id.clone(),
         repo: item.repo.clone(),
-        repo_type: item.repo_type().to_string(),
+        repo_type,
         commit,
         revision_requested,
         downloaded_at: archive::now_iso(),
+        source_url,
+        source_revision_url,
         target: item.target.clone(),
         total_bytes: entries.iter().map(|entry| entry.size).sum(),
         files: entries,
@@ -1034,6 +1038,7 @@ async fn download_git(
     }
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let total_bytes = dir_size(&target).unwrap_or(0);
+    let (source_url, source_revision_url) = archive::source_links(&item.repo, "git", &commit);
     let mut lock = Lock {
         id: item.id.clone(),
         repo: item.repo.clone(),
@@ -1041,6 +1046,8 @@ async fn download_git(
         commit,
         revision_requested: item.revision().to_string(),
         downloaded_at: archive::now_iso(),
+        source_url,
+        source_revision_url,
         target: item.target.clone(),
         total_bytes,
         files: Vec::new(),
@@ -1527,6 +1534,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: archive::now_iso(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/old".to_string(),
             total_bytes: 4,
             files: vec![FileEntry {
@@ -1783,6 +1792,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: archive::now_iso(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "03_software/repo".to_string(),
             total_bytes: 0,
             files: Vec::new(),

@@ -55,8 +55,6 @@
   const tokenError = $("#tokenError");
   const tokenClear = $("#tokenClear");
   const gateClose = $("#gateClose");
-  const headerStatus = $("#headerStatus");
-  const headerStatusText = $("#headerStatusText");
   const headerP2P = $("#headerP2P");
   const confirmDialog = $("#confirmDialog");
   const volumeDialog = $("#volumeDialog");
@@ -74,6 +72,10 @@
   let adminRefreshTimer = null;
   let cockpitTimer = null;
   let cockpitJobsBlocked = false;
+  // Client-side sampling keeps the dock honest: a rate appears only after two
+  // polls with growing byte counts for the same job.
+  let cockpitSample = null;
+  let cockpitSpeed = null;
   let sharingItems = {};
 
   const admin = {
@@ -271,8 +273,8 @@
       health = await api("/health");
       paintHealth();
     } catch (err) {
-      headerStatus.classList.add("is-down");
-      headerStatusText.textContent = "server unreachable";
+      health = null;
+      renderCockpit();
     }
 
     if (health && health.auth_required && !token) {
@@ -516,7 +518,6 @@
     renderCatalog();
     renderVolumes();
     renderCockpit();
-    updateHeaderStatus();
     loadSharingSummary();
   }
 
@@ -532,7 +533,6 @@
     setStat("served", fmtBytes(health.bytes));
     const completeLabel = $("#statCompleteLabel");
     if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
-    updateHeaderStatus();
   }
 
   function paintStats() {
@@ -551,23 +551,6 @@
 
     const completeLabel = $("#statCompleteLabel");
     if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
-
-    updateHeaderStatus();
-  }
-
-  function updateHeaderStatus() {
-    const total = Number(state.totals.items) || Number(health && health.items) || 0;
-    const complete = Number(state.totals.complete);
-    const ready = isFinite(complete) ? complete : Number(health && health.complete) || 0;
-    const bytes = Number(state.totals.bytes_complete);
-    const served = isFinite(bytes) ? bytes : Number(health && health.bytes) || 0;
-
-    headerStatus.classList.remove("is-down");
-    if (catalogLoaded) {
-      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready · " + fmtBytes(served);
-    } else if (health) {
-      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready";
-    }
   }
 
   function setStat(name, value) {
@@ -1159,6 +1142,14 @@
     const revision = String(item.revision || "");
     const revShort = revision ? revision.slice(0, 12) : "";
     const repoUrl = repositoryUrl(item);
+    const sourceUrl = externalHref(item.source_url) || externalHref(repoUrl);
+    const revisionUrl = externalHref(item.source_revision_url);
+    const volumeInfo = volumeList().find(function (volume) { return volume.id === item.volume; });
+    const lockPath = volumeInfo && volumeInfo.root
+      ? displayPath(volumeInfo.root, "00_meta/locks/" + item.id + ".json")
+      : "";
+    const itemApiHref = "/api/items/" + encodeURIComponent(item.id);
+    const itemFilesHref = "/files/" + encodeURIComponent(item.id) + "/";
     const tier = item.tier || "";
     const kind = item.kind || "";
     const format = item.format || "";
@@ -1208,10 +1199,29 @@
       metaRow("Volume", item.volume ? "<code>" + esc(item.volume) + "</code>" : "—") +
       metaRow("Path", item.target ? "<code>" + esc(item.target) + "</code>" : "—") +
       metaRow("Revision", item.revision_requested ? "<code>" + esc(item.revision_requested) + "</code>" : "—") +
-      metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revShort) + "…</code>" : "—") +
-      metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
       metaRow("Size", fmtBytes(item.size_bytes)) +
       metaRow("Files", fmtNum(fileCount));
+
+    const sourceCell = sourceUrl
+      ? '<a class="link-inline" href="' + esc(sourceUrl) + '" target="_blank" rel="noreferrer noopener" title="' +
+        esc(sourceUrl) + '">' + esc(item.repo || sourceUrl) + "</a>"
+      : item.repo ? "<code>" + esc(item.repo) + "</code>" : "—";
+    const revisionCell = revisionUrl
+      ? '<a class="link-inline" href="' + esc(revisionUrl) + '" target="_blank" rel="noreferrer noopener" title="' +
+        esc(revisionUrl) + '">' + esc(revShort) + "…</a>"
+      : revision ? '<code title="' + esc(revision) + '">' + esc(revShort) + "…</code>" : "—";
+    const provenance =
+      metaRow("Source", sourceCell) +
+      metaRow("Revision", revisionCell) +
+      metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revision) + "</code>" : "—") +
+      metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
+      metaRow("Lock", lockPath ? '<code title="' + esc(lockPath) + '">' + esc(lockPath) + "</code>" : "—") +
+      metaRow("API", '<a class="link-inline" href="' + esc(itemApiHref) + '" target="_blank" rel="noreferrer noopener">' +
+        esc(itemApiHref) + "</a>") +
+      metaRow("Files", ready
+        ? '<a class="link-inline" href="' + esc(itemFilesHref) + '" target="_blank" rel="noreferrer noopener">' +
+          esc(itemFilesHref) + "</a>"
+        : "—");
 
     const licenseFiles = Array.isArray(item.license_files) ? item.license_files : [];
     const licenseSource = item.license_source === "repository"
@@ -1264,6 +1274,7 @@
       "</div>" +
       '<aside class="detail-side">' +
       '<section class="panel detail-panel"><h3>Identity</h3><dl class="meta-list">' + meta + "</dl></section>" +
+      '<section class="panel detail-panel"><h3>Provenance</h3><dl class="meta-list">' + provenance + "</dl></section>" +
       '<section class="panel detail-panel"><h3>License</h3>' + license + "</section>" +
       "</aside>" +
       "</div>";
@@ -1390,6 +1401,20 @@
     if (item.kind === "dataset") return "https://huggingface.co/datasets/" + repo;
     if (item.kind === "model") return "https://huggingface.co/" + repo;
     return "";
+  }
+
+  // Only http(s) links are rendered as anchors; provenance files are editable
+  // on disk and must not be able to inject another scheme into the page.
+  function externalHref(value) {
+    const text = String(value || "").trim();
+    return /^https?:\/\//i.test(text) ? text : "";
+  }
+
+  function displayPath(root, rest) {
+    const base = String(root || "").replace(/[\\/]+$/, "");
+    if (!base) return "";
+    const sep = base.indexOf("\\") >= 0 ? "\\" : "/";
+    return base + sep + String(rest || "").replace(/[\\/]+/g, sep);
   }
 
   function fileHref(item, path) {
@@ -2967,10 +2992,12 @@
     const jobs = cockpitJobs();
     const active = jobs.filter(isJobActive);
     const running = active.filter(function (job) { return job.status === "running"; });
+    const queued = active.filter(function (job) { return job.status === "queued"; });
     return {
       active: active,
       running: running,
-      current: running[0] || active[0] || jobs[0] || null,
+      queued: queued,
+      current: running[0] || queued[0] || active[0] || jobs[0] || null,
     };
   }
 
@@ -2983,6 +3010,72 @@
     } catch (err) {
       return "";
     }
+  }
+
+  function fmtEta(seconds) {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    if (value < 60) return value + "s";
+    const minutes = Math.round(value / 60);
+    if (minutes < 60) return minutes + " min";
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? hours + " h " + rest + " min" : hours + " h";
+  }
+
+  // Older jobs were saved with a generic title. One-item jobs can still use
+  // the item name without rewriting the stored job list.
+  function jobDisplayTitle(job) {
+    if (!job) return "";
+    const title = String(job.title || "");
+    const ids = Array.isArray(job.item_ids) ? job.item_ids : [];
+    if (ids.length === 1) {
+      if (/^Download of 1 items?$/.test(title)) return "Download " + ids[0];
+      if (/^Verification of 1 items?$/.test(title)) return "Verification " + ids[0];
+      if (/^Documentation for 1 items?$/.test(title)) return "Documentation " + ids[0];
+    }
+    return title || job.kind || t("Job");
+  }
+
+  function sampleCockpit(current) {
+    const now = Date.now();
+    if (!health || !current || current.status !== "running") {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      return;
+    }
+    const progress = current.progress || {};
+    const bytes = Number(progress.bytes_done) || 0;
+    const total = Number(progress.bytes_total) || 0;
+    if (!(bytes > 0) || !(total > bytes)) {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      return;
+    }
+    if (!cockpitSample || cockpitSample.id !== current.id || bytes < cockpitSample.bytes) {
+      cockpitSample = { id: current.id, bytes: bytes, at: now };
+      cockpitSpeed = null;
+      return;
+    }
+    const seconds = (now - cockpitSample.at) / 1000;
+    if (seconds < 1.5) return;
+    const delta = bytes - cockpitSample.bytes;
+    const rate = delta / seconds;
+    cockpitSample = { id: current.id, bytes: bytes, at: now };
+    cockpitSpeed = {
+      id: current.id,
+      rate: rate,
+      eta: rate > 0 ? (total - bytes) / rate : 0,
+    };
+  }
+
+  function cockpitSpeedText(current) {
+    if (!cockpitSpeed || !current || cockpitSpeed.id !== current.id) return "";
+    if (!(cockpitSpeed.rate > 0)) return "";
+    const parts = [fmtBytes(cockpitSpeed.rate) + "/s"];
+    if (cockpitSpeed.eta > 0) {
+      parts.push(fmtEta(cockpitSpeed.eta) + " " + t("remaining"));
+    }
+    return parts.join(" · ");
   }
 
   // A paused download only shows a bar when byte progress exists: older jobs
@@ -2998,30 +3091,74 @@
     const ready = $("#cockpitReady");
     if (!ready) return;
 
-    const totals = state.totals || {};
-    const total = Number(totals.items) || state.items.length || Number(health && health.items) || 0;
-    const complete = Number(totals.complete);
-    const completeCount = isFinite(complete)
-      ? complete
-      : state.items.filter(function (item) { return item.complete; }).length;
-    const served = Number(totals.bytes_complete) || Number(health && health.bytes) || 0;
-
-    ready.textContent = t(fmtNum(completeCount) + " / " + fmtNum(total) + " ready");
-    $("#cockpitServed").textContent = t(fmtBytes(served) + " served");
+    const servedEl = $("#cockpitServed");
     const dot = $("#cockpitDot");
-    const state_ = cockpitJobState();
-    dot.className = "cockpit-dot " +
-      (state_.running.length ? "is-busy" : health ? "is-ok" : "is-down");
-
     const badge = $("#cockpitJobBadge");
     const title = $("#cockpitJobTitle");
     const detail = $("#cockpitJobDetail");
     const bar = $("#cockpitBar");
     const fill = $("#cockpitBarFill");
     const pctEl = $("#cockpitJobPct");
-    const current = state_.current;
+    const jobButton = $("#cockpitJob");
+    const freeEl = $("#cockpitFree");
+    const diskEl = $("#cockpitDisk");
+    const capacityFill = $("#cockpitCapacityFill");
 
-    const name = current ? current.title || current.kind || t("Job") : "";
+    // The dock is the only status surface: when /health is unavailable it says
+    // so instead of leaving a stale "ready" count on screen.
+    if (!health) {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      ready.textContent = t("server unreachable");
+      servedEl.textContent = t("retrying automatically");
+      dot.className = "cockpit-dot is-down";
+      badge.className = "admin-badge error";
+      badge.textContent = t("offline");
+      title.textContent = t("Job state unavailable");
+      detail.textContent = t("waiting for the server");
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+      if (jobButton) jobButton.title = t("Open jobs and queue");
+      freeEl.textContent = "—";
+      diskEl.textContent = t("space unavailable");
+      capacityFill.style.width = "0%";
+      return;
+    }
+
+    const totals = state.totals || {};
+    const total = Number(totals.items) || state.items.length || Number(health.items) || 0;
+    const complete = Number(totals.complete);
+    const completeCount = isFinite(complete)
+      ? complete
+      : state.items.filter(function (item) { return item.complete; }).length;
+    const served = Number(totals.bytes_complete) || Number(health.bytes) || 0;
+
+    ready.textContent = t(fmtNum(completeCount) + " / " + fmtNum(total) + " ready");
+    servedEl.textContent = t(fmtBytes(served) + " served");
+    const state_ = cockpitJobState();
+    dot.className = "cockpit-dot " + (state_.running.length ? "is-busy" : "is-ok");
+    const current = state_.current;
+    const waiting = state_.active.filter(function (job) {
+      return !current || job.id !== current.id;
+    });
+    const queued = waiting.filter(function (job) { return job.status === "queued"; });
+    const nextUp = queued[0] || waiting[0];
+
+    if (jobButton) {
+      if (nextUp) {
+        const next = nextUp;
+        jobButton.title = t("Next") + ": " + jobDisplayTitle(next) +
+          " (" + t(jobStatusLabel(next.status)) + ")" +
+          (waiting.length > 1 ? " · +" + fmtNum(waiting.length - 1) : "");
+      } else {
+        jobButton.title = t("Open jobs and queue");
+      }
+    }
+
+    const name = current ? jobDisplayTitle(current) : "";
     if (!current) {
       badge.className = "admin-badge off";
       badge.textContent = t("idle");
@@ -3065,8 +3202,10 @@
       if (current.message) parts.push(current.message);
       else if (current.stage) parts.push(current.stage);
       if (progressDetail) parts.push(progressDetail);
-      if (state_.active.length > 1) {
-        parts.push("+" + (state_.active.length - 1) + " " + t("more"));
+      const speedText = cockpitSpeedText(current);
+      if (speedText) parts.push(speedText);
+      if (queued.length) {
+        parts.push(fmtNum(queued.length) + " " + t("in queue"));
       }
       detail.textContent = parts.filter(Boolean).join(" · ");
     }
@@ -3075,9 +3214,6 @@
     const primary = volumes.find(function (volume) {
       return volume.available !== false && Number(volume.total_bytes) > 0;
     }) || volumes[0] || null;
-    const freeEl = $("#cockpitFree");
-    const diskEl = $("#cockpitDisk");
-    const capacityFill = $("#cockpitCapacityFill");
     if (primary) {
       const capacity = volumeCapacity(primary);
       freeEl.textContent = capacity.hasSpace
@@ -3115,7 +3251,18 @@
       scheduleCockpit(10000);
       return;
     }
-    if (!health || health.admin_enabled === false || cockpitJobsBlocked) {
+    if (!health) {
+      // A cold start or a short outage must not leave the dock offline forever.
+      try {
+        health = await api("/health");
+        paintHealth();
+      } catch (err) {
+        renderCockpit();
+        scheduleCockpit(10000);
+        return;
+      }
+    }
+    if (health.admin_enabled === false || cockpitJobsBlocked) {
       scheduleCockpit(15000);
       return;
     }
@@ -3128,6 +3275,7 @@
     }));
     calls.push(refreshVolumeDetails(false));
     await Promise.allSettled(calls);
+    sampleCockpit(cockpitJobState().current);
     renderCockpit();
     updateDownloadsBadge();
     const active = cockpitJobState().active.length > 0 ||
@@ -3250,7 +3398,7 @@
       ? running.map(function (job) {
           const pct = jobProgressPct(job);
           return '<div class="admin-active">' +
-            '<div class="admin-line"><strong>' + esc(job.title || job.kind) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
+            '<div class="admin-line"><strong>' + esc(jobDisplayTitle(job)) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
             jobProgressBarHTML(job) +
             '<p class="panel-caption">' + esc(job.kind) + " · " + esc(jobProgressDetail(job) || pct + "%") + "</p>" +
             "</div>";
@@ -4523,7 +4671,7 @@
     const jobHTML = job
       ? '<section class="panel"><div class="panel-head"><h2>Download queued</h2><span class="panel-note">' +
         esc(job.status || "queued") + "</span></div>" +
-        '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(job.title || job.kind || "download") +
+        '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(jobDisplayTitle(job) || "download") +
         '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs &amp; queue</button></div>' +
         '<p class="panel-caption">The job is in the queue below. Pause, resume, cancel or read its log from <strong>Jobs &amp; queue</strong>.</p></section>'
       : "";
@@ -6680,7 +6828,7 @@
     const rows = filteredJobs.length
       ? filteredJobs.map(function (job) {
           return '<tr><td><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span></td>" +
-            "<td><strong>" + esc(job.title || job.kind) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
+            "<td><strong>" + esc(jobDisplayTitle(job)) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
             "<td>" + jobProgressHTML(job) + "</td>" +
             "<td>" + jobActionsHTML(job) + "</td></tr>";
         }).join("")
@@ -6751,7 +6899,7 @@
   function activeJobHTML(job) {
     return '<div class="queue-item">' +
       '<div class="admin-line"><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span>" +
-      "<strong>" + esc(job.title || job.kind) + '</strong><span class="admin-muted">' + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
+      "<strong>" + esc(jobDisplayTitle(job)) + '</strong><span class="admin-muted">' + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
       jobProgressHTML(job) +
       jobActionsHTML(job) +
       "</div>";
@@ -7067,14 +7215,26 @@
             return '<span class="admin-badge ' + (statusClass[status] || "off") + '">' +
               '<strong>' + code.toUpperCase() + "</strong> <span>" + esc(status) + "</span></span>";
           }).join(" ");
-          const opens = published.map(function (code) {
-            return '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
-              '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>";
-          }).join(" ");
+          const actions = [];
+          DOC_UI_LANGS.forEach(function (code) {
+            const entry = langs[code] || {};
+            const pending = entry.proposal_id && (entry.status === "pending" || entry.status === "stale");
+            // A newer proposal may sit on top of an already published card.
+            // Keep both actions: the published variant opens, the draft is
+            // still reviewable.
+            if (published.indexOf(code) >= 0) {
+              actions.push('<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
+                '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>");
+            }
+            if (pending) {
+              actions.push('<button class="link-btn" type="button" data-proposal-open="' + esc(entry.proposal_id) +
+                '" title="Review the pending proposal">Review ' + esc(code.toUpperCase()) + "</button>");
+            }
+          });
           return "<tr><td><strong data-no-i18n>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
             "<td>" + fmtBytes(doc.size_bytes) + "</td>" +
             "<td><div class=\"doc-lang-badges\">" + badges + "</div></td>" +
-            "<td>" + opens +
+            "<td>" + actions.join(" ") +
             '<button class="link-btn" type="button" data-doc-generate="' + esc(doc.id) + '">' + (doc.has_docs ? "Regenerate" : "Generate") + "</button></td></tr>";
         }).join("")
       : '<tr><td colspan="4"><div class="empty-files"><strong>No complete items</strong><p>Documentation is generated for items with a lock.</p></div></td></tr>';
@@ -7087,7 +7247,7 @@
     const job = admin.docsJob;
     const jobNotice = job
       ? '<div class="callout admin-notice"><strong>Latest documentation job: ' + esc(jobStatusLabel(job.status)) + "</strong>" +
-        "<p>" + esc(job.title || "Documentation") + " · " + esc(fmtDate(job.created_at)) + " · <code>" + esc(job.id || "") + "</code></p>" +
+        "<p>" + esc(jobDisplayTitle(job)) + " · " + esc(fmtDate(job.created_at)) + " · <code>" + esc(job.id || "") + "</code></p>" +
         (job.status === "failed"
           ? '<p class="job-message">' + esc(job.message || "unknown error").replace(/\n/g, "<br>") + "</p>"
           : jobProgressHTML(job)) +
@@ -7109,6 +7269,7 @@
       '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all' + (selected.length ? "" : " disabled") + ">Generate for all complete items</button></div>" +
       '<p class="admin-muted">' + fmtNum(pendingVariants) + " <span>pending</span> · " +
       fmtNum(staleVariants) + " <span>stale</span> · " + fmtNum(missingVariants) + " <span>missing</span></p>" +
+      '<p class="panel-caption">Pending means a proposal is ready to review; missing means no proposal exists for that language yet.</p>' +
       '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Languages</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
       adminProposalsHTML();
   }
@@ -7242,7 +7403,7 @@
     const applied = result.result || null;
     const busy = job && (job.status === "queued" || job.status === "running");
     const statusHTML = job
-      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(job.title || "Local import") + "</strong>" +
+      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(jobDisplayTitle(job)) + "</strong>" +
         '<span class="admin-muted">' + esc(job.kind || "import") + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
         ((busy || job.status === "failed") ? jobProgressHTML(job) : "")
       : "";

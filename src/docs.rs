@@ -1326,6 +1326,46 @@ struct ProposalIndexEntry {
     source_signature: String,
 }
 
+/// Current pending proposals keyed by `(item_id, language)`. Callers use the
+/// stored signature to ignore proposals written for an older item revision.
+pub fn pending_signatures(config: &Config) -> std::collections::HashMap<(String, String), String> {
+    load_proposal_index(config)
+        .into_iter()
+        .filter(|proposal| proposal.status == "pending")
+        .map(|proposal| ((proposal.item_id, proposal.lang), proposal.source_signature))
+        .collect()
+}
+
+fn pending_is_current(
+    pending: &std::collections::HashMap<(String, String), String>,
+    item: &Item,
+    lang: &str,
+) -> bool {
+    pending
+        .get(&(item.id.clone(), lang.to_string()))
+        .map(|stored| stored == &signature(item))
+        .unwrap_or(false)
+}
+
+/// Languages that still need a proposal for this exact item revision.
+/// Published variants and current pending proposals are left alone, so an
+/// "all items" run does not create duplicates while review is waiting.
+pub fn variants_to_generate(
+    item: &Item,
+    langs: &[String],
+    published: &[&str],
+    pending: &std::collections::HashMap<(String, String), String>,
+) -> Vec<String> {
+    langs
+        .iter()
+        .filter(|lang| {
+            !published.iter().any(|value| value == *lang)
+                && !pending_is_current(pending, item, lang)
+        })
+        .cloned()
+        .collect()
+}
+
 fn load_proposal_index(config: &Config) -> Vec<ProposalIndexEntry> {
     let dir = proposals_dir(config);
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1422,6 +1462,32 @@ mod tests {
         assert_eq!(normalize_lang("Italiano"), Some("it"));
         assert_eq!(normalize_lang("fr"), None);
         assert_eq!(normalize_lang(""), None);
+    }
+
+    #[test]
+    fn variants_skip_published_and_current_pending() {
+        let item = sample_item();
+        let langs = vec!["en".to_string(), "it".to_string()];
+        let published = vec!["it"];
+        let mut pending = std::collections::HashMap::new();
+        pending.insert(("demo".to_string(), "en".to_string()), signature(&item));
+        assert!(variants_to_generate(&item, &langs, &published, &pending).is_empty());
+
+        // A proposal for an older revision must not hide the current variant.
+        pending.insert(
+            ("demo".to_string(), "en".to_string()),
+            "stale-signature".to_string(),
+        );
+        assert_eq!(
+            variants_to_generate(&item, &langs, &published, &pending),
+            vec!["en".to_string()]
+        );
+
+        pending.clear();
+        assert_eq!(
+            variants_to_generate(&item, &langs, &published, &pending),
+            vec!["en".to_string()]
+        );
     }
 
     #[test]
@@ -1681,6 +1747,11 @@ mod tests {
         }))
         .unwrap();
         save_proposal(&config, &proposal).unwrap();
+        let pending = pending_signatures(&config);
+        assert_eq!(
+            pending.get(&("demo".to_string(), "it".to_string())),
+            Some(&signature(&item))
+        );
 
         let archive: ArchiveIndex = serde_json::from_value(json!({
             "schema": 1,

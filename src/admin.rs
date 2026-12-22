@@ -985,12 +985,19 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
     }
     docs::dedupe_langs(&mut langs);
     let archive = state.index.read().await.clone();
-    if body.get("all").and_then(|v| v.as_bool()).unwrap_or(false) {
+    let all = body.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let in_flight = state.jobs.active_docs_variants(None);
+    if all {
+        let pending = docs::pending_signatures(&state.config);
         for item in archive.items.iter().filter(|item| item.complete) {
             let published = docs::published_langs(&state.config, &item.id);
-            if langs
+            // A current pending proposal already waits for review, and an
+            // active docs job already covers its variants. Queueing either
+            // again would only create duplicates.
+            let needed = docs::variants_to_generate(item, &langs, &published, &pending);
+            if needed
                 .iter()
-                .any(|lang| !published.iter().any(|value| value == lang))
+                .any(|lang| !in_flight.contains(&(item.id.clone(), lang.clone())))
             {
                 item_ids.push(item.id.clone());
             }
@@ -998,17 +1005,38 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
         dedupe_ids(&mut item_ids);
     }
     if item_ids.is_empty() {
-        return bad("no items to document");
+        return bad(if all {
+            "nothing to generate: every selected language is already published, pending or in progress"
+        } else {
+            "no items to document"
+        });
     }
     for id in &item_ids {
         if !archive.items.iter().any(|item| &item.id == id) {
             return bad(format!("item {id} not found"));
         }
     }
+    if !all {
+        let busy: Vec<String> = item_ids
+            .iter()
+            .flat_map(|id| {
+                langs
+                    .iter()
+                    .filter(|lang| in_flight.contains(&(id.clone(), (*lang).clone())))
+                    .map(move |lang| format!("{id} [{lang}]"))
+            })
+            .collect();
+        if !busy.is_empty() {
+            return bad(format!(
+                "documentation already queued or running for {}",
+                busy.join(", ")
+            ));
+        }
+    }
     match state.jobs.enqueue(
         "docs",
         item_ids,
-        json!({ "manual": true, "langs": langs }),
+        json!({ "manual": true, "langs": langs, "only_missing": all }),
         Some("Manual documentation".to_string()),
     ) {
         Ok(job) => ok(json!({ "ok": true, "job": job })),

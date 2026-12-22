@@ -53,6 +53,8 @@ fn make_lock(id: &str, target: &str, files: &[(&str, &[u8])], piece_size: u32) -
         commit: "abc123".to_string(),
         revision_requested: "main".to_string(),
         downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+        source_url: String::new(),
+        source_revision_url: String::new(),
         target: target.to_string(),
         total_bytes: stream.len() as u64,
         files: entries,

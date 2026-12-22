@@ -1038,8 +1038,15 @@ mod security_tests {
         assert!(INDEX_JS.contains("function publicVolumeCardHTML"));
         assert!(INDEX_JS.contains("function cockpitProgressVisible"));
         assert!(INDEX_JS.contains("function progressUnit"));
+        assert!(INDEX_JS.contains("function sampleCockpit"));
+        assert!(INDEX_JS.contains("function jobDisplayTitle"));
+        assert!(INDEX_JS.contains("t(\"in queue\")"));
+        assert!(INDEX_JS.contains("t(\"server unreachable\")"));
+        assert!(INDEX_JS.contains("data-proposal-open"));
+        assert!(!INDEX_HTML.contains("headerStatus"));
         assert!(INDEX_I18N.contains("\"How volumes work\""));
         assert!(INDEX_I18N.contains("\"Last job\""));
+        assert!(INDEX_I18N.contains("\"in queue\""));
         assert!(INDEX_CSS.contains(".cockpit-inner"));
         assert!(INDEX_CSS.contains(".download-busy"));
     }

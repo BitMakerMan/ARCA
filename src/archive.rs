@@ -299,6 +299,13 @@ pub struct Lock {
     pub revision_requested: String,
     #[serde(default)]
     pub downloaded_at: String,
+    /// Canonical upstream page and, when the host supports it, a permalink to
+    /// the exact revision. Older locks leave them empty and the index derives
+    /// the same links from repo, repo_type and commit.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_revision_url: String,
     #[serde(default)]
     pub target: String,
     #[serde(default)]
@@ -484,6 +491,69 @@ impl Manifest {
     }
 }
 
+/// Canonical upstream page for a repository and, when the host exposes it, a
+/// permalink to the exact revision. Hugging Face repos arrive as `org/name`;
+/// git entries usually arrive as HTTPS URLs. Local paths produce no link.
+pub fn source_links(repo: &str, repo_type: &str, commit: &str) -> (String, String) {
+    let repo = repo.trim();
+    if repo.is_empty()
+        || repo.contains('\\')
+        || repo.starts_with('.')
+        || repo.starts_with('~')
+        || repo.starts_with("file:")
+        // Windows drive path such as D:/models/demo
+        || (repo.len() > 2 && repo.as_bytes()[1] == b':')
+        // Hugging Face ids are always namespace/name; a bare name is a local
+        // folder that must not be turned into a fake upstream link.
+        || !repo.contains('/')
+    {
+        return (String::new(), String::new());
+    }
+    let commit = commit.trim();
+    let ssh = repo
+        .strip_prefix("git@")
+        .and_then(|rest| rest.split_once(':'));
+    let url = if let Some((host, path)) = ssh {
+        format!("https://{host}/{}", path.trim_end_matches(".git"))
+    } else {
+        repo.to_string()
+    };
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let mut base = url.trim_end_matches('/').to_string();
+        if base.ends_with(".git") {
+            base.truncate(base.len() - 4);
+        }
+        let revision = if commit.is_empty() {
+            String::new()
+        } else {
+            let lower = base.to_ascii_lowercase();
+            if lower.contains("gitlab.") {
+                format!("{base}/-/commit/{commit}")
+            } else if lower.contains("github.") || lower.contains("codeberg.") {
+                format!("{base}/commit/{commit}")
+            } else {
+                String::new()
+            }
+        };
+        return (base, revision);
+    }
+    if repo.starts_with('/') || repo_type.eq_ignore_ascii_case("git") {
+        return (String::new(), String::new());
+    }
+    let prefix = if repo_type.eq_ignore_ascii_case("dataset") {
+        "https://huggingface.co/datasets/"
+    } else {
+        "https://huggingface.co/"
+    };
+    let source = format!("{prefix}{}", repo.trim_end_matches('/'));
+    let revision = if commit.is_empty() {
+        String::new()
+    } else {
+        format!("{source}/tree/{commit}")
+    };
+    (source, revision)
+}
+
 impl Lock {
     pub fn load(root: &Path, id: &str) -> Result<Option<Self>> {
         if !safe_id(id) {
@@ -565,6 +635,16 @@ impl Lock {
         if self.total_bytes == 0 {
             self.total_bytes = self.files.iter().map(|file| file.size).sum();
         }
+        if self.source_url.is_empty() || self.source_revision_url.is_empty() {
+            let (source_url, source_revision_url) =
+                source_links(&self.repo, &self.repo_type, &self.commit);
+            if self.source_url.is_empty() {
+                self.source_url = source_url;
+            }
+            if self.source_revision_url.is_empty() {
+                self.source_revision_url = source_revision_url;
+            }
+        }
         let meta = root.join("00_meta");
         for dir in ["locks", "checksums", "selections", "logs"] {
             std::fs::create_dir_all(meta.join(dir))
@@ -605,6 +685,8 @@ impl Lock {
             "repo": self.repo,
             "repo_type": self.repo_type,
             "commit": self.commit,
+            "source_url": self.source_url,
+            "source_revision_url": self.source_revision_url,
             "target": self.target,
             "total_bytes": self.total_bytes,
             "files": self.files.len(),
@@ -778,6 +860,62 @@ mod tests {
     }
 
     #[test]
+    fn derives_source_links_for_hugging_face_and_git() {
+        assert_eq!(
+            source_links("meta-llama/Llama-3", "model", "abc123"),
+            (
+                "https://huggingface.co/meta-llama/Llama-3".to_string(),
+                "https://huggingface.co/meta-llama/Llama-3/tree/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("allenai/ai2_arc", "dataset", "abc123"),
+            (
+                "https://huggingface.co/datasets/allenai/ai2_arc".to_string(),
+                "https://huggingface.co/datasets/allenai/ai2_arc/tree/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("https://github.com/ggml-org/llama.cpp.git", "git", "abc123"),
+            (
+                "https://github.com/ggml-org/llama.cpp".to_string(),
+                "https://github.com/ggml-org/llama.cpp/commit/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("git@gitlab.com:group/app.git", "git", "abc123"),
+            (
+                "https://gitlab.com/group/app".to_string(),
+                "https://gitlab.com/group/app/-/commit/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links(r"C:\models\demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("D:/models/demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("~/models/demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("relative/path", "git", "abc"),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
     fn old_locks_without_repository_metadata_still_parse() {
         let raw = r#"{
             "id": "x",
@@ -802,6 +940,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/demo".to_string(),
             total_bytes: 3,
             files: vec![FileEntry {
@@ -831,9 +971,17 @@ mod tests {
         assert_eq!(meta.gated, serde_json::json!("auto"));
         assert_eq!(meta.used_storage, 42);
         assert_eq!(meta.documentation, vec!["README.md"]);
+        assert_eq!(loaded.source_url, "https://huggingface.co/demo/repo");
+        assert_eq!(
+            loaded.source_revision_url,
+            "https://huggingface.co/demo/repo/tree/abc123"
+        );
         let provenance = std::fs::read_to_string(root.join("00_meta/provenance.jsonl")).unwrap();
         assert!(provenance.contains("\"license\":\"apache-2.0\""));
         assert!(provenance.contains("\"license_source\":\"huggingface-card\""));
+        assert!(provenance.contains("\"source_url\":\"https://huggingface.co/demo/repo\""));
+        assert!(provenance
+            .contains("\"source_revision_url\":\"https://huggingface.co/demo/repo/tree/abc123\""));
     }
 
     #[test]
@@ -846,6 +994,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/demo".to_string(),
             total_bytes: 3,
             files: vec![FileEntry {
