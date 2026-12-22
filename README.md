@@ -543,6 +543,7 @@ installer remain on the roadmap.
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
+| [specs/versioned-registry/](specs/versioned-registry/README.md) | Planned versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
@@ -567,6 +568,15 @@ volume filter in the public catalog. The **0.4.0** line added volume management,
 the global sharing switch (off by default) and the review-first Add & download
 flow.
 
+The next planned program is a **versioned, pull-only local registry** between
+upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
+aliases, an Ollama source with the complete bundle, a runner client that writes
+the local Ollama store, volume mirroring and state backup, git history and paper
+metadata. It is additive: the current manifest, locks, item APIs and public file
+routes keep working. The design and phased plan are in
+[`specs/versioned-registry/`](specs/versioned-registry/README.md); no part of it
+is implemented in the current release.
+
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
@@ -579,15 +589,20 @@ soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. Ollama bundle import from local blobs and manifests.
-2. Multi-location deduplication by SHA-256, with one catalog entry and several
+1. The versioned registry program: artifact/release/blob/alias descriptors,
+   retention and garbage collection.
+2. An Ollama registry source, complete bundle import and a runner pull client
+   that materializes the local Ollama store.
+3. Volume mirroring and automated state backup.
+4. Git history, LFS and submodules; paper and engine artifact metadata.
+5. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-3. A Windows service installer and Docker images. The Windows path is
+6. A Windows service installer and Docker images. The Windows path is
    portable-only; the Linux/Raspberry Pi systemd packaging is included in this
    release. See [packaging/windows/README.md](packaging/windows/README.md).
-4. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
+7. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
    descriptor, trust policy, verification before use and quarantine.
-5. A supported public sharing plane. The sharing runtime exists and is opt-in,
+8. A supported public sharing plane. The sharing runtime exists and is opt-in,
    per-item and disabled by default, but it is not release-supported for
    untrusted peers until the Trust layer is complete.
 

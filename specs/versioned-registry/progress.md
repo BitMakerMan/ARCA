@@ -1,0 +1,119 @@
+# Progress
+
+## Status
+
+| Session | Status | Notes |
+|---|---|---|
+| S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
+| S1 — Release layer and compatibility | Not started | Next implementation session. |
+| S2 — Blob store, materialization, retention | Not started | Depends on S1. |
+| S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
+| S4 — Runner client and Ollama store | Not started | Depends on S3. |
+| S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
+| S6 — Git history, LFS, submodules | Not started | Depends on S1/S2. |
+| S7 — Papers and catalog filters | Not started | Depends on S1. |
+| S8 — Trust, ACL, observability | Not started | Last; reuses the existing Trust plan. |
+
+## Study baseline (2026-12-22)
+
+Read and cross-checked:
+
+- `src/archive.rs` — manifest, item, lock, file entries, source links, repo
+  metadata, piece fields.
+- `src/config.rs` — volumes, `read_only`, one item one volume, startup reload.
+- `src/engine.rs` — HF download, Range/resume, SHA-256, lock last, `--update`,
+  shallow git clone/reset.
+- `src/import.rs` — adopt/copy/move/hardlink, hashing, dedup, quarantine,
+  inherited provenance.
+- `src/index.rs` — item view, old-lock fallback, volume preference.
+- `src/server.rs` — public routes, file serving, HF-compatible subset, auth.
+- `src/jobs.rs` — persistent queue, pause/resume, native engine jobs.
+- `src/admin.rs` — admin routes, manifest/job/docs/volumes/settings surfaces.
+- `src/docs.rs` — proposal-first documentation and duplicate prevention.
+- `src/sharing/policy.rs`, `docs/SHARING.md` — licence/gated/redistributable
+  policy.
+- `src/control.rs` — providers, tasks, HF settings, docs settings, local import
+  sources.
+- `README.md`, `PLAN.md`, `docs/API.md`, `docs/CONFIGURATION.md` — published
+  contracts and roadmap.
+- `specs/sharing-hardening/` — documentation and session conventions.
+
+Key findings:
+
+1. The archive has one current lock per item; `--update` replaces the target.
+2. There is no artifact/release/blob/alias model and no content-addressed store.
+3. Git is shallow and destructive on update; LFS/submodules are not handled.
+4. Ollama is only an LLM provider, not a model source; no runner client exists.
+5. There is no mirror or state-backup feature.
+6. The public API, HF compatibility, `/files`, one-volume rule and licence
+   policy are compatibility contracts that must not be broken.
+7. The current queue and docs pipeline can host the new jobs without a second
+   execution model.
+
+## Decisions taken in this specification
+
+| ID | Decision |
+|---|---|
+| D1 | Pull-only; Arca never pushes to runners. |
+| D2 | No inference or training inside Arca. |
+| D3 | Public read-only, admin separate. |
+| D4 | Artifact → Release → Blob → Alias. |
+| D5 | Additive release layer; schema 1 stays readable. |
+| D6 | One item, one volume; multi-location releases later. |
+| D7 | No remote mount for inference. |
+| D8 | Mirror is availability, not backup. |
+| D9 | State is part of the backup contract. |
+| D10 | Licence/gated/redistributable gate distribution and mirroring. |
+| D11 | SHA-256 is integrity, not trust. |
+| D12 | Ollama bundle is complete, not just the GGUF. |
+| D13 | Runner client first; OCI endpoint optional. |
+| D14 | Git needs history/LFS/submodules, not shallow reset. |
+| D15 | Papers metadata-first; paywalled PDFs link-only. |
+| D16 | Source host allowlist; no SSRF. |
+| D17 | Separate source/format/runtime/quantization/parameter filters. |
+| D18 | Reference-counted, previewed GC; no pinned deletion. |
+| D19 | Destructive actions have preview, confirmation and audit. |
+| D20 | Regression coverage; production requires explicit authorization. |
+
+## Open questions
+
+1. **Descriptor location:** per-volume `00_meta/releases` (recommended, travels
+   with content) or `state/` (easier to back up, but splits identity from data).
+2. **Release ID for imports/manual items:** SHA-256 of a canonical file list
+   (recommended) or a random ID plus metadata.
+3. **Snapshot default:** hardlink snapshot on update (recommended for ext4/NTFS)
+   or no snapshot until the blob store exists.
+4. **Blob store before Ollama:** recommended, to avoid duplicating layers; confirm
+   the first milestone still delivers an Ollama prototype if needed.
+5. **Mirror granularity:** whole volume first (recommended) or item-level first.
+6. **Mirror delete policy:** never by default (recommended) or an explicit
+   `delete = true` with confirmation.
+7. **State backup encryption:** rely on the OS/backup tool (recommended for the
+   first slice) or add application-level encryption.
+8. **Ollama namespace:** `arca/<model>:<tag>` (recommended) and store path
+   `registry.ollama.ai/arca/...`; confirm against the installed Ollama version.
+9. **Git depth:** full mirror under a size threshold, partial clone above it; the
+   threshold and LFS policy need a decision.
+10. **Paper storage:** link-only by default; who confirms open-access rights and
+    how the confirmation is audited.
+11. **Cross-volume dedup:** metadata-only (recommended) or copy-on-mirror; never
+    claim shared bytes across filesystems.
+12. **Runner protocol name:** `arcad runner pull` versus a separate
+    `arca-runner` binary; both can share the same library.
+
+## Verification log
+
+- 2026-12-22: documentation-only study. No build, test, production write,
+  restart or deployment was performed for this program.
+- Existing repository state at study time: branch
+  `qa/0.6.x-e2e-20261221`, commit `e4a1039`, clean except untracked
+  `NEXT_STEPS.md`.
+- Production has an active download; do not interrupt it. Deployment remains
+  blocked until the download finishes and the user authorizes it.
+
+## Next step
+
+Start S1: release descriptor, alias, index derivation and read-only backfill.
+Before writing code, read `context.md`, `target-architecture.md` sections 2–4 and
+13, and the compatibility tests in `src/archive.rs`, `src/index.rs` and
+`src/server.rs`.
