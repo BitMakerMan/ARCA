@@ -849,6 +849,7 @@ select:focus {
 .badge.fmt { font-family: var(--mono); letter-spacing: 0; text-transform: lowercase; color: var(--dim); }
 .badge.sharing { border-color: rgba(45, 212, 191, 0.28); background: rgba(45, 212, 191, 0.08); color: var(--accent); }
 .badge.sharing.live { border-color: rgba(96, 165, 250, 0.3); background: var(--blue-soft); color: var(--blue); }
+.badge.docs { border-color: rgba(167, 139, 250, 0.3); background: var(--violet-soft); color: var(--violet); letter-spacing: 0.04em; }
 
 .card-head h3 {
   font-family: var(--mono);
@@ -2660,6 +2661,12 @@ select:focus {
   overflow-wrap: anywhere;
 }
 .detail-doc-summary { color: var(--text-soft); font-size: 12.5px; }
+.doc-section { margin-top: 12px; }
+.doc-section h4 { margin: 0 0 4px; color: var(--dim); font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.doc-section p { margin: 0; color: var(--text-soft); font-size: 12.5px; line-height: 1.55; }
+.doc-section ul { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 12.5px; line-height: 1.55; }
+.doc-section li { margin: 2px 0; }
+.doc-meta { margin: 10px 0 4px; }
 .doc-details { margin-top: 12px; }
 .doc-details summary { cursor: pointer; color: var(--accent); font-size: 11.5px; }
 .doc-details .markdown-view { margin-top: 10px; max-height: 45vh; }

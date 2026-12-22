@@ -866,6 +866,14 @@ window.ARCA_I18N = {
     "Languages": "Lingue",
     "Documentation languages": "Lingue della documentazione",
     "Italian": "Italiano",
+    "Highlights": "Punti salienti",
+    "Use cases": "Casi d'uso",
+    "Hardware": "Requisiti hardware",
+    "Approved": "Approvata",
+    "Latest documentation job:": "Ultimo job di documentazione:",
+    "Documentation errors": "Errori di documentazione",
+    "Documentation proposals ready": "Proposte di documentazione pronte",
+    "Review the pending proposal": "Rivedi la proposta in attesa",
 
     /* Import, browsing, scan, sources */
     "Calculating folder size from metadata...": "Calcolo della dimensione della cartella dai metadati...",

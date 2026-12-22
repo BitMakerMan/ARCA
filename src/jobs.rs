@@ -1614,6 +1614,9 @@ impl JobManager {
         if final_result.is_none() {
             final_result = Some(json!({ "error": final_message }));
         }
+        if let Some(message) = docs_partial_message(&job.kind, final_result.as_ref()) {
+            final_message = message;
+        }
         self.update(id, |entry| {
             if entry.status == JobStatus::Paused || entry.status == JobStatus::Cancelled {
                 return;
@@ -1823,6 +1826,25 @@ fn kill_pid(pid: u32) {
     }
 }
 
+/// A documentation job can finish with some proposals and some per-item
+/// errors. The status stays `Done`, but the message must not hide the errors.
+fn docs_partial_message(kind: &str, result: Option<&Value>) -> Option<String> {
+    if kind != "docs" {
+        return None;
+    }
+    let result = result?;
+    let errors = result
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|values| values.len())
+        .unwrap_or(0);
+    if errors == 0 {
+        return None;
+    }
+    let generated = result.get("generated").and_then(Value::as_u64).unwrap_or(0);
+    Some(format!("generated {generated} proposals, {errors} errors"))
+}
+
 fn docs_variants_in(jobs: &[Job], exclude: Option<&str>) -> HashSet<(String, String)> {
     let mut variants = HashSet::new();
     for job in jobs.iter().filter(|job| {
@@ -1879,6 +1901,29 @@ mod tests {
             progress: None,
             result: None,
         }
+    }
+
+    #[test]
+    fn docs_partial_result_reports_generated_and_errors() {
+        assert_eq!(
+            docs_partial_message(
+                "docs",
+                Some(&json!({ "generated": 3, "errors": ["a", "b"] }))
+            ),
+            Some("generated 3 proposals, 2 errors".to_string())
+        );
+        assert_eq!(
+            docs_partial_message("docs", Some(&json!({ "generated": 3 }))),
+            None
+        );
+        assert_eq!(
+            docs_partial_message(
+                "download",
+                Some(&json!({ "generated": 0, "errors": ["x"] }))
+            ),
+            None
+        );
+        assert_eq!(docs_partial_message("docs", None), None);
     }
 
     #[test]

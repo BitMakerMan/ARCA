@@ -1217,6 +1217,31 @@ pub fn get_doc_in(config: &Config, item_id: &str, requested: &str) -> Option<Val
     None
 }
 
+/// Compact metadata for catalog cards and the item detail panel. The markdown
+/// body and the fact pack stay out of `/api/catalog`: they are large and the
+/// full card is already served by `/api/docs/{id}`.
+pub fn catalog_metadata(config: &Config, item_id: &str, requested: &str) -> Option<Value> {
+    let doc = get_doc_in(config, item_id, requested)?;
+    let field = |name: &str| doc.get(name).cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "lang": field("lang"),
+        "lang_requested": field("lang_requested"),
+        "lang_fallback": field("lang_fallback"),
+        "available_langs": field("available_langs"),
+        "approved_at": field("approved_at"),
+        "summary": field("summary"),
+        "description": field("description"),
+        "highlights": field("highlights"),
+        "use_cases": field("use_cases"),
+        "tags": field("tags"),
+        "category": field("category"),
+        "role": field("role"),
+        "family": field("family"),
+        "hardware": field("hardware"),
+        "warnings": field("warnings"),
+    }))
+}
+
 pub fn list_docs(config: &Config, archive: &ArchiveIndex) -> Vec<Value> {
     let dir = docs_dir(config);
     let current = |item: &Item| signature(item);
@@ -1710,6 +1735,72 @@ mod tests {
         assert!(dir.join("docs.json").exists());
         assert!(dir.join("docs.it.json").exists());
         assert!(!dir.join("docs.en.json").exists());
+        cleanup(&config);
+    }
+
+    #[test]
+    fn catalog_metadata_is_compact_and_follows_the_requested_language() {
+        let config = temp_config("catalog-meta");
+        let dir = docs_dir(&config).join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("docs.json"),
+            json!({
+                "schema": 2,
+                "lang": "en",
+                "item_id": "demo",
+                "approved_at": "2026-01-01T00:00:00Z",
+                "summary": "English summary",
+                "description": "English description",
+                "tags": ["demo"],
+                "category": "text",
+                "role": "chat",
+                "family": "demo",
+                "highlights": ["fast"],
+                "use_cases": ["chatting"],
+                "hardware": "8 GB",
+                "warnings": [],
+                "markdown": "# demo",
+                "facts": { "id": "demo" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("docs.it.json"),
+            json!({
+                "schema": 2,
+                "lang": "it",
+                "item_id": "demo",
+                "approved_at": "2026-01-02T00:00:00Z",
+                "summary": "Riassunto italiano",
+                "description": "Descrizione",
+                "tags": ["demo", "italiano"],
+                "category": "testo",
+                "role": "chat",
+                "family": "demo",
+                "highlights": [],
+                "use_cases": [],
+                "hardware": "",
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let italian = catalog_metadata(&config, "demo", "it").unwrap();
+        assert_eq!(italian["lang"], "it");
+        assert_eq!(italian["lang_fallback"], false);
+        assert_eq!(italian["summary"], "Riassunto italiano");
+        assert_eq!(italian["available_langs"], json!(["en", "it"]));
+        assert!(italian.get("markdown").is_none());
+        assert!(italian.get("facts").is_none());
+
+        let fallback = catalog_metadata(&config, "demo", "fr").unwrap();
+        assert_eq!(fallback["lang"], "en");
+        assert_eq!(fallback["lang_fallback"], true);
+
+        assert!(catalog_metadata(&config, "missing", "en").is_none());
         cleanup(&config);
     }
 

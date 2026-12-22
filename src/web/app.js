@@ -505,7 +505,7 @@
      ------------------------------------------------------------------------ */
 
   async function loadCatalog() {
-    const data = await api("/api/catalog");
+    const data = await api("/api/catalog?lang=" + encodeURIComponent(lang));
     state.items = Array.isArray(data.items) ? data.items : [];
     state.volumes = Array.isArray(data.volumes) ? data.volumes : [];
     state.totals = data.totals || {};
@@ -736,6 +736,7 @@
       if (state.status === "planned" && item.complete) return false;
 
       if (q) {
+        const docs = item.docs || {};
         const haystack = [
           item.id,
           item.family,
@@ -749,6 +750,14 @@
           item.volume,
           item.target,
           (item.tags || []).join(" "),
+          docs.summary,
+          docs.description,
+          docs.role,
+          docs.category,
+          docs.family,
+          (docs.tags || []).join(" "),
+          (docs.highlights || []).join(" "),
+          (docs.use_cases || []).join(" "),
         ]
           .join(" ")
           .toLocaleLowerCase("en");
@@ -840,13 +849,40 @@
       esc(label) + "</span>";
   }
 
+  function docsBadgeHTML(item) {
+    const docs = item.docs;
+    if (!docs || !docs.lang) return "";
+    const label = String(docs.lang).toUpperCase();
+    const language = docs.lang === "it" ? t("Italian") : t("English");
+    const title = t("Documentation") + " · " + language +
+      (docs.lang_fallback ? " (" + t("fallback") + ")" : "");
+    return '<span class="badge docs" title="' + esc(title) + '" data-no-i18n>' +
+      esc(t("docs") + " · " + label) + "</span>";
+  }
+
+  function itemTags(item) {
+    const docs = item.docs && Array.isArray(item.docs.tags) ? item.docs.tags : [];
+    const own = Array.isArray(item.tags) ? item.tags : [];
+    const out = [];
+    docs.concat(own).forEach(function (tag) {
+      const value = String(tag == null ? "" : tag).trim();
+      if (value && out.indexOf(value) === -1) out.push(value);
+    });
+    return out;
+  }
+
   function cardHTML(item) {
     const ready = !!item.complete;
-    const tags = (item.tags || []).slice(0, 3);
+    const tags = itemTags(item).slice(0, 3);
     const category = categoryLabel(item.category);
     const tier = item.tier || "";
     const kind = item.kind || "";
     const format = item.format || "";
+    const docs = item.docs || null;
+    const summary = docs && (docs.summary || docs.description)
+      ? String(docs.summary || docs.description).trim()
+      : "";
+    const description = summary || item.role || "No description.";
 
     return (
       '<a class="card ' + (ready ? "is-ready" : "is-planned") + '" href="#item/' +
@@ -860,11 +896,12 @@
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
       (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
       (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
+      docsBadgeHTML(item) +
       sharingBadgeHTML(item.id) +
       "</div>" +
       '<div class="card-head"><h3 data-no-i18n>' + esc(item.id) + "</h3>" +
       '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
-      '<p class="role"' + (item.role ? " data-no-i18n" : "") + ">" + esc(item.role || "No description.") + "</p>" +
+      '<p class="role"' + (summary || item.role ? " data-no-i18n" : "") + ">" + esc(description) + "</p>" +
       '<div class="card-tags">' +
       (tags.length
         ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
@@ -1122,7 +1159,7 @@
     detailBody.scrollTop = 0;
 
     try {
-      const item = await api("/api/items/" + encodeURIComponent(id));
+      const item = await api("/api/items/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
       if (seq !== detailSeq) return;
       renderDetail(item);
     } catch (err) {
@@ -1303,23 +1340,85 @@
     }
   }
 
+  function docLangBadgesHTML(doc) {
+    const shown = String(doc.lang || "en").toUpperCase();
+    const available = Array.isArray(doc.available_langs) ? doc.available_langs : [];
+    return '<span class="admin-badge ok">' + esc(shown) + "</span>" +
+      (doc.lang_fallback
+        ? ' <span class="admin-badge warn">' + esc(t("fallback")) + "</span>"
+        : "") +
+      (available.length
+        ? ' <span class="admin-muted" data-no-i18n>' + esc(available.map(function (code) {
+            return String(code).toUpperCase();
+          }).join(" · ")) + "</span>"
+        : "");
+  }
+
+  function docListHTML(title, values) {
+    const list = Array.isArray(values)
+      ? values.map(function (value) { return String(value || "").trim(); }).filter(function (value) { return !!value; })
+      : [];
+    if (!list.length) return "";
+    return '<div class="doc-section"><h4>' + esc(t(title)) + "</h4><ul>" +
+      list.map(function (value) { return "<li data-no-i18n>" + esc(value) + "</li>"; }).join("") +
+      "</ul></div>";
+  }
+
+  function docsPanelHTML(doc, options) {
+    const full = !!(options && options.full);
+    const meta = [];
+    if (doc.category) meta.push([t("Category"), doc.category]);
+    if (doc.role) meta.push([t("Role"), doc.role]);
+    if (doc.family) meta.push([t("Family"), doc.family]);
+    if (doc.hardware) meta.push([t("Hardware"), doc.hardware]);
+    if (full && doc.approved_at) meta.push([t("Approved"), fmtDate(doc.approved_at)]);
+    const metaHTML = meta.length
+      ? '<dl class="meta-list doc-meta">' + meta.map(function (pair) {
+          return "<div><dt>" + esc(pair[0]) + "</dt><dd data-no-i18n>" + esc(pair[1]) + "</dd></div>";
+        }).join("") + "</dl>"
+      : "";
+    const tags = Array.isArray(doc.tags) ? doc.tags : [];
+    const warnings = Array.isArray(doc.warnings) ? doc.warnings : [];
+    return '<section class="panel detail-panel detail-docs">' +
+      '<div class="panel-head"><h3>' + esc(t("Documentation")) + "</h3>" +
+      '<span class="panel-note">' + docLangBadgesHTML(doc) + "</span></div>" +
+      (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
+      metaHTML +
+      (doc.description ? '<div class="doc-section"><h4>' + esc(t("Description")) + "</h4>" +
+        '<p data-no-i18n>' + esc(doc.description) + "</p></div>" : "") +
+      docListHTML("Highlights", doc.highlights) +
+      docListHTML("Use cases", doc.use_cases) +
+      (warnings.length
+        ? '<div class="doc-section"><h4>' + esc(t("Warnings")) + "</h4>" +
+          warnings.map(function (value) {
+            return '<p class="warning" data-no-i18n>' + esc(value) + "</p>";
+          }).join("") + "</div>"
+        : "") +
+      (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) {
+        return '<span class="tag">' + esc(tag) + "</span>";
+      }).join("") + "</div>" : "") +
+      (full
+        ? '<details class="doc-details"><summary>' + esc(t("Read the full card")) +
+          "</summary><pre class=\"markdown-view\">" + esc(doc.markdown || "") + "</pre></details>"
+        : "") +
+      "</section>";
+  }
+
   async function loadDetailDoc(id) {
+    if (currentDetailId !== id) return;
+    const slot = $("#detailDocsSlot");
+    const item = state.items.find(function (entry) { return entry.id === id; });
+    if (slot && item && item.docs) {
+      slot.innerHTML = docsPanelHTML(item.docs, { full: false });
+    }
     try {
       const doc = await api("/api/docs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
       if (currentDetailId !== id) return;
-      const slot = $("#detailDocsSlot");
-      if (!slot) return;
-      const tags = Array.isArray(doc.tags) ? doc.tags : [];
-      slot.innerHTML = '<section class="panel detail-panel detail-docs">' +
-        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note" data-no-i18n>' +
-        esc((doc.provider || "") + " / " + (doc.model || "")) + "</span></div>" +
-        (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
-        (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("") + "</div>" : "") +
-        '<details class="doc-details"><summary>Read the full card</summary><pre class="markdown-view">' +
-        esc(doc.markdown || "") + "</pre></details>" +
-        "</section>";
+      const current = $("#detailDocsSlot");
+      if (!current) return;
+      current.innerHTML = docsPanelHTML(doc, { full: true });
     } catch (err) {
-      /* no documentation published: stay silent */
+      /* no documentation published: keep the compact card from the catalog */
     }
   }
 
@@ -9759,6 +9858,9 @@
       }],
       [/^([\d.,]+) active filters?$/, function (m) { return m[1] + (m[1] === "1" ? " filtro attivo" : " filtri attivi"); }],
       [/^([\d.,]+)% complete$/, function (m) { return m[1] + "% completato"; }],
+      [/^([\d.,]+) of ([\d.,]+) complete$/, function (m) {
+        return m[1] + " di " + m[2] + " completati";
+      }],
       [/^updated ([\s\S]+)$/, function (m) { return "aggiornato " + m[1]; }],
       [/^Open (.+)$/, function (m) { return "Apri " + m[1]; }],
       [/^Download (.+)$/, function (m) { return "Scarica " + m[1]; }],
@@ -9823,6 +9925,16 @@
       }],
       [/^([\d.,]+) connected · ([\d.,]+) connecting$/, function (m) {
         return m[1] + " connessi · " + m[2] + " in connessione";
+      }],
+      [/^Review (.+)$/, function (m) { return "Rivedi " + m[1]; }],
+      [/^Documentation finished with ([\d.,]+) errors?$/, function (m) {
+        return "Documentazione completata con " + m[1] + (m[1] === "1" ? " errore" : " errori");
+      }],
+      [/^Documentation failed: ([\s\S]+)$/, function (m) {
+        return "Documentazione non riuscita: " + m[1];
+      }],
+      [/^generated ([\d.,]+) proposals, ([\d.,]+) errors$/, function (m) {
+        return "generate " + m[1] + " proposte, " + m[2] + " errori";
       }],
     ];
     for (let i = 0; i < rules.length; i++) {
@@ -10008,7 +10120,13 @@
       renderCatalog();
       renderVolumes();
       renderCockpit();
+      // Documentation summaries depend on the reader language, so refresh the
+      // catalog data instead of only retranslating the existing DOM.
+      loadCatalog().catch(function () {
+        /* keep the current catalog when the refresh fails */
+      });
     }
+    if (currentDetailId && dialog.open) loadDetailDoc(currentDetailId);
     if (admin.ready) renderAdmin();
   }
 
