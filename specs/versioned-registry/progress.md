@@ -5,8 +5,8 @@
 | Session | Status | Notes |
 |---|---|---|
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
-| S1 — Release layer and compatibility | Not started | Next implementation session. |
-| S2 — Blob store, materialization, retention | Not started | Depends on S1. |
+| S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
+| S2 - Blob store, materialization, retention | Next | Depends on S1. |
 | S3 — Ollama source and complete bundle | Not started | Depends on S1; benefits from S2. |
 | S4 — Runner client and Ollama store | Not started | Depends on S3. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
@@ -103,6 +103,12 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-22: S1 implemented. `cargo test --all-targets` passed, `cargo clippy
+  --all-targets -- -D warnings` passed, and `node --check` passed on the web
+  scripts. New coverage: deterministic release IDs, synthetic old-lock release,
+  descriptor/lock mismatch, alias resolution, update metadata-only marking,
+  read-only backfill refusal, writable backfill and audit, cross-volume alias
+  conflict, index derivation without writing.
 - 2026-12-22: documentation-only study. No build, test, production write,
   restart or deployment was performed for this program.
 - Existing repository state at study time: branch
@@ -113,7 +119,6 @@ Key findings:
 
 ## Next step
 
-Start S1: release descriptor, alias, index derivation and read-only backfill.
-Before writing code, read `context.md`, `target-architecture.md` sections 2–4 and
-13, and the compatibility tests in `src/archive.rs`, `src/index.rs` and
-`src/server.rs`.
+Start S2: blob store, materialization, retention and previewed GC. Read
+`target-architecture.md` sections 3, 5 and 6, and the release code in
+`src/release.rs`.

@@ -16,6 +16,7 @@ mod jobs;
 mod llm;
 mod metainfo;
 mod planning;
+mod release;
 mod scan;
 mod server;
 mod settings;

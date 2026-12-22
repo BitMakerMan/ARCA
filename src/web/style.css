@@ -1537,6 +1537,40 @@ select:focus {
 .detail-side .meta-list dd { font-size: 10.5px; }
 .detail-side .meta-list dd code { font-size: 9.5px; }
 
+.detail-releases .release-current { margin-bottom: 10px; }
+.detail-releases .release-current dd { max-width: 72%; }
+.detail-releases .release-aliases { margin: 4px 0 10px; }
+.detail-releases .release-aliases h4 {
+  margin: 0 0 6px;
+  color: var(--dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.release-state {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.release-state.ok { color: var(--green); }
+.release-state.meta { color: var(--amber); }
+.release-list { display: grid; gap: 6px; margin-top: 8px; }
+.release-row {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(8, 14, 20, 0.45);
+}
+.release-row.current { border-color: rgba(74, 222, 128, 0.28); }
+.release-row-id { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.release-row-id code { font-size: 10px; overflow-wrap: anywhere; }
+.release-row-meta { margin-top: 3px; color: var(--dim); font-size: 10px; }
+.release-backfill-result { margin-top: 10px; }
+.release-backfill-list { margin: 8px 0 0; padding-left: 18px; color: var(--dim); font-size: 11px; }
+.release-backfill-list li { margin: 3px 0; }
+
 .license-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .license-badge {
   display: inline-flex;

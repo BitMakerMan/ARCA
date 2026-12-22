@@ -123,7 +123,18 @@ An item has these fields:
 | `target` | Path relative to the volume root. |
 | `size_bytes`, `size_gb`, `file_count` | Known or declared size information. |
 | `complete` | Whether the item has a lock. |
+| `release` | Current immutable release summary derived from the lock: `release`, `source_type`, `source_url`, `revision`, `created_at`, `total_bytes`, `file_count`, `available`, `materialization`, `target`, `current`, `synthetic`. Omitted when the item has no lock. |
+| `releases` | Release history found on the configured volumes, newest first. |
+| `aliases` | Mutable aliases such as `latest` or the requested revision. |
+| `release_warning` | Descriptor/lock mismatch, unavailable content, or an alias conflict between volumes. |
 | `files` | File entries: `path`, `size`, `sha256`. Empty unless `full=true`. |
+
+A release descriptor is written under `00_meta/releases/<artifact>/<release>.json`
+after the lock, with aliases under `00_meta/aliases/<artifact>.json`. Both are
+additive sidecars: old archives without them still index every complete item. In
+that case the API reports a `synthetic` release derived from the lock, and the
+admin backfill can persist it. The descriptor never replaces the lock as proof
+that the files are complete.
 
 ```powershell
 curl.exe http://127.0.0.1:8080/api/catalog
@@ -280,6 +291,7 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/proposals/{id}/approve` | Approve and publish a proposal. |
 | `POST` | `/proposals/{id}/reject` | Reject a proposal. |
 | `POST` | `/index` | Rebuild the index immediately. |
+| `POST` | `/releases/backfill` | Preview or apply immutable release descriptors for existing locks. Body `{"apply":false,"volume":"main"}`; omit `volume` for all volumes. Preview never writes; apply refuses read-only volumes, writes an audit record on each writable volume, and rebuilds the index when something changed. |
 | `POST` | `/sources/scan` | Enqueue a read-only local source scan (default depth 12); an Arca archive also returns its manifest items. |
 | `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |

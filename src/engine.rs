@@ -615,6 +615,25 @@ pub async fn download(
         };
         match result {
             Ok(Some(lock)) => {
+                let meta = crate::release::ReleaseMeta::from_item_and_lock(item, &lock);
+                match crate::release::publish_lock(&root, &lock, &item.kind, &volume_id, &meta) {
+                    Ok(outcome) => {
+                        if outcome.descriptor_written {
+                            info!(
+                                item = %item.id,
+                                release = %outcome.descriptor.release,
+                                aliases = outcome.aliases_written,
+                                "release descriptor written"
+                            );
+                        }
+                        for warning in outcome.warnings {
+                            warn!(item = %item.id, "{warning}");
+                        }
+                    }
+                    Err(err) => {
+                        warn!(item = %item.id, "release descriptor not written: {err:#}");
+                    }
+                }
                 report.bytes += lock.total_bytes;
                 report.done += 1;
             }

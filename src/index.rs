@@ -82,6 +82,18 @@ pub struct Item {
     pub complete: bool,
     #[serde(default)]
     pub files: Vec<FileEntry>,
+    /// Current immutable release derived from the lock. Additive: old caches,
+    /// old clients and the public file routes keep working without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::release::ReleaseSummary>,
+    /// Release history found on the volumes, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<crate::release::ReleaseSummary>,
+    /// Mutable aliases (`latest`, requested revision, tag) for this artifact.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub release_warning: String,
     #[serde(skip)]
     pub order: usize,
 }
@@ -169,8 +181,10 @@ pub fn apply_curation(config: &Config, id: &str, update: CurationUpdate<'_>) -> 
 
 pub fn build(config: &Config) -> Result<ArchiveIndex> {
     let mut built: Vec<Vec<Item>> = Vec::new();
+    let mut release_sets: Vec<crate::release::ReleaseSet> = Vec::new();
 
     for volume in &config.volumes {
+        release_sets.push(crate::release::ReleaseSet::load(&volume.root));
         let manifest = Manifest::load(&volume.root)?;
         let mut locks = archive::Lock::load_all(&volume.root)?;
         let mut volume_items: Vec<Item> = Vec::new();
@@ -218,6 +232,10 @@ pub fn build(config: &Config) -> Result<ArchiveIndex> {
             .drain(..)
             .filter(|item| selected_volume.get(&item.id) == Some(&volume_index))
             .collect();
+        let mut volume_items = volume_items;
+        for item in &mut volume_items {
+            attach_release(&release_sets, volume_index, item);
+        }
         let complete = volume_items.iter().filter(|item| item.complete).count();
         volumes.push(VolumeInfo {
             id: volume.id.clone(),
@@ -306,6 +324,41 @@ pub fn human_bytes(n: u64) -> String {
     }
 }
 
+fn attach_release(sets: &[crate::release::ReleaseSet], volume_index: usize, item: &mut Item) {
+    if !item.complete {
+        return;
+    }
+    let source_type = crate::release::source_type_for(&item.kind, &item.repo_type, &item.repo);
+    let mut resolved = {
+        let view = crate::release::LockView {
+            volume: &item.volume,
+            artifact: &item.id,
+            kind: &item.kind,
+            source_type,
+            repo: &item.repo,
+            repo_type: &item.repo_type,
+            revision: &item.revision,
+            revision_requested: &item.revision_requested,
+            downloaded_at: &item.downloaded_at,
+            source_url: &item.source_url,
+            target: &item.target,
+            total_bytes: item.size_bytes,
+            files: &item.files,
+            complete: item.complete,
+        };
+        sets[volume_index].resolve(&view)
+    };
+    for (index, set) in sets.iter().enumerate() {
+        if index != volume_index {
+            set.merge_volume(&mut resolved, &item.id);
+        }
+    }
+    item.release = resolved.current;
+    item.releases = resolved.releases;
+    item.aliases = resolved.aliases;
+    item.release_warning = resolved.warning;
+}
+
 fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize) -> Item {
     let l = lock.as_ref();
     let target = l
@@ -380,6 +433,10 @@ fn from_manifest(volume: &str, m: ManifestItem, lock: Option<Lock>, order: usize
         file_count: files.len(),
         complete: l.is_some(),
         files,
+        release: None,
+        releases: Vec::new(),
+        aliases: BTreeMap::new(),
+        release_warning: String::new(),
         order,
     };
     let (source_url, source_revision_url) = item_source_links(&item);
@@ -466,6 +523,10 @@ fn from_lock(volume: &str, lock: Lock, order: usize) -> Item {
         file_count: files.len(),
         complete: true,
         files,
+        release: None,
+        releases: Vec::new(),
+        aliases: BTreeMap::new(),
+        release_warning: String::new(),
         order,
     }
 }
@@ -624,5 +685,56 @@ mod tests {
         assert_eq!(indexed.license, "apache-2.0");
         assert_eq!(indexed.license_source, "repository");
         assert_eq!(indexed.license_files, vec!["README.md".to_string()]);
+    }
+
+    #[test]
+    fn build_derives_a_release_for_an_old_lock_without_writing() {
+        let root =
+            std::env::temp_dir().join(format!("arca-index-release-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut manifest = Manifest::empty(&root, "Test");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "demo",
+                "kind": "model",
+                "repo": "org/demo",
+                "target": "01_modelli/demo",
+                "size_gb": 0.00000001
+            }))
+            .unwrap(),
+        );
+        manifest.save(&root).unwrap();
+        let mut lock: Lock = serde_json::from_value(serde_json::json!({
+            "id": "demo",
+            "repo": "org/demo",
+            "repo_type": "model",
+            "commit": "abc123",
+            "revision_requested": "main",
+            "downloaded_at": "2026-01-02T03:04:05+00:00",
+            "target": "01_modelli/demo",
+            "total_bytes": 3,
+            "files": [{"path": "README.md", "size": 3, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+        }))
+        .unwrap();
+        lock.write(&root).unwrap();
+
+        let config_path = root.join("arca.toml");
+        let root_toml = root.display().to_string().replace('\\', "/");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[admin]\nstate_dir = \"{root_toml}/state\"\n[[volumes]]\nid = \"main\"\nroot = \"{root_toml}\"\n"
+            ),
+        )
+        .unwrap();
+        let config = Config::load(&config_path).unwrap();
+        let index = build(&config).unwrap();
+        let item = index.items.iter().find(|item| item.id == "demo").unwrap();
+        let release = item.release.as_ref().expect("synthetic release");
+        assert_eq!(release.release, "abc123");
+        assert!(release.synthetic);
+        assert_eq!(item.aliases.get("latest"), Some(&"abc123".to_string()));
+        assert!(!root.join("00_meta").join("releases").exists());
     }
 }

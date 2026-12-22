@@ -1214,6 +1214,9 @@
       metaRow("Source", sourceCell) +
       metaRow("Revision", revisionCell) +
       metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revision) + "</code>" : "—") +
+      (item.release && item.release.release
+        ? metaRow("Release", '<code title="' + esc(item.release.release) + '">' + esc(item.release.release) + "</code>")
+        : "") +
       metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
       metaRow("Lock", lockPath ? '<code title="' + esc(lockPath) + '">' + esc(lockPath) + "</code>" : "—") +
       metaRow("API", '<a class="link-inline" href="' + esc(itemApiHref) + '" target="_blank" rel="noreferrer noopener">' +
@@ -1270,6 +1273,7 @@
       "</div>" +
       commandHTML(item) +
       "</section>" +
+      releasePanelHTML(item) +
       '<div id="detailDocsSlot"></div>' +
       "</div>" +
       '<aside class="detail-side">' +
@@ -1308,6 +1312,85 @@
     } catch (err) {
       /* no documentation published: stay silent */
     }
+  }
+
+  function releaseShort(value) {
+    const text = String(value || "");
+    return text.length > 22 ? text.slice(0, 20) + "…" : text;
+  }
+
+  function releaseStatus(release) {
+    return release && release.available ? "available" : "metadata only";
+  }
+
+  function releasePanelHTML(item) {
+    const current = item.release || null;
+    const releases = Array.isArray(item.releases) ? item.releases.slice() : [];
+    if (current && !releases.some(function (entry) { return entry.release === current.release; })) {
+      releases.unshift(current);
+    }
+    const aliases = item.aliases && typeof item.aliases === "object"
+      ? Object.keys(item.aliases).sort().map(function (name) {
+          return { name: name, release: String(item.aliases[name] || "") };
+        })
+      : [];
+    if (!current && !releases.length) {
+      return '<section class="panel detail-panel detail-releases">' +
+        '<div class="panel-head"><h3>Releases</h3></div>' +
+        '<p class="panel-caption">No release descriptor yet. A completed download writes one; the backfill under Settings &gt; Advanced can create it for existing items.</p>' +
+        "</section>";
+    }
+    const head = current || releases[0] || {};
+    const sourceUrl = externalHref(head.source_url);
+    const sourceCell = sourceUrl
+      ? '<a class="link-inline" href="' + esc(sourceUrl) + '" target="_blank" rel="noreferrer noopener">' +
+        esc(head.source_type || "source") + "</a>"
+      : esc(head.source_type || "—");
+    const details =
+      metaRow("Release", '<code title="' + esc(head.release || "") + '">' + esc(head.release || "—") + "</code>") +
+      metaRow("Source", sourceCell) +
+      metaRow("Revision", head.revision ? '<code title="' + esc(head.revision) + '">' + esc(releaseShort(head.revision)) + "</code>" : "—") +
+      metaRow("Date", esc(head.created_at ? fmtDate(head.created_at) : "—")) +
+      metaRow("Size", fmtBytes(head.total_bytes || 0)) +
+      metaRow("Files", fmtNum(head.file_count || 0)) +
+      metaRow("Availability", '<span class="release-state ' + (head.available ? "ok" : "meta") + '">' +
+        esc(releaseStatus(head)) + "</span>") +
+      metaRow("Mode", esc(head.synthetic ? "derived from lock" : (head.materialization || "target"))) +
+      (head.target ? metaRow("Path", '<code title="' + esc(head.target) + '">' + esc(head.target) + "</code>") : "");
+    const aliasHTML = aliases.length
+      ? '<div class="release-aliases"><h4>Aliases</h4><div class="tag-cloud">' +
+        aliases.map(function (alias) {
+          return '<span class="tag" title="' + esc(alias.release) + '">' + esc(alias.name) +
+            " → <code>" + esc(releaseShort(alias.release)) + "</code></span>";
+        }).join("") + "</div></div>"
+      : "";
+    const history = releases.length > 1
+      ? '<details class="doc-details release-history"><summary>' + esc(String(releases.length)) + " releases</summary>" +
+        '<div class="release-list">' + releases.map(function (release) {
+          return '<div class="release-row' + (release.current ? " current" : "") + '">' +
+            '<div class="release-row-id"><code title="' + esc(release.release || "") + '">' +
+            esc(releaseShort(release.release)) + "</code>" +
+            (release.current ? '<span class="badge">current</span>' : "") +
+            (release.synthetic ? '<span class="badge">derived</span>' : "") + "</div>" +
+            '<div class="release-row-meta">' + esc(release.created_at ? fmtDate(release.created_at) : "—") +
+            " · " + esc(fmtBytes(release.total_bytes || 0)) +
+            " · " + esc(releaseStatus(release)) +
+            " · " + esc(release.materialization || "target") + "</div>" +
+            "</div>";
+        }).join("") + "</div></details>"
+      : "";
+    const warning = item.release_warning
+      ? '<p class="warning" data-no-i18n>' + esc(item.release_warning) + "</p>"
+      : "";
+    const syntheticNote = head.synthetic
+      ? '<p class="panel-caption" data-no-i18n>Derived from the lock in memory. The next download or the admin backfill persists a descriptor.</p>'
+      : "";
+    return '<section class="panel detail-panel detail-releases">' +
+      '<div class="panel-head"><h3>Releases <span class="count">' + fmtNum(releases.length) + "</span></h3>" +
+      '<span class="panel-note">immutable versions</span></div>' +
+      '<dl class="meta-list release-current">' + details + "</dl>" +
+      aliasHTML + syntheticNote + warning + history +
+      "</section>";
   }
 
   function filesHTML(item, files) {
@@ -1962,6 +2045,12 @@
     if (target.closest("[data-sharing-settings-save]")) {
       event.preventDefault();
       saveSharingSettings();
+      return;
+    }
+    const releaseBackfill = target.closest("[data-release-backfill]");
+    if (releaseBackfill) {
+      event.preventDefault();
+      runReleaseBackfill(releaseBackfill.dataset.releaseBackfill === "apply");
       return;
     }
     if (target.closest("[data-sharing-settings-reload]")) {
@@ -5985,6 +6074,12 @@
       "</div>" +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save advanced settings</button>" +
       '<span class="form-note">Restart required after saving.</span></div></section></form>' +
+      '<section class="panel"><div class="panel-head"><h2>Release backfill</h2><span class="panel-note">additive sidecars</span></div>' +
+      '<p class="panel-caption">Derive an immutable release descriptor and aliases for every existing lock. The preview never writes. Apply writes only to writable volumes, marks old descriptors as metadata-only when a target was reused, and records an audit entry.</p>' +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-release-backfill="preview">Preview backfill</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-release-backfill="apply">Apply backfill</button>' +
+      "</div><div id=\"releaseBackfillResult\" class=\"release-backfill-result\"></div></section>" +
       '<section class="panel"><div class="panel-head"><h2>Sharing, discovery and reachability</h2><span class="panel-note">raw TOML - restart required</span></div>' +
       rawSharingHTML + "</section>" +
       '<section class="panel"><div class="panel-head"><h2>Read-only configuration</h2><span class="panel-note">secrets redacted</span></div>' +
@@ -6444,6 +6539,53 @@
     } finally {
       admin.settingsBusy = "";
       renderAdmin();
+    }
+  }
+
+  async function runReleaseBackfill(apply) {
+    const out = $("#releaseBackfillResult");
+    if (!out) return;
+    if (apply && !window.confirm("Write release descriptors and aliases on every writable volume?")) {
+      return;
+    }
+    out.innerHTML = '<p class="panel-caption">' +
+      (apply ? "Writing release descriptors…" : "Reading locks and existing descriptors…") + "</p>";
+    try {
+      const data = await adminApi("/api/admin/releases/backfill", {
+        method: "POST",
+        body: { apply: !!apply },
+      });
+      const totals = data.totals || {};
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const lines = volumes.map(function (report) {
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          (report.read_only ? '<span class="badge">read-only</span> ' : "") +
+          esc(String(report.eligible || 0)) + " locks · " +
+          esc(String(report.written || 0)) + " to write · " +
+          esc(String(report.existing || 0)) + " existing · " +
+          esc(String(report.repaired || 0)) + " repair" +
+          (report.skipped ? " · " + esc(String(report.skipped)) + " skipped" : "") +
+          " · " + esc(fmtBytes(report.content_bytes || 0)) + "</li>";
+      }).join("");
+      out.innerHTML =
+        '<div class="admin-line"><strong>Mode</strong><code>' + (data.apply ? "apply" : "preview") + "</code></div>" +
+        '<div class="admin-line"><strong>Volumes</strong><code>' + esc(String(totals.volumes || 0)) + "</code></div>" +
+        '<div class="admin-line"><strong>Locks</strong><code>' + esc(String(totals.eligible || 0)) + "</code></div>" +
+        '<div class="admin-line"><strong>Descriptors</strong><code>' + esc(String(totals.written || 0)) +
+          " to write · " + esc(String(totals.existing || 0)) + " existing · " +
+          esc(String(totals.repaired || 0)) + " repair</code></div>" +
+        (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+        (data.index ? '<p class="panel-caption">Index rebuilt: ' + esc(String(data.index.items || 0)) +
+          " items, " + esc(String(data.index.complete || 0)) + " complete.</p>" : "") +
+        (warnings.length
+          ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+          : '<p class="panel-caption">No warnings.</p>');
+      showToast(data.apply ? "Release backfill applied" : "Release backfill preview ready");
+      if (data.apply) await loadCatalog();
+    } catch (err) {
+      out.innerHTML = '<p class="warning" data-no-i18n>' +
+        esc((err && err.message) || "Release backfill failed") + "</p>";
     }
   }
 

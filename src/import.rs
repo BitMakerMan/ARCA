@@ -704,6 +704,36 @@ pub fn apply_import_with_progress(
         info_dict: None,
     };
     lock.write(&plan.root_path)?;
+    let materialization_mode = if plan.mode == ImportMode::Adopt {
+        "external"
+    } else {
+        "target"
+    };
+    let meta = crate::release::ReleaseMeta {
+        source_type: "import".to_string(),
+        format: crate::release::infer_format(&plan.kind, &plan.files),
+        quantization: crate::release::infer_quantization(&plan.files),
+        materialization_mode: materialization_mode.to_string(),
+        ..crate::release::ReleaseMeta::default()
+    };
+    match crate::release::publish_lock(&plan.root_path, &lock, &plan.kind, &plan.volume, &meta) {
+        Ok(outcome) => {
+            if outcome.descriptor_written {
+                tracing::info!(
+                    item = %plan.id,
+                    release = %outcome.descriptor.release,
+                    aliases = outcome.aliases_written,
+                    "release descriptor written"
+                );
+            }
+            for warning in outcome.warnings {
+                tracing::warn!(item = %plan.id, "{warning}");
+            }
+        }
+        Err(err) => {
+            tracing::warn!(item = %plan.id, "release descriptor not written: {err:#}");
+        }
+    }
     let lock_path = plan
         .root_path
         .join("00_meta")

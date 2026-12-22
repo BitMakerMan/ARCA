@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/proposals/{id}/approve", post(proposal_approve))
         .route("/proposals/{id}/reject", post(proposal_reject))
         .route("/index", post(index_rebuild))
+        .route("/releases/backfill", post(releases_backfill))
         .route("/sources/scan", post(source_scan))
         .route("/fs/list", post(fs_list))
         .route("/fs/usage", post(fs_usage))
@@ -1150,6 +1151,130 @@ async fn index_rebuild(State(state): State<AppState>) -> Response {
         })),
         Err(err) => internal(format!("index not updated: {err:#}")),
     }
+}
+
+async fn releases_backfill(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let volumes: Vec<&crate::config::VolumeConfig> = state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+        .collect();
+    if volumes.is_empty() {
+        return bad("no volume configured");
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    let mut totals = json!({
+        "volumes": 0,
+        "eligible": 0,
+        "written": 0,
+        "existing": 0,
+        "repaired": 0,
+        "skipped": 0,
+        "content_bytes": 0,
+    });
+    for volume in volumes {
+        match crate::release::backfill_volume(volume, apply) {
+            Ok(report) => {
+                if let Some(object) = totals.as_object_mut() {
+                    object.insert(
+                        "volumes".to_string(),
+                        json!(object.get("volumes").and_then(Value::as_u64).unwrap_or(0) + 1),
+                    );
+                    object.insert(
+                        "eligible".to_string(),
+                        json!(
+                            object.get("eligible").and_then(Value::as_u64).unwrap_or(0)
+                                + report.eligible as u64
+                        ),
+                    );
+                    object.insert(
+                        "written".to_string(),
+                        json!(
+                            object.get("written").and_then(Value::as_u64).unwrap_or(0)
+                                + report.written as u64
+                        ),
+                    );
+                    object.insert(
+                        "existing".to_string(),
+                        json!(
+                            object.get("existing").and_then(Value::as_u64).unwrap_or(0)
+                                + report.existing as u64
+                        ),
+                    );
+                    object.insert(
+                        "repaired".to_string(),
+                        json!(
+                            object.get("repaired").and_then(Value::as_u64).unwrap_or(0)
+                                + report.repaired as u64
+                        ),
+                    );
+                    object.insert(
+                        "skipped".to_string(),
+                        json!(
+                            object.get("skipped").and_then(Value::as_u64).unwrap_or(0)
+                                + report.skipped as u64
+                        ),
+                    );
+                    object.insert(
+                        "content_bytes".to_string(),
+                        json!(
+                            object
+                                .get("content_bytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                + report.content_bytes
+                        ),
+                    );
+                }
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let wrote = reports
+        .iter()
+        .any(|report| report.written > 0 || report.repaired > 0);
+    let index = if apply && wrote {
+        match state.jobs.rebuild_index().await {
+            Ok(index) => json!({
+                "items": index.items.len(),
+                "complete": index.complete_count(),
+                "generated_at": index.generated_at,
+            }),
+            Err(err) => {
+                warnings.push(format!("index not rebuilt immediately: {err:#}"));
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
+    ok(json!({
+        "ok": true,
+        "apply": apply,
+        "totals": totals,
+        "volumes": reports,
+        "warnings": warnings,
+        "index": index,
+    }))
 }
 
 async fn source_scan(State(state): State<AppState>, Json(body): Json<Value>) -> Response {

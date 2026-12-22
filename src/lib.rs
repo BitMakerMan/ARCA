@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod llm;
 pub mod metainfo;
 pub mod planning;
+pub mod release;
 pub mod scan;
 pub mod server;
 pub mod settings;

@@ -32,27 +32,30 @@ are the foundation and should not be skipped.
 **Goal:** every complete item has an immutable release descriptor and alias,
 derived from the existing lock, without moving files.
 
-- [ ] Add `release` and `artifact` as optional fields in the lock or a sidecar
-      descriptor (choose the least invasive; sidecar is preferred).
-- [ ] Define a canonical release manifest and a stable release ID for HF commit,
-      git commit, Ollama manifest digest and import/manual content.
-- [ ] Write `00_meta/releases/<artifact-key>/<release-key>.json` after a
-      successful download, import or git clone. Keep the lock last as the
+**Status:** Done — 2026-12-22.
+
+- [x] Add a sidecar descriptor; the lock schema is unchanged.
+- [x] Define a canonical release manifest and a stable release ID for HF commit,
+      git commit and import/manual content. The source digest field leaves the
+      Ollama manifest digest extension point open.
+- [x] Write `00_meta/releases/<artifact-key>/<release-key>.json` after a
+      successful download, import or git clone. The lock stays last as the
       completion proof; the descriptor is derived metadata written immediately
       after it.
-- [ ] Write `00_meta/aliases/<artifact>.json`; default aliases are `latest` and
+- [x] Write `00_meta/aliases/<artifact>.json`; default aliases are `latest` and
       the requested revision/tag.
-- [ ] Derive an in-memory release for every old lock during index build. Never
-      write on a read-only volume.
-- [ ] Add an explicit admin backfill action with a preview and audit.
-- [ ] Expose the current release, aliases and availability in the item API and
-      the item detail panel.
-- [ ] Add a `Releases` section to the item detail with source, digest, date,
+- [x] Derive an in-memory release for every old lock during index build. Index
+      build never writes.
+- [x] Add an explicit admin backfill action with a preview and audit.
+- [x] Expose the current release, aliases, history and a warning in the item API.
+- [x] Add a `Releases` section to the item detail with source, digest, date,
       size, availability and materialization mode.
-- [ ] Keep `/api/catalog`, `/api/items`, `/files` and HF routes unchanged.
-- [ ] Tests: old-lock fixture, deterministic release ID, alias resolution,
-      read-only backfill, item detail rendering.
-- [ ] Update README/API docs only for fields that are actually implemented.
+- [x] Keep `/api/catalog`, `/api/items`, `/files` and HF routes unchanged; the
+      new fields are optional and additive.
+- [x] Tests: old-lock fixture, deterministic release ID, alias resolution,
+      descriptor mismatch, update marking, read-only backfill and item
+      derivation.
+- [x] Update README/API docs only for fields that are actually implemented.
 
 **Exit:** an old archive shows a synthetic release for each complete item; a new
 download writes a descriptor and alias; no file is moved; all existing tests
