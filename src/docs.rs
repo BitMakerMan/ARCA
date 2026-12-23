@@ -1798,9 +1798,46 @@ mod tests {
 
         let fallback = catalog_metadata(&config, "demo", "fr").unwrap();
         assert_eq!(fallback["lang"], "en");
+        assert_eq!(fallback["lang_requested"], "fr");
         assert_eq!(fallback["lang_fallback"], true);
 
         assert!(catalog_metadata(&config, "missing", "en").is_none());
+        cleanup(&config);
+    }
+
+    #[test]
+    fn catalog_metadata_falls_back_to_any_published_variant_when_english_is_missing() {
+        let config = temp_config("catalog-meta-only-it");
+        let dir = docs_dir(&config).join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("docs.it.json"),
+            json!({
+                "schema": 2,
+                "lang": "it",
+                "item_id": "demo",
+                "approved_at": "2026-01-02T00:00:00Z",
+                "summary": "Solo italiano",
+                "description": "Descrizione",
+                "tags": ["demo"],
+                "category": "testo",
+                "role": "chat",
+                "family": "demo",
+                "highlights": [],
+                "use_cases": [],
+                "hardware": "",
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let meta = catalog_metadata(&config, "demo", "en").unwrap();
+        assert_eq!(meta["lang"], "it");
+        assert_eq!(meta["lang_requested"], "en");
+        assert_eq!(meta["lang_fallback"], true);
+        assert_eq!(meta["available_langs"], json!(["it"]));
+        assert_eq!(meta["summary"], "Solo italiano");
         cleanup(&config);
     }
 
