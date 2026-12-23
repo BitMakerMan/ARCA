@@ -5,8 +5,55 @@ versioning.
 
 ## Unreleased
 
+### Added
+
+- **Documentation in the catalog**: published documentation now enriches
+  catalog cards and the item detail panel with summary, description, tags, a
+  language badge, highlights, use cases, hardware and warnings. The catalog and
+  item endpoints accept `lang`, expose only compact metadata and keep the full
+  markdown card on `/api/docs/{id}`. Documentation fields participate in search,
+  and switching the interface language reloads the catalog.
+
 ### Fixed
 
+- **Documentation with reasoning models**: when the provider catalog marks a
+  model with the `reasoning` capability, chat requests set
+  `reasoning_effort: "none"`. Ollama ignores `think: false` on its
+  OpenAI-compatible endpoint, so hidden reasoning could consume the whole
+  `max_tokens` budget and return empty content. Plain and unknown models keep
+  the previous request body.
+- **Live catalog**: catalog cards and completion status refresh automatically
+  while the catalog is visible, including when a download, import or
+  documentation job finishes. Polls are skipped when the page is hidden and the
+  DOM is not replaced when the server data is unchanged, so filters, search and
+  scroll keep working. A failed or external manifest change no longer needs a
+  manual refresh.
+- **Documentation language badge**: a card shown in the other published
+  language is labelled `fallback`, making it clear why it does not change with
+  the interface language. While the language-specific catalog is loading, cards
+  and the detail panel hide metadata written for the previous language instead
+  of showing a wrong badge for a moment. The admin caption now describes the
+  actual fallback order instead of claiming that every reader gets English.
+- **Documentation fields from small models**: optional fields returned as
+  `null` (`category`, `role`, `family`, `hardware` and list fields) are treated
+  as missing instead of invalidating the whole card. `summary` and
+  `description` stay strict, so an empty narrative is still retried.
+- **Partial documentation jobs**: a job that generates some proposals and hits
+  per-item errors stays `Done` but reports both counts instead of hiding the
+  errors.
+- **Job follow-up**: retrying a job now returns the newly queued job in the
+  action response, so clients can follow its progress instead of the finished
+  source job.
+- **Download refresh**: a complete item can be refreshed from the admin job API
+  with `params.update`, matching the documented option and the CLI. The
+  already-complete guard now accepts `force` or `update`.
+- **Job logs and progress**: index, source-scan and documentation jobs write
+  their own log file. Documentation jobs report per-language progress and stop
+  at the next variant boundary after a pause or cancel.
+- **Live engine reserve**: plan previews, manifest summaries, the CLI plan and
+  queued download jobs now read `reserve_gb` from the live control document.
+  Changing Settings > Download engine takes effect immediately instead of
+  showing the startup reserve in previews while jobs used the new value.
 - **Documentation fallback**: when the selected provider fails, docs generation
   tries the task fallback list, then every other enabled provider; context
   length errors retry with smaller fact packs first. The Docs tab now tracks the

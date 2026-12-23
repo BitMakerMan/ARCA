@@ -129,25 +129,14 @@ pub async fn generate(
     let mut errors = Vec::new();
     let mut result = None;
 
-    for (provider, model, key) in candidates {
-        match generate_with_provider(
-            control,
-            config,
-            archive,
-            item,
-            lang,
-            &task,
-            &provider,
-            &model,
-            key.as_deref(),
-        )
-        .await
+    for candidate in candidates {
+        match generate_with_provider(control, config, archive, item, lang, &task, &candidate).await
         {
             Ok((doc, validation, facts)) => {
-                result = Some((doc, validation, facts, provider, model));
+                result = Some((doc, validation, facts, candidate.0, candidate.1));
                 break;
             }
-            Err(err) => errors.push(format!("provider {}: {err:#}", provider.id)),
+            Err(err) => errors.push(format!("provider {}: {err:#}", candidate.0.id)),
         }
     }
 
@@ -266,14 +255,13 @@ async fn generate_with_provider(
     item: &Item,
     lang: &str,
     task: &Task,
-    provider: &Provider,
-    model: &str,
-    key: Option<&str>,
+    candidate: &(Provider, String, Option<String>),
 ) -> Result<(LlmDoc, Value, Value)> {
+    let (provider, model, key) = candidate;
     let context = provider
         .model_catalog
         .iter()
-        .find(|entry| entry.id == model)
+        .find(|entry| entry.id == model.as_str())
         .and_then(|entry| entry.context_length);
     let mut level = FactLimits::level_for_context(context);
     let mut limits = FactLimits::at_level(control, level);
@@ -301,7 +289,7 @@ async fn generate_with_provider(
                 (task.temperature * 0.5).max(0.0)
             },
         };
-        match llm::chat(provider, key, &request).await {
+        match llm::chat(provider, key.as_deref(), &request).await {
             Ok(raw) => match parse_doc(&raw, &facts, archive) {
                 Ok((doc, validation)) => return Ok((doc, validation, facts)),
                 Err(err) => {
@@ -332,11 +320,34 @@ async fn generate_with_provider(
 }
 
 fn parse_doc(raw: &str, facts: &Value, archive: &ArchiveIndex) -> Result<(LlmDoc, Value)> {
-    let value = llm::extract_json(raw)?;
+    let mut value = llm::extract_json(raw)?;
+    normalize_optional_nulls(&mut value);
     let mut parsed: LlmDoc =
         serde_json::from_value(value).map_err(|err| anyhow!("invalid JSON schema: {err}"))?;
     let validation = validate_doc(&mut parsed, facts, archive);
     Ok((parsed, validation))
+}
+
+/// Models sometimes emit `null` for an optional field they cannot infer,
+/// especially `hardware` on datasets. Treat that as "not provided" instead of
+/// rejecting an otherwise valid card. Summary and description stay strict so a
+/// null narrative still fails the attempt and is retried.
+fn normalize_optional_nulls(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["category", "role", "family", "hardware"] {
+        if map.get(key).is_some_and(Value::is_null) {
+            map.insert(key.to_string(), Value::String(String::new()));
+        }
+    }
+    for key in ["highlights", "use_cases", "tags", "warnings"] {
+        if map.get(key).is_some_and(Value::is_null) {
+            map.insert(key.to_string(), Value::Array(Vec::new()));
+        } else if let Some(Value::Array(items)) = map.get_mut(key) {
+            items.retain(|item| !item.is_null());
+        }
+    }
 }
 
 fn is_context_error(message: &str) -> bool {
@@ -1229,6 +1240,31 @@ pub fn get_doc_in(config: &Config, item_id: &str, requested: &str) -> Option<Val
     None
 }
 
+/// Compact metadata for catalog cards and the item detail panel. The markdown
+/// body and the fact pack stay out of `/api/catalog`: they are large and the
+/// full card is already served by `/api/docs/{id}`.
+pub fn catalog_metadata(config: &Config, item_id: &str, requested: &str) -> Option<Value> {
+    let doc = get_doc_in(config, item_id, requested)?;
+    let field = |name: &str| doc.get(name).cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "lang": field("lang"),
+        "lang_requested": field("lang_requested"),
+        "lang_fallback": field("lang_fallback"),
+        "available_langs": field("available_langs"),
+        "approved_at": field("approved_at"),
+        "summary": field("summary"),
+        "description": field("description"),
+        "highlights": field("highlights"),
+        "use_cases": field("use_cases"),
+        "tags": field("tags"),
+        "category": field("category"),
+        "role": field("role"),
+        "family": field("family"),
+        "hardware": field("hardware"),
+        "warnings": field("warnings"),
+    }))
+}
+
 pub fn list_docs(config: &Config, archive: &ArchiveIndex) -> Vec<Value> {
     let dir = docs_dir(config);
     let current = |item: &Item| signature(item);
@@ -1338,6 +1374,46 @@ struct ProposalIndexEntry {
     source_signature: String,
 }
 
+/// Current pending proposals keyed by `(item_id, language)`. Callers use the
+/// stored signature to ignore proposals written for an older item revision.
+pub fn pending_signatures(config: &Config) -> std::collections::HashMap<(String, String), String> {
+    load_proposal_index(config)
+        .into_iter()
+        .filter(|proposal| proposal.status == "pending")
+        .map(|proposal| ((proposal.item_id, proposal.lang), proposal.source_signature))
+        .collect()
+}
+
+fn pending_is_current(
+    pending: &std::collections::HashMap<(String, String), String>,
+    item: &Item,
+    lang: &str,
+) -> bool {
+    pending
+        .get(&(item.id.clone(), lang.to_string()))
+        .map(|stored| stored == &signature(item))
+        .unwrap_or(false)
+}
+
+/// Languages that still need a proposal for this exact item revision.
+/// Published variants and current pending proposals are left alone, so an
+/// "all items" run does not create duplicates while review is waiting.
+pub fn variants_to_generate(
+    item: &Item,
+    langs: &[String],
+    published: &[&str],
+    pending: &std::collections::HashMap<(String, String), String>,
+) -> Vec<String> {
+    langs
+        .iter()
+        .filter(|lang| {
+            !published.iter().any(|value| value == *lang)
+                && !pending_is_current(pending, item, lang)
+        })
+        .cloned()
+        .collect()
+}
+
 fn load_proposal_index(config: &Config) -> Vec<ProposalIndexEntry> {
     let dir = proposals_dir(config);
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1434,6 +1510,77 @@ mod tests {
         assert_eq!(normalize_lang("Italiano"), Some("it"));
         assert_eq!(normalize_lang("fr"), None);
         assert_eq!(normalize_lang(""), None);
+    }
+
+    fn sample_archive(item: Item) -> ArchiveIndex {
+        serde_json::from_value(json!({
+            "schema": 1,
+            "generated_at": "2026-01-01T00:00:00Z",
+            "volumes": [],
+            "items": [item]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_doc_treats_null_optional_fields_as_missing() {
+        let archive = sample_archive(sample_item());
+        let facts = json!({ "id": "demo" });
+        let raw = r#"{
+            "summary": "A demo model",
+            "description": "A demo description.",
+            "hardware": null,
+            "family": null,
+            "role": null,
+            "category": null,
+            "tags": null,
+            "highlights": ["kept", null],
+            "use_cases": null,
+            "warnings": null
+        }"#;
+        let (doc, _) = parse_doc(raw, &facts, &archive).unwrap();
+        assert_eq!(doc.hardware, "");
+        assert_eq!(doc.family, "");
+        assert_eq!(doc.role, "");
+        assert_eq!(doc.category, "");
+        assert!(doc.tags.is_empty());
+        assert_eq!(doc.highlights, vec!["kept".to_string()]);
+        assert!(doc.use_cases.is_empty());
+        assert!(doc.warnings.is_empty());
+    }
+
+    #[test]
+    fn parse_doc_still_rejects_a_null_summary() {
+        let archive = sample_archive(sample_item());
+        let facts = json!({ "id": "demo" });
+        let raw = r#"{"summary": null, "description": "A demo description."}"#;
+        assert!(parse_doc(raw, &facts, &archive).is_err());
+    }
+
+    #[test]
+    fn variants_skip_published_and_current_pending() {
+        let item = sample_item();
+        let langs = vec!["en".to_string(), "it".to_string()];
+        let published = vec!["it"];
+        let mut pending = std::collections::HashMap::new();
+        pending.insert(("demo".to_string(), "en".to_string()), signature(&item));
+        assert!(variants_to_generate(&item, &langs, &published, &pending).is_empty());
+
+        // A proposal for an older revision must not hide the current variant.
+        pending.insert(
+            ("demo".to_string(), "en".to_string()),
+            "stale-signature".to_string(),
+        );
+        assert_eq!(
+            variants_to_generate(&item, &langs, &published, &pending),
+            vec!["en".to_string()]
+        );
+
+        pending.clear();
+        assert_eq!(
+            variants_to_generate(&item, &langs, &published, &pending),
+            vec!["en".to_string()]
+        );
     }
 
     #[test]
@@ -1660,6 +1807,109 @@ mod tests {
     }
 
     #[test]
+    fn catalog_metadata_is_compact_and_follows_the_requested_language() {
+        let config = temp_config("catalog-meta");
+        let dir = docs_dir(&config).join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("docs.json"),
+            json!({
+                "schema": 2,
+                "lang": "en",
+                "item_id": "demo",
+                "approved_at": "2026-01-01T00:00:00Z",
+                "summary": "English summary",
+                "description": "English description",
+                "tags": ["demo"],
+                "category": "text",
+                "role": "chat",
+                "family": "demo",
+                "highlights": ["fast"],
+                "use_cases": ["chatting"],
+                "hardware": "8 GB",
+                "warnings": [],
+                "markdown": "# demo",
+                "facts": { "id": "demo" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("docs.it.json"),
+            json!({
+                "schema": 2,
+                "lang": "it",
+                "item_id": "demo",
+                "approved_at": "2026-01-02T00:00:00Z",
+                "summary": "Riassunto italiano",
+                "description": "Descrizione",
+                "tags": ["demo", "italiano"],
+                "category": "testo",
+                "role": "chat",
+                "family": "demo",
+                "highlights": [],
+                "use_cases": [],
+                "hardware": "",
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let italian = catalog_metadata(&config, "demo", "it").unwrap();
+        assert_eq!(italian["lang"], "it");
+        assert_eq!(italian["lang_fallback"], false);
+        assert_eq!(italian["summary"], "Riassunto italiano");
+        assert_eq!(italian["available_langs"], json!(["en", "it"]));
+        assert!(italian.get("markdown").is_none());
+        assert!(italian.get("facts").is_none());
+
+        let fallback = catalog_metadata(&config, "demo", "fr").unwrap();
+        assert_eq!(fallback["lang"], "en");
+        assert_eq!(fallback["lang_requested"], "fr");
+        assert_eq!(fallback["lang_fallback"], true);
+
+        assert!(catalog_metadata(&config, "missing", "en").is_none());
+        cleanup(&config);
+    }
+
+    #[test]
+    fn catalog_metadata_falls_back_to_any_published_variant_when_english_is_missing() {
+        let config = temp_config("catalog-meta-only-it");
+        let dir = docs_dir(&config).join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("docs.it.json"),
+            json!({
+                "schema": 2,
+                "lang": "it",
+                "item_id": "demo",
+                "approved_at": "2026-01-02T00:00:00Z",
+                "summary": "Solo italiano",
+                "description": "Descrizione",
+                "tags": ["demo"],
+                "category": "testo",
+                "role": "chat",
+                "family": "demo",
+                "highlights": [],
+                "use_cases": [],
+                "hardware": "",
+                "warnings": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let meta = catalog_metadata(&config, "demo", "en").unwrap();
+        assert_eq!(meta["lang"], "it");
+        assert_eq!(meta["lang_requested"], "en");
+        assert_eq!(meta["lang_fallback"], true);
+        assert_eq!(meta["available_langs"], json!(["it"]));
+        assert_eq!(meta["summary"], "Solo italiano");
+        cleanup(&config);
+    }
+
+    #[test]
     fn admin_status_tracks_each_language_separately() {
         let config = temp_config("status");
         let item = sample_item();
@@ -1693,6 +1943,11 @@ mod tests {
         }))
         .unwrap();
         save_proposal(&config, &proposal).unwrap();
+        let pending = pending_signatures(&config);
+        assert_eq!(
+            pending.get(&("demo".to_string(), "it".to_string())),
+            Some(&signature(&item))
+        );
 
         let archive: ArchiveIndex = serde_json::from_value(json!({
             "schema": 1,

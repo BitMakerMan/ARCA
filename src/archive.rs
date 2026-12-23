@@ -132,6 +132,10 @@ pub struct ManifestItem {
     pub docs: Vec<String>,
     #[serde(default)]
     pub download_last: bool,
+    /// Ollama platform selector (`linux/amd64`) or a manifest digest. Other
+    /// sources ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant: String,
 }
 
 impl ManifestItem {
@@ -148,6 +152,15 @@ impl ManifestItem {
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or("main")
+    }
+
+    /// Ollama entries keep the normal `model` kind so old readers still
+    /// understand them; the canonical `ollama://` repository marks the source.
+    pub fn is_ollama(&self) -> bool {
+        let repo = self.repo.trim_start().to_ascii_lowercase();
+        repo.starts_with("ollama://")
+            || repo.starts_with("https://ollama.com/")
+            || repo.starts_with("https://registry.ollama.ai/")
     }
 
     pub fn expected_bytes(&self) -> u64 {
@@ -225,6 +238,49 @@ pub struct RepoMetadata {
     /// the item. These are the evidence used by the redistribution policy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub documentation: Vec<String>,
+    /// Facts from an OCI/Ollama manifest. Old locks have no bundle and stay
+    /// valid; the field is only written when a bundle was actually resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<BundleMetadata>,
+}
+
+/// Provenance for a complete Ollama/OCI bundle. The lock file list remains the
+/// authority for content; these fields describe the source manifest and the
+/// runtime facts extracted from its config layer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BundleMetadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parameters: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quantization: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manifest_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<BundleLayer>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BundleLayer {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -299,6 +355,13 @@ pub struct Lock {
     pub revision_requested: String,
     #[serde(default)]
     pub downloaded_at: String,
+    /// Canonical upstream page and, when the host supports it, a permalink to
+    /// the exact revision. Older locks leave them empty and the index derives
+    /// the same links from repo, repo_type and commit.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_revision_url: String,
     #[serde(default)]
     pub target: String,
     #[serde(default)]
@@ -484,6 +547,87 @@ impl Manifest {
     }
 }
 
+/// Canonical upstream page for a repository and, when the host exposes it, a
+/// permalink to the exact revision. Hugging Face repos arrive as `org/name`;
+/// git entries usually arrive as HTTPS URLs. Local paths produce no link.
+pub fn source_links(repo: &str, repo_type: &str, commit: &str) -> (String, String) {
+    let repo = repo.trim();
+    if repo_type.eq_ignore_ascii_case("ollama") || repo.starts_with("ollama://") {
+        let repository = repo
+            .trim_start_matches("ollama://")
+            .trim_matches('/')
+            .to_string();
+        if repository.is_empty() {
+            return (String::new(), String::new());
+        }
+        let commit = commit.trim();
+        let is_digest = commit.starts_with("sha256:")
+            || (commit.len() == 64 && commit.chars().all(|ch| ch.is_ascii_hexdigit()));
+        let source = if commit.is_empty() || is_digest {
+            format!("https://ollama.com/{repository}")
+        } else {
+            format!("https://ollama.com/{repository}:{commit}")
+        };
+        return (source.clone(), source);
+    }
+    if repo.is_empty()
+        || repo.contains('\\')
+        || repo.starts_with('.')
+        || repo.starts_with('~')
+        || repo.starts_with("file:")
+        // Windows drive path such as D:/models/demo
+        || (repo.len() > 2 && repo.as_bytes()[1] == b':')
+        // Hugging Face ids are always namespace/name; a bare name is a local
+        // folder that must not be turned into a fake upstream link.
+        || !repo.contains('/')
+    {
+        return (String::new(), String::new());
+    }
+    let commit = commit.trim();
+    let ssh = repo
+        .strip_prefix("git@")
+        .and_then(|rest| rest.split_once(':'));
+    let url = if let Some((host, path)) = ssh {
+        format!("https://{host}/{}", path.trim_end_matches(".git"))
+    } else {
+        repo.to_string()
+    };
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let mut base = url.trim_end_matches('/').to_string();
+        if base.ends_with(".git") {
+            base.truncate(base.len() - 4);
+        }
+        let revision = if commit.is_empty() {
+            String::new()
+        } else {
+            let lower = base.to_ascii_lowercase();
+            if lower.contains("gitlab.") {
+                format!("{base}/-/commit/{commit}")
+            } else if lower.contains("github.") || lower.contains("codeberg.") {
+                format!("{base}/commit/{commit}")
+            } else {
+                String::new()
+            }
+        };
+        return (base, revision);
+    }
+    if repo.starts_with('/') || repo_type.eq_ignore_ascii_case("git") {
+        return (String::new(), String::new());
+    }
+    let prefix = if repo_type.eq_ignore_ascii_case("dataset") {
+        "https://huggingface.co/datasets/"
+    } else {
+        "https://huggingface.co/"
+    };
+    let source = format!("{prefix}{}", repo.trim_end_matches('/'));
+    let revision = if commit.is_empty() {
+        String::new()
+    } else {
+        format!("{source}/tree/{commit}")
+    };
+    (source, revision)
+}
+
 impl Lock {
     pub fn load(root: &Path, id: &str) -> Result<Option<Self>> {
         if !safe_id(id) {
@@ -565,6 +709,16 @@ impl Lock {
         if self.total_bytes == 0 {
             self.total_bytes = self.files.iter().map(|file| file.size).sum();
         }
+        if self.source_url.is_empty() || self.source_revision_url.is_empty() {
+            let (source_url, source_revision_url) =
+                source_links(&self.repo, &self.repo_type, &self.commit);
+            if self.source_url.is_empty() {
+                self.source_url = source_url;
+            }
+            if self.source_revision_url.is_empty() {
+                self.source_revision_url = source_revision_url;
+            }
+        }
         let meta = root.join("00_meta");
         for dir in ["locks", "checksums", "selections", "logs"] {
             std::fs::create_dir_all(meta.join(dir))
@@ -605,6 +759,8 @@ impl Lock {
             "repo": self.repo,
             "repo_type": self.repo_type,
             "commit": self.commit,
+            "source_url": self.source_url,
+            "source_revision_url": self.source_revision_url,
             "target": self.target,
             "total_bytes": self.total_bytes,
             "files": self.files.len(),
@@ -778,6 +934,80 @@ mod tests {
     }
 
     #[test]
+    fn derives_source_links_for_hugging_face_and_git() {
+        assert_eq!(
+            source_links("meta-llama/Llama-3", "model", "abc123"),
+            (
+                "https://huggingface.co/meta-llama/Llama-3".to_string(),
+                "https://huggingface.co/meta-llama/Llama-3/tree/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("allenai/ai2_arc", "dataset", "abc123"),
+            (
+                "https://huggingface.co/datasets/allenai/ai2_arc".to_string(),
+                "https://huggingface.co/datasets/allenai/ai2_arc/tree/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("https://github.com/ggml-org/llama.cpp.git", "git", "abc123"),
+            (
+                "https://github.com/ggml-org/llama.cpp".to_string(),
+                "https://github.com/ggml-org/llama.cpp/commit/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("git@gitlab.com:group/app.git", "git", "abc123"),
+            (
+                "https://gitlab.com/group/app".to_string(),
+                "https://gitlab.com/group/app/-/commit/abc123".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links(r"C:\models\demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("D:/models/demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("~/models/demo", "model", "abc"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            source_links("ollama://library/qwen3", "ollama", "7b"),
+            (
+                "https://ollama.com/library/qwen3:7b".to_string(),
+                "https://ollama.com/library/qwen3:7b".to_string()
+            )
+        );
+        assert_eq!(
+            source_links(
+                "ollama://library/qwen3",
+                "ollama",
+                &format!("sha256:{}", "a".repeat(64))
+            ),
+            (
+                "https://ollama.com/library/qwen3".to_string(),
+                "https://ollama.com/library/qwen3".to_string()
+            )
+        );
+        assert_eq!(
+            source_links("relative/path", "git", "abc"),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
     fn old_locks_without_repository_metadata_still_parse() {
         let raw = r#"{
             "id": "x",
@@ -802,6 +1032,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/demo".to_string(),
             total_bytes: 3,
             files: vec![FileEntry {
@@ -817,6 +1049,7 @@ mod tests {
                 last_modified: "2026-01-02T03:04:05Z".to_string(),
                 used_storage: 42,
                 documentation: vec!["README.md".to_string()],
+                bundle: None,
             }),
             piece_size: None,
             pieces: None,
@@ -831,9 +1064,90 @@ mod tests {
         assert_eq!(meta.gated, serde_json::json!("auto"));
         assert_eq!(meta.used_storage, 42);
         assert_eq!(meta.documentation, vec!["README.md"]);
+        assert_eq!(loaded.source_url, "https://huggingface.co/demo/repo");
+        assert_eq!(
+            loaded.source_revision_url,
+            "https://huggingface.co/demo/repo/tree/abc123"
+        );
         let provenance = std::fs::read_to_string(root.join("00_meta/provenance.jsonl")).unwrap();
         assert!(provenance.contains("\"license\":\"apache-2.0\""));
         assert!(provenance.contains("\"license_source\":\"huggingface-card\""));
+        assert!(provenance.contains("\"source_url\":\"https://huggingface.co/demo/repo\""));
+        assert!(provenance
+            .contains("\"source_revision_url\":\"https://huggingface.co/demo/repo/tree/abc123\""));
+    }
+
+    #[test]
+    fn ollama_bundle_metadata_roundtrips_in_the_lock() {
+        let root = temp_root("lock-bundle");
+        let mut lock = Lock {
+            id: "demo".to_string(),
+            repo: "ollama://library/demo".to_string(),
+            repo_type: "ollama".to_string(),
+            commit: format!("sha256:{}", "c".repeat(64)),
+            revision_requested: "7b".to_string(),
+            downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: "https://ollama.com/library/demo:7b".to_string(),
+            source_revision_url: String::new(),
+            target: "01_modelli/demo".to_string(),
+            total_bytes: 10,
+            files: vec![
+                FileEntry {
+                    path: "config.json".to_string(),
+                    size: 2,
+                    sha256: "A".repeat(64),
+                },
+                FileEntry {
+                    path: "manifest.json".to_string(),
+                    size: 3,
+                    sha256: "B".repeat(64),
+                },
+                FileEntry {
+                    path: "model.gguf".to_string(),
+                    size: 5,
+                    sha256: "D".repeat(64),
+                },
+            ],
+            selection: None,
+            repo_meta: Some(RepoMetadata {
+                license: "apache-2.0".to_string(),
+                license_source: "repository".to_string(),
+                bundle: Some(BundleMetadata {
+                    format: "gguf".to_string(),
+                    family: "demo".to_string(),
+                    parameters: "7B".to_string(),
+                    quantization: "Q4_K_M".to_string(),
+                    context_length: Some(32768),
+                    manifest_digest: format!("sha256:{}", "c".repeat(64)),
+                    media_type: "application/vnd.docker.distribution.manifest.v2+json".to_string(),
+                    platform: "linux/amd64".to_string(),
+                    layers: vec![BundleLayer {
+                        path: "model.gguf".to_string(),
+                        role: "weights".to_string(),
+                        media_type: "application/vnd.ollama.image.model".to_string(),
+                        digest: format!("sha256:{}", "d".repeat(64)),
+                        size: 5,
+                    }],
+                }),
+                ..RepoMetadata::default()
+            }),
+            piece_size: None,
+            pieces: None,
+            piece_protocol: None,
+            info_dict: None,
+        };
+        lock.write(&root).unwrap();
+        let loaded = Lock::load(&root, "demo").unwrap().unwrap();
+        let bundle = loaded
+            .repo_meta
+            .as_ref()
+            .and_then(|meta| meta.bundle.as_ref())
+            .expect("bundle metadata");
+        assert_eq!(bundle.format, "gguf");
+        assert_eq!(bundle.quantization, "Q4_K_M");
+        assert_eq!(bundle.context_length, Some(32768));
+        assert_eq!(bundle.platform, "linux/amd64");
+        assert_eq!(bundle.layers[0].role, "weights");
     }
 
     #[test]
@@ -846,6 +1160,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/demo".to_string(),
             total_bytes: 3,
             files: vec![FileEntry {

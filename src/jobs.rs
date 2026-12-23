@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,6 +209,13 @@ impl JobManager {
 
     pub fn get(&self, id: &str) -> Option<Job> {
         self.lock().iter().find(|job| job.id == id).cloned()
+    }
+
+    /// Documentation variants already queued or running. The running job
+    /// excludes itself before skipping variants, so two overlapping requests
+    /// never generate the same item and language twice.
+    pub fn active_docs_variants(&self, exclude: Option<&str>) -> HashSet<(String, String)> {
+        docs_variants_in(&self.lock(), exclude)
     }
 
     pub fn summary(&self) -> Value {
@@ -416,9 +423,12 @@ impl JobManager {
             .with_context(|| format!("cannot create {}", log_dir.display()))?;
         let log_path = log_dir.join(format!("{id}.log"));
         let default_title = match kind {
+            "download" if item_ids.len() == 1 => format!("Download {}", item_ids[0]),
             "download" => format!("Download of {} items", item_ids.len()),
+            "verify" if item_ids.len() == 1 => format!("Verification {}", item_ids[0]),
             "verify" => format!("Verification of {} items", item_ids.len()),
             "index" => "Index rebuild".to_string(),
+            "docs" if item_ids.len() == 1 => format!("Documentation {}", item_ids[0]),
             "docs" => format!("Documentation for {} items", item_ids.len()),
             "import_scan" => "Local source scan".to_string(),
             "import" => {
@@ -768,6 +778,7 @@ impl JobManager {
         let log = log_path.to_path_buf();
         let state = Arc::new(Mutex::new(ProgressLogState::new()));
         let progress: ProgressFn = Arc::new(move |update: FileProgress| {
+            let phase = update.phase;
             let pct = (update.bytes_done.min(update.bytes_total) * 100)
                 .checked_div(update.bytes_total)
                 .map(|value| value as i32)
@@ -777,8 +788,25 @@ impl JobManager {
                 let completed = update.files_done > state.logged_done;
                 let changed = state.path != update.path;
                 let crossed = pct >= 100 || state.pct < 0 || pct - state.pct >= 25;
-                if completed || changed || crossed {
-                    if pct >= 100 {
+                if phase == "resume" {
+                    append_log(
+                        &log,
+                        &format!(
+                            "  resuming: {} of {} already on disk\n",
+                            human_bytes(update.bytes_done),
+                            human_bytes(update.bytes_total)
+                        ),
+                    );
+                    state.path = update.path.clone();
+                    state.pct = pct;
+                } else if phase == "hash" {
+                    if crossed {
+                        append_log(&log, &format!("  checking {} ({}%)\n", update.path, pct));
+                        state.path = update.path.clone();
+                        state.pct = pct;
+                    }
+                } else if completed || changed || crossed {
+                    if pct >= 100 && !update.path.is_empty() {
                         append_log(
                             &log,
                             &format!(
@@ -786,14 +814,15 @@ impl JobManager {
                                 update.files_done, update.files_total, update.path
                             ),
                         );
-                    } else {
+                    } else if !update.path.is_empty() {
                         append_log(&log, &format!("  {} ({}%)\n", update.path, pct));
                     }
                     state.logged_done = update.files_done;
                     state.path = update.path.clone();
                     state.pct = pct;
                 }
-                let due = state.last_update.elapsed() >= Duration::from_secs(2)
+                let due = phase == "resume"
+                    || state.last_update.elapsed() >= Duration::from_secs(2)
                     || completed
                     || update.files_done >= update.files_total;
                 if due {
@@ -808,14 +837,32 @@ impl JobManager {
                 if entry.status != JobStatus::Running {
                     return;
                 }
+                if phase == "hash" {
+                    entry.stage = "download".to_string();
+                    entry.message =
+                        crate::llm::truncate(&format!("checking {} ({}%)", update.path, pct), 180);
+                    return;
+                }
                 entry.stage = "download".to_string();
-                entry.message = crate::llm::truncate(&format!("{} ({}%)", update.path, pct), 180);
+                entry.message = if update.path.is_empty() {
+                    if phase == "resume" {
+                        format!(
+                            "resuming: {} of {} already on disk",
+                            human_bytes(update.bytes_done),
+                            human_bytes(update.bytes_total)
+                        )
+                    } else {
+                        format!("{} transferred", human_bytes(update.bytes_done))
+                    }
+                } else {
+                    crate::llm::truncate(&format!("{} ({}%)", update.path, pct), 180)
+                };
                 entry.progress = Some(Progress {
                     done: update.files_done,
                     total: update.files_total.max(1),
-                    unit: "file".to_string(),
-                    bytes_done: 0,
-                    bytes_total: 0,
+                    unit: "files".to_string(),
+                    bytes_done: update.bytes_done,
+                    bytes_total: update.bytes_total,
                 });
             });
         });
@@ -970,54 +1017,186 @@ impl JobManager {
     }
 
     async fn run_index(&self, job: &Job) -> Outcome {
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!("\n=== Arca index ===\n{}\n\n", now_rfc()),
+        );
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            return outcome;
+        }
         self.update(&job.id, |entry| {
             entry.stage = "index".to_string();
             entry.message = "reading manifests and locks".to_string();
         });
         match self.rebuild_index().await {
-            Ok(index) => Outcome::Done(json!({
-                "items": index.items.len(),
-                "complete": index.complete_count(),
-                "bytes": index.total_bytes_complete(),
-                "human": human_bytes(index.total_bytes_complete()),
-            })),
-            Err(err) => Outcome::Failed(format!("index not updated: {err:#}")),
+            Ok(index) => {
+                append_log(
+                    &log_path,
+                    &format!(
+                        "Index: {} items, {} complete, {}\n",
+                        index.items.len(),
+                        index.complete_count(),
+                        human_bytes(index.total_bytes_complete())
+                    ),
+                );
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    return outcome;
+                }
+                Outcome::Done(json!({
+                    "items": index.items.len(),
+                    "complete": index.complete_count(),
+                    "bytes": index.total_bytes_complete(),
+                    "human": human_bytes(index.total_bytes_complete()),
+                }))
+            }
+            Err(err) => {
+                append_log(&log_path, &format!("ERROR: {err:#}\n"));
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    outcome
+                } else {
+                    Outcome::Failed(format!("index not updated: {err:#}"))
+                }
+            }
         }
     }
 
     async fn run_docs(self: &Arc<Self>, job: &Job) -> Outcome {
         let langs = doc_langs(&job.params);
-        let total = job.item_ids.len() * langs.len();
+        let only_missing = param_bool(&job.params, "only_missing");
+        let archive = self.index.read().await.clone();
+        let pending = docs::pending_signatures(&self.config);
+        let in_flight = self.active_docs_variants(Some(job.id.as_str()));
+        let mut variants = Vec::new();
+        let mut skipped = 0usize;
+        for item_id in &job.item_ids {
+            let signature = archive
+                .items
+                .iter()
+                .find(|item| &item.id == item_id)
+                .map(docs::signature);
+            let published = docs::published_langs(&self.config, item_id);
+            for lang in &langs {
+                let current_pending = signature.as_ref().is_some_and(|signature| {
+                    pending
+                        .get(&(item_id.clone(), lang.clone()))
+                        .map(|stored| stored == signature)
+                        .unwrap_or(false)
+                });
+                let active = in_flight.contains(&(item_id.clone(), lang.clone()));
+                if only_missing
+                    && (published.iter().any(|value| value == lang) || current_pending || active)
+                {
+                    skipped += 1;
+                    continue;
+                }
+                variants.push((item_id.clone(), lang.clone()));
+            }
+        }
+        let total = variants.len();
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "\n=== Arca documentation ===\n{}\nitems: {}\nlanguages: {}\n\n",
+                now_rfc(),
+                job.item_ids.join(", "),
+                langs.join(", ")
+            ),
+        );
+        if total == 0 {
+            append_log(
+                &log_path,
+                &format!("Nothing to generate: {skipped} variants already published or pending.\n"),
+            );
+            self.update(&job.id, |entry| {
+                entry.progress = Some(Progress {
+                    done: 0,
+                    total: 0,
+                    unit: "variants".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
+                });
+            });
+            return Outcome::Done(json!({
+                "proposals": [],
+                "errors": [],
+                "generated": 0,
+                "skipped": skipped,
+                "langs": langs,
+            }));
+        }
         let mut proposals = Vec::new();
         let mut errors = Vec::new();
         let mut done = 0usize;
-        for item_id in &job.item_ids {
-            for lang in &langs {
-                self.update(&job.id, |entry| {
-                    entry.stage = format!("documentation {}/{} ({lang})", done + 1, total);
-                    entry.message = item_id.clone();
-                    entry.progress = Some(Progress {
-                        done,
-                        total,
-                        unit: "variants".to_string(),
-                        bytes_done: 0,
-                        bytes_total: 0,
-                    });
+        for (item_id, lang) in &variants {
+            if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                append_log(
+                    &log_path,
+                    &format!(
+                        "Stopped after {done}/{total} variants: job is paused or cancelled.\n"
+                    ),
+                );
+                return outcome;
+            }
+            self.update(&job.id, |entry| {
+                entry.stage = format!("documentation {}/{} ({lang})", done + 1, total);
+                entry.message = item_id.clone();
+                entry.progress = Some(Progress {
+                    done,
+                    total,
+                    unit: "variants".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
                 });
-                let control = self.control.read().await.clone();
-                let archive = self.index.read().await.clone();
-                match docs::generate(&control, &self.config, &archive, item_id, lang).await {
-                    Ok(proposal) => proposals.push(json!({
+            });
+            let control = self.control.read().await.clone();
+            let archive = self.index.read().await.clone();
+            match docs::generate(&control, &self.config, &archive, item_id, lang).await {
+                Ok(proposal) => {
+                    append_log(
+                        &log_path,
+                        &format!(
+                            "[{lang}] {item_id}: proposal {} ({})\n",
+                            proposal.id, proposal.status
+                        ),
+                    );
+                    proposals.push(json!({
                         "item_id": proposal.item_id,
                         "proposal_id": proposal.id,
                         "lang": proposal.lang,
                         "status": proposal.status,
                         "warnings": proposal.validation.get("warnings").cloned().unwrap_or(json!([])),
-                    })),
-                    Err(err) => errors.push(format!("{item_id} [{lang}]: {err:#}")),
+                    }))
                 }
-                done += 1;
+                Err(err) => {
+                    append_log(&log_path, &format!("[{lang}] {item_id}: ERROR: {err:#}\n"));
+                    errors.push(format!("{item_id} [{lang}]: {err:#}"));
+                }
             }
+            done += 1;
+            self.update(&job.id, |entry| {
+                entry.progress = Some(Progress {
+                    done,
+                    total,
+                    unit: "variants".to_string(),
+                    bytes_done: 0,
+                    bytes_total: 0,
+                });
+            });
+        }
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            append_log(
+                &log_path,
+                &format!("Stopped after {done}/{total} variants: job is paused or cancelled.\n"),
+            );
+            return outcome;
         }
         self.update(&job.id, |entry| {
             entry.progress = Some(Progress {
@@ -1028,6 +1207,15 @@ impl JobManager {
                 bytes_total: 0,
             });
         });
+        append_log(
+            &log_path,
+            &format!(
+                "Generated {} proposals, {} errors, {} skipped.\n",
+                proposals.len(),
+                errors.len(),
+                skipped
+            ),
+        );
         if proposals.is_empty() && !errors.is_empty() {
             return Outcome::Failed(errors.join("\n"));
         }
@@ -1035,6 +1223,7 @@ impl JobManager {
             "proposals": proposals,
             "errors": errors,
             "generated": proposals.len(),
+            "skipped": skipped,
             "langs": langs,
         }))
     }
@@ -1058,6 +1247,20 @@ impl JobManager {
             .and_then(|v| v.as_u64())
             .unwrap_or(200_000)
             .min(2_000_000) as usize;
+        let log_path = PathBuf::from(&job.log_path);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        append_log(
+            &log_path,
+            &format!(
+                "\n=== Arca source scan ===\n{}\npath: {path}\ndepth: {depth}\nmax entries: {max_entries}\n\n",
+                now_rfc()
+            ),
+        );
+        if let Some(outcome) = self.interrupted_outcome(&job.id) {
+            return outcome;
+        }
         self.update(&job.id, |entry| {
             entry.stage = "scan".to_string();
             entry.message = path.clone();
@@ -1072,13 +1275,23 @@ impl JobManager {
                     .and_then(|v| v.as_array())
                     .map(|v| v.len())
                     .unwrap_or(0);
+                append_log(&log_path, &format!("Candidates: {candidates}\n"));
+                if let Some(outcome) = self.interrupted_outcome(&job.id) {
+                    return outcome;
+                }
                 self.update(&job.id, |entry| {
                     entry.message = format!("{candidates} candidates found");
                 });
                 Outcome::Done(value)
             }
-            Ok(Err(err)) => Outcome::Failed(format!("{err:#}")),
-            Err(err) => Outcome::Failed(format!("scan interrupted: {err}")),
+            Ok(Err(err)) => {
+                append_log(&log_path, &format!("ERROR: {err:#}\n"));
+                Outcome::Failed(format!("{err:#}"))
+            }
+            Err(err) => {
+                append_log(&log_path, &format!("ERROR: scan interrupted: {err}\n"));
+                Outcome::Failed(format!("scan interrupted: {err}"))
+            }
         }
     }
 
@@ -1324,11 +1537,12 @@ impl JobManager {
             append_log(
                 &log,
                 &format!(
-                    "\nImport complete: {} files, {} copied, {} moved, {} reused, {}.\n",
+                    "\nImport complete: {} files, {} copied, {} moved, {} reused, {} objects, {}.\n",
                     result.files,
                     result.copied,
                     result.moved,
                     result.reused,
+                    result.object_sourced,
                     crate::index::human_bytes(result.bytes)
                 ),
             );
@@ -1400,6 +1614,9 @@ impl JobManager {
         if final_result.is_none() {
             final_result = Some(json!({ "error": final_message }));
         }
+        if let Some(message) = docs_partial_message(&job.kind, final_result.as_ref()) {
+            final_message = message;
+        }
         self.update(id, |entry| {
             if entry.status == JobStatus::Paused || entry.status == JobStatus::Cancelled {
                 return;
@@ -1441,6 +1658,7 @@ impl JobManager {
             return;
         }
         let archive = self.index.read().await.clone();
+        let pending = docs::pending_signatures(&self.config);
         let langs = if control.docs.languages.is_empty() {
             vec!["en".to_string()]
         } else {
@@ -1463,18 +1681,15 @@ impl JobManager {
             if already.contains(id) {
                 continue;
             }
-            if langs.iter().all(|lang| {
-                docs::published_langs(&self.config, id)
-                    .iter()
-                    .any(|published| published == lang)
-            }) {
-                continue;
-            }
-            if archive
+            let Some(item) = archive
                 .items
                 .iter()
-                .any(|item| &item.id == id && item.complete)
-            {
+                .find(|item| &item.id == id && item.complete)
+            else {
+                continue;
+            };
+            let published = docs::published_langs(&self.config, id);
+            if !docs::variants_to_generate(item, &langs, &published, &pending).is_empty() {
                 ids.push(id.clone());
             }
         }
@@ -1484,7 +1699,7 @@ impl JobManager {
         if let Err(err) = self.enqueue(
             "docs",
             ids.clone(),
-            json!({ "auto": true, "langs": langs }),
+            json!({ "auto": true, "langs": langs, "only_missing": true }),
             Some("Automatic documentation".to_string()),
         ) {
             warn!("automatic documentation not queued: {err:#}");
@@ -1611,6 +1826,42 @@ fn kill_pid(pid: u32) {
     }
 }
 
+/// A documentation job can finish with some proposals and some per-item
+/// errors. The status stays `Done`, but the message must not hide the errors.
+fn docs_partial_message(kind: &str, result: Option<&Value>) -> Option<String> {
+    if kind != "docs" {
+        return None;
+    }
+    let result = result?;
+    let errors = result
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|values| values.len())
+        .unwrap_or(0);
+    if errors == 0 {
+        return None;
+    }
+    let generated = result.get("generated").and_then(Value::as_u64).unwrap_or(0);
+    Some(format!("generated {generated} proposals, {errors} errors"))
+}
+
+fn docs_variants_in(jobs: &[Job], exclude: Option<&str>) -> HashSet<(String, String)> {
+    let mut variants = HashSet::new();
+    for job in jobs.iter().filter(|job| {
+        job.kind == "docs"
+            && matches!(job.status, JobStatus::Queued | JobStatus::Running)
+            && Some(job.id.as_str()) != exclude
+    }) {
+        let langs = doc_langs(&job.params);
+        for id in &job.item_ids {
+            for lang in &langs {
+                variants.insert((id.clone(), lang.clone()));
+            }
+        }
+    }
+    variants
+}
+
 fn now_rfc() -> String {
     Local::now().to_rfc3339()
 }
@@ -1625,4 +1876,74 @@ fn load_jobs(state_dir: &Path) -> Vec<Job> {
         warn!("invalid jobs.json: {err}");
         Vec::new()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn docs_job(id: &str, status: JobStatus, items: &[&str], langs: &[&str]) -> Job {
+        Job {
+            id: id.to_string(),
+            kind: "docs".to_string(),
+            title: "Documentation".to_string(),
+            status,
+            created_at: String::new(),
+            started_at: String::new(),
+            finished_at: String::new(),
+            item_ids: items.iter().map(|id| (*id).to_string()).collect(),
+            params: json!({ "langs": langs }),
+            log_path: String::new(),
+            pid: None,
+            exit_code: None,
+            stage: String::new(),
+            message: String::new(),
+            progress: None,
+            result: None,
+        }
+    }
+
+    #[test]
+    fn docs_partial_result_reports_generated_and_errors() {
+        assert_eq!(
+            docs_partial_message(
+                "docs",
+                Some(&json!({ "generated": 3, "errors": ["a", "b"] }))
+            ),
+            Some("generated 3 proposals, 2 errors".to_string())
+        );
+        assert_eq!(
+            docs_partial_message("docs", Some(&json!({ "generated": 3 }))),
+            None
+        );
+        assert_eq!(
+            docs_partial_message(
+                "download",
+                Some(&json!({ "generated": 0, "errors": ["x"] }))
+            ),
+            None
+        );
+        assert_eq!(docs_partial_message("docs", None), None);
+    }
+
+    #[test]
+    fn active_docs_variants_ignore_finished_jobs_and_the_caller() {
+        let jobs = vec![
+            docs_job("a", JobStatus::Running, &["one"], &["en", "it"]),
+            docs_job("b", JobStatus::Queued, &["two"], &["en"]),
+            docs_job("c", JobStatus::Done, &["three"], &["en"]),
+            docs_job("d", JobStatus::Paused, &["four"], &["en"]),
+        ];
+
+        let others = docs_variants_in(&jobs, Some("a"));
+        assert!(!others.contains(&("one".to_string(), "en".to_string())));
+        assert!(others.contains(&("two".to_string(), "en".to_string())));
+        assert!(!others.contains(&("three".to_string(), "en".to_string())));
+        assert!(!others.contains(&("four".to_string(), "en".to_string())));
+
+        let all = docs_variants_in(&jobs, None);
+        assert!(all.contains(&("one".to_string(), "en".to_string())));
+        assert!(all.contains(&("one".to_string(), "it".to_string())));
+        assert_eq!(all.len(), 3);
+    }
 }

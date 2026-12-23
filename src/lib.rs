@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod adopt;
 pub mod archive;
+pub mod blob;
 pub mod config;
 pub mod control;
 pub mod discovery;
@@ -16,7 +17,10 @@ pub mod init;
 pub mod jobs;
 pub mod llm;
 pub mod metainfo;
+pub mod ollama;
 pub mod planning;
+pub mod release;
+pub mod retention;
 pub mod scan;
 pub mod server;
 pub mod settings;

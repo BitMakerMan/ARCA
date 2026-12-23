@@ -319,6 +319,52 @@ variant while keeping the English-only contract valid.
 
 ---
 
+## Versioned local registry (planned, 2026-12-22)
+
+Arca's next major extension is a **versioned, pull-only local registry** between
+upstream sources and LAN runners. It keeps the current item/lock contract: the
+item remains the compatibility view, while releases, blobs and aliases are
+added beside it.
+
+The program is specified in
+[`specs/versioned-registry/`](specs/versioned-registry/README.md). The fixed
+decisions are:
+
+- Arca never pushes content to runners and never executes models. Runners pull,
+  verify, keep a local copy and execute locally.
+- **Artifact → Release → Blob → Alias**: releases are immutable, aliases are
+  mutable, and identical bytes share a SHA-256 blob within a volume.
+- Manifest schema 1 and lock schema 1 remain readable. The release layer is
+  additive; there is no big-bang archive rewrite.
+- One item still lives entirely on one volume. A mirror is availability, not
+  backup; state is part of the backup contract.
+- Ollama is a full source: the complete bundle (weights, template, parameters,
+  system prompt, licence, config, manifest), not only the GGUF. The primary
+  runner path is a client that writes the Ollama store; the OCI `/v2` endpoint
+  is optional and version-tested.
+- Git versioning needs history, LFS and submodules; the current shallow clone and
+  reset are not a version model.
+- Papers are metadata-first; paywalled PDFs are link-only.
+- Licences, gated flags and `redistributable` gate runner distribution and
+  shared mirrors; a private local backup remains the operator's responsibility
+  under the source terms.
+
+Phases, in dependency order:
+
+1. Release descriptors, aliases, index derivation and read-only backfill.
+2. Blob store, hardlink/reflink materialization, retention and previewed GC.
+3. Ollama registry source and complete bundle.
+4. Runner client and Ollama store materialization.
+5. Whole-volume mirror and state backup.
+6. Git history, LFS and submodules.
+7. Papers, engine artifacts and catalog filters.
+8. Trust, per-runner ACL and observability.
+
+This program does not renumber the existing phases and does not change the
+non-negotiable principles below. The first two phases are the foundation and
+land before the Ollama adapter. Phase 6 remains the final sharing phase; the
+release layer strengthens it by making versions and blob identity explicit.
+
 ## Non-negotiable principles
 
 1. The public distribution stays read-only.
@@ -370,6 +416,18 @@ variant while keeping the English-only contract valid.
   fingerprinted per-item acknowledgement on a LAN, a hard block when
   redistribution is forbidden, and a wide-mode block. The Trust layer is still
   the gate before sharing with untrusted peers; see `RELEASE.md`.
+- **Versioned local registry: release layer, retention and blob store
+  implemented, the rest planned.** Every complete item now has an immutable
+  release descriptor and aliases, old locks derive a synthetic release in
+  memory, and the admin backfill writes descriptors only on writable volumes.
+  Updates snapshot the previous target when `keep_releases` is enabled, with
+  per-artifact retention, pinning and previewed pruning. The optional blob store
+  keeps one content-addressed object per SHA-256, can restore a missing target,
+  and has previewed garbage collection under **Settings > Advanced**. Ollama
+  ingest, runner pull client, mirror and state backup, git history and papers
+  remain in
+  [`specs/versioned-registry/`](specs/versioned-registry/README.md). No lock or
+  manifest schema changed.
 - **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1
   x86_64 (WSL2, systemd), the full installer lifecycle, the Docker
   interoperability and crash-recovery matrices, and the aarch64 CI build and
@@ -455,3 +513,9 @@ No pull, delete, or model change was run on the runner. Keep Arca bound to
 - Sharing: resolved as opt-in and per item, using a BitTorrent-compatible v1
   wire with content hashes persisted in locks. A public sharing plane waits for
   the Trust layer; see `RELEASE.md`.
+- Versioned registry: descriptor location, blob-store timing, mirror granularity,
+  Git depth and paper storage are recorded in
+  [`specs/versioned-registry/progress.md`](specs/versioned-registry/progress.md#open-questions).
+  The recommended defaults are per-volume descriptors, blob store before Ollama,
+  whole-volume mirror first, full Git mirror under a size threshold, and
+  link-only papers.

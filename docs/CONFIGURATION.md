@@ -97,6 +97,11 @@ hf_token_env = "HF_TOKEN"
 download_jobs = 8
 reserve_gb = 50.0
 
+[registry]
+blob_store = false
+# ollama_registry = "https://registry.ollama.ai"
+# ollama_token_env = "OLLAMA_REGISTRY_TOKEN"
+
 [[volumes]]
 id = "archivio"
 root = 'C:\Arca\archivio'
@@ -168,6 +173,104 @@ console stores the live engine settings in `state/control.json`, initialized
 from these values. **Settings > Download engine** edits them, and the CLI reads
 the same file unless `--jobs` or `--reserve-gb` overrides it. There is no second
 source of truth to keep in sync.
+
+## [registry]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `blob_store` | boolean | `false` | Store every locked file once under `00_meta/objects/sha256`. |
+| `keep_releases` | integer | `0` | Historical releases to snapshot before `--update` or `--force`. Zero keeps only the live target. |
+| `retention` | array of tables | empty | Per-artifact `keep` overrides; see below. |
+| `ollama_registry` | string | `https://registry.ollama.ai` | Registry used for `ollama://` and bare `name:tag` references. An explicit `http://` base is accepted for a private registry. |
+| `ollama_token` | string | empty | Bearer token for private Ollama/OCI repositories. |
+| `ollama_token_env` | string | `OLLAMA_REGISTRY_TOKEN` | Environment variable read when `ollama_token` is empty. |
+| `allow_private_registry` | boolean | `false` | Permit loopback, private and link-local registry hosts. |
+| `registry_hosts` | array of strings | empty | Extra public hostnames accepted by the registry client and its redirect policy. |
+
+### Ollama and OCI registries
+
+An item with `repo = "ollama://library/qwen3"` and `revision = "8b"` archives a
+complete Ollama bundle: model weights, template, parameters, system prompt,
+licence, config and the exact manifest bytes. Arca talks to the OCI registry
+directly; it never runs `ollama` and never pushes to the registry. The download
+verifies every layer digest and size, keeps the selected manifest verbatim as
+`manifest.json`, and writes the lock last. The lock records `repo_type =
+"ollama"`, the selected manifest digest as `commit`, and the bundle facts under
+`repo_meta.bundle`. The file list in the lock remains the content authority.
+
+Only `ollama.com`, `registry.ollama.ai` and other `ollama.ai` subdomains are
+accepted as item references by default. A private, loopback or link-local
+registry also needs `allow_private_registry = true`; any other public reference
+host must be listed in `registry_hosts`. Manifest and blob downloads may
+redirect to a public HTTPS object store or CDN, as `registry.ollama.ai` does
+with Cloudflare R2: those public HTTPS targets are followed even when they are
+not listed, while plain HTTP and private targets still follow the allowlist.
+The token is never forwarded to a different host and every blob is verified
+against its digest. The token is read from `ollama_token` first and then from
+the environment variable named by `ollama_token_env`. An OCI bearer challenge is
+answered with that token.
+
+The `variant` item field selects a platform from a manifest list. An explicit
+`os/arch` or `os/arch/variant` value wins; a full `sha256:` digest selects that
+manifest directly. Without a selector Arca prefers `linux/amd64`, then
+`linux/arm64`, then the first available entry. The inspect response lists every
+variant so the operator can choose before adding the item. A failed layer leaves
+no visible release: the descriptor and aliases are written only after the lock.
+
+```toml
+[registry]
+ollama_registry = "https://registry.ollama.ai"
+
+[[volumes]]
+id = "archivio"
+root = "/srv/arca/archivio"
+read_only = false
+```
+
+When `blob_store` is enabled, Arca stores the files of a completed lock in the
+content-addressed object store. A hardlink is preferred when the target and the
+object are on the same filesystem; otherwise Arca writes a verified copy. Adopted
+content and git checkouts are copied rather than hardlinked, so a later edit of
+an external file cannot change an object. During a `copy` or `move` import, if
+the source preview matches an object already present on the destination volume,
+Arca writes the target from that object instead of reading the source again; a
+missing or differently sized object falls back to the source. Ingest and
+garbage collection are also available as explicit admin actions under
+**Settings > Advanced**; automatic ingest never fails a completed download, it
+only logs a warning.
+
+With `keep_releases` greater than zero, an update snapshots the current target
+under `00_meta/snapshots/<artifact>/<release>` before the download starts.
+Model and dataset files are hardlinked when possible; git checkouts are copied.
+The previous descriptor points at the snapshot, so it stays available after the
+target is replaced. Zero disables new snapshots: the previous descriptor is
+marked metadata-only when its target is reused, and its bytes are not preserved.
+Retention pruning never runs unless `keep_releases` is greater than zero or the
+operator runs it explicitly. Pruning keeps the current release plus the newest
+`keep` historical releases, turns older descriptors into metadata-only entries
+and removes their snapshot directories. A preview is read-only; apply refuses a
+read-only volume. Pinned releases are never pruned and do not consume a
+retention slot.
+
+```toml
+[registry]
+blob_store = true
+keep_releases = 1
+
+[[registry.retention]]
+artifact = "org/model-name"
+keep = 3
+```
+
+The object store does not replace the lock. A lock remains the proof that the
+item is complete, and release descriptors remain derived metadata. Old archives
+without `00_meta/objects` keep working. The store holds one object per SHA-256.
+With `blob_store` enabled, a Hugging Face download hardlinks each verified target
+into the store, so the target is a link to the object and bytes are not
+duplicated; when the object already exists, the target is relinked to it on a
+best-effort basis (a target in use stays independent). Admin ingest on an older
+archive stores objects but does not relink existing targets, so it does not
+reclaim their duplicate bytes.
 
 ## Settings in the admin console
 
@@ -345,6 +448,18 @@ The on-disk layout is a stable contract:
   00_meta/
     locks/
       <id>.json
+    releases/
+      <artifact-key>/
+        <release-key>.json
+    aliases/
+      <artifact-key>.json
+    snapshots/
+      <artifact-key>/
+        <release-key>/
+    objects/
+      sha256/
+        <xx>/
+          <hex>
     checksums/
       <id>.sha256
     selections/
@@ -365,6 +480,18 @@ kept unchanged for compatibility with existing archives. Do not rename them.
 - `manifest.json` is the plan and the source of truth for item metadata.
 - `00_meta/locks/<id>.json` is the completion proof. A lock is written after
   every file is in place and verified.
+- `00_meta/releases` holds immutable release descriptors, one per artifact and
+  release. `00_meta/aliases` maps mutable names such as `latest` to a release.
+  Both are derived sidecars: an archive without them still indexes, and the
+  admin backfill can create them. The lock always wins on a mismatch.
+- `00_meta/snapshots` holds the previous target of an update when
+  `registry.keep_releases` is greater than zero. A snapshot is a hardlink or
+  verified copy; the descriptor points at it. Pruning removes the directory and
+  turns the descriptor into metadata only.
+- `00_meta/objects/sha256` holds content-addressed objects when
+  `registry.blob_store` is enabled. Two hex characters are the fan-out
+  directory; an object has no extension and its name is its SHA-256. The object
+  store is additive and can be collected or repopulated independently.
 - `checksums` and `selections` are written alongside a lock when applicable.
 - `backups` contains timestamped manifest copies made before admin manifest
   edits.

@@ -178,11 +178,13 @@ any pre-existing archive.
 `manifest.json` is the plan: IDs, kinds, tiers, targets, revisions, licenses,
 file-selection rules, and the archive budget. `00_meta/locks/<id>.json` is the
 completion record: the resolved commit, file list, sizes, SHA-256 values, and
-download metadata. The lock also keeps repository facts captured at download
-time, including the licence declared in the model card, the gated flag and the
-archived README/licence files. Locks are written last, using an atomic replace.
-An item is complete when it has a lock; `verify` checks that the recorded files
-are still present and intact.
+download metadata, including canonical source and revision URLs. The lock also
+keeps repository facts captured at download time, including the licence declared
+in the model card, the gated flag and the archived README/licence files. Locks
+are written last, using an atomic replace. An item is complete when it has a
+lock; `verify` checks that the recorded files are still present and intact.
+The item dialog links to the source page and exact revision when known, and
+shows the commit, download time, lock path, and API and file endpoints.
 
 ### Volumes
 
@@ -201,6 +203,12 @@ hash-guarded and requires an `arcad` restart. The tab reports per-volume
 capacity, archive composition by type and the largest indexed items, with
 actions to browse the catalog, plan, add or change write access.
 
+**Volumes** in the top navigation is the read-only storage overview: aggregate
+archive size and composition, then per-volume capacity, health, mount state and
+the space still free. It links each volume back to the filtered catalog and to
+**Admin → Volumes** for changes; the static policy notes live under **How
+volumes work**.
+
 ### Public plane
 
 The public side is read-only. It serves the catalog, item metadata, published
@@ -210,12 +218,31 @@ other public routes require `Authorization: Bearer <token>` or `?token=`.
 
 ### Admin plane
 
-The admin console lives in the same web UI but has its own authentication. It
-is available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
-non-loopback bind and no admin token, the admin plane is disabled. Its tabs
-follow the archive workflow: overview, volumes, add & download, import, plan &
-operations and jobs; sharing, engines and the manifest editor cover
-configuration; docs & proposals close the loop.
+The admin plane lives in the same web UI but has its own authentication. It is
+available only from loopback or with `X-Arca-Admin: <admin-token>`. With a
+non-loopback bind and no admin token, the admin plane is disabled.
+
+The interface separates daily acquisition from policy:
+
+- **Downloads** is a first-class workspace with three sections: add & download,
+  import from disk, and jobs & queue. It keeps the inspect → review → download
+  loop together, including live progress, retries and logs.
+- **Admin** holds configuration: overview, plan (capacity & queue plus the
+  manifest editor), volumes, sharing, documentation and settings.
+
+A fixed status dock is visible at the bottom of every view. It reports catalog
+readiness, the current job (live progress, transfer speed and ETA when they can
+be measured, a paused job's saved file counts, or the last outcome), the explicit
+queue count and next job, and free space on the primary volume; each block opens
+**Catalog**, **Downloads > Jobs & queue**, or **Volumes**. If the server stops
+answering, the dock itself reports the outage and retries instead of leaving a
+stale ready count on screen. Jobs are polled every two seconds while work is
+active and every fifteen seconds when idle. The catalog refreshes itself while
+it is visible - every three seconds during active work and every ten seconds
+when idle - and immediately when a job finishes, so a new item, a completed
+download or a published translation appears without reloading the page.
+Unchanged data does not replace the DOM, so filters, search and scroll keep
+their position.
 
 ### Documentation pipeline
 
@@ -223,7 +250,14 @@ For an item, Arca builds a deterministic fact pack, asks an LLM for a structured
 proposal, validates the result in code, and keeps it in staging until a human
 approves it. Published documents and curation overlays live under
 `config\state\`, not in the archive. The LLM has no write access to the
-manifest, locks, or archive files.
+manifest, locks, or archive files. Generation is proposal-first: an "all items"
+or automatic run skips languages that are already published, waiting in a
+current pending proposal, or covered by an active documentation job. The admin
+table labels pending proposals separately from missing variants and offers
+review beside each pending language. Each language is approved separately; a
+public card served in the other published language is labelled `fallback`, so a
+missing translation is visible instead of silently ignoring the language
+selector.
 
 ## Adding content
 
@@ -254,23 +288,54 @@ reused. Use `--update` to resolve a new upstream revision, or `--force` to
 ignore locks and space checks and replace bad files. Gated repositories need an
 Hugging Face token in `arca.toml` or in the configured environment variable.
 
-In the admin console, **Add & download** is the guided path: paste a Hugging
-Face model or dataset link, or an `org/model` shorthand, inspect the source,
-review the manifest diff, then add the item and start a normal download job.
-Git remotes use the same flow. The JSON manifest editor stays available for
-bulk imports.
+Open **Downloads** in the top navigation. **Add & download** is the guided
+path: paste a Hugging Face model or dataset link, or an `org/model` shorthand,
+an Ollama link, or a git remote. Inspect the source, review the manifest diff,
+then choose **Add & download** to write the manifest entry and queue a normal
+job, or **Add to list** to write only the manifest entry. The JSON manifest
+editor stays available under **Admin > Plan > Manifest** for bulk edits.
+
+### Download Ollama bundles
+
+Paste an `https://ollama.com/library/...` link, a bare `name:tag`, an
+`ollama://...` reference or a registry manifest URL into the same review. Arca
+resolves the tag through the OCI registry and lists the available platform
+variants; `variant` selects `os/arch`, an explicit variant suffix or a full
+manifest digest, and otherwise Arca prefers `linux/amd64`, then `linux/arm64`,
+then the first entry. The archive receives the complete bundle: weights,
+template, parameters, system prompt, licence, config and the exact manifest
+bytes. Every layer digest and size is verified before the lock. The lock records
+`repo_type = "ollama"` and the bundle facts; a tag change creates a new release
+instead of overwriting the old descriptor. `ollama.com`, `registry.ollama.ai`
+and other `ollama.ai` subdomains are allowed by default; private or additional
+hosts are configured in `[registry]`. See
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#ollama-and-oci-registries).
+
+Downloading and the manifest are deliberately distinct:
+
+- a **manifest entry** says what Arca should have;
+- a **lock** is written only after a job verifies every file and proves the item
+  complete;
+- **downloaded files** are the bytes on disk. A catalog item with a manifest
+  entry but no lock is shown as planned, not complete.
 
 Example:
 
-1. Open `http://127.0.0.1:8080/#admin` and choose **Add & download**.
+1. Open `http://127.0.0.1:8080/#downloads/web`.
 2. Paste `https://huggingface.co/hf-internal-testing/tiny-random-bert/tree/main`.
 3. Check the suggested id `tiny-random-bert`, target
    `01_modelli/01_llm/tiny-random-bert` and revision `main`, then press
    **Inspect**.
-4. Review the commit, licence, size and manifest diff, then choose **Add and
-   download** to apply the change and queue the normal download job.
-5. For a git remote, paste the repository URL instead; Hugging Face inspection
-   is skipped and the same manifest review applies.
+4. Review the commit, licence, size and manifest diff, then choose
+   **Add & download**.
+5. Follow the job in **Jobs & queue** in the same workspace; pause, resume,
+   cancel, retry or open its log there. Pausing keeps the `.arca-part` files.
+   On resume Arca re-reads them to seed the SHA-256 check before sending Range;
+   the job view reports that phase and the bytes already on disk, so the bar
+   continues from partial progress instead of restarting at zero.
+6. For a git remote, paste the repository URL instead; Hugging Face inspection
+   is skipped and the same manifest review applies. For an Ollama link, the
+   review shows the manifest digest, platform variants and bundle facts.
 
 Git items are cloned with `git`, which must be available in `PATH`. Manual
 items are catalog entries that are populated by import rather than download.
@@ -309,24 +374,25 @@ last. `--force` bypasses the duplicate check and moves conflicting destination
 files to `.bad-<timestamp>` quarantine. See [docs/CLI.md](docs/CLI.md) for all
 modes and safety rules.
 
-The admin **Import** tab exposes the same modes with preview and confirmation.
-Its folder browser lists Windows drives or Linux roots and shows a
-metadata-only total size for the open folder, so an empty or unfinished source
+**Downloads > Import from disk** exposes the same modes with preview and
+confirmation. Its folder browser lists Windows drives or Linux roots and shows
+a metadata-only total size for the open folder, so an empty or unfinished source
 is obvious before hashing. Selecting a source proposes an ID and a destination
 from its layout (`01_modelli/...`, `02_dataset/...`, or the last model folder
-and format); the destination remains editable. The **Sources** tab scans a
-folder read-only: for an Arca archive it lists every manifest item with its
-repository, target, revision, and lock; for a plain folder it lists the model,
-dataset, and git folders it recognizes. You can select all or only some items,
-choose the volume and hardlink/move, and queue one verified import job per item.
-Nothing is written until the import is confirmed. When the source is another
-Arca archive, its manifest and locks provide the repository, revision, and
-commit for the imported items.
+and format); the destination remains editable. The same section scans a folder
+read-only: for an Arca archive it lists every manifest item with its repository,
+target, revision, and lock; for a plain folder it lists the model, dataset, and
+git folders it recognizes. You can select all or only some items, choose the
+volume and hardlink/move, and queue one verified import job per item. Nothing is
+written until the import is confirmed. When the source is another Arca archive,
+its manifest and locks provide the repository, revision, and commit for the
+imported items.
 
 Import jobs report live progress with bytes and file counts, first while
-hashing and then while copying, linking, moving, or adopting. The **Import**
-tab shows the active bar and the **Jobs** tab keeps a live queue that refreshes
-while work is running, so a long verification no longer looks stalled.
+hashing and then while copying, linking, moving, or adopting. The import section
+shows the active bar, and **Downloads > Jobs & queue** keeps a live queue that
+refreshes while work is running, so a long verification no longer looks
+stalled.
 
 ### Adopt an existing archive
 
@@ -345,29 +411,40 @@ or pass `--writable` during adoption.
 
 ### Manage from the web UI
 
-The public page is for browsing the catalog and downloading files. The admin
-section adds:
+The public page is for browsing the catalog and downloading files. The rest of
+the interface is organized by task:
+
+**Downloads** (top navigation) is the acquisition workspace:
+
+- **Add & download**: paste a Hugging Face model/dataset link, an Ollama link or
+  a git remote, inspect commit, licence, size and platform variants, review the
+  manifest diff and budget, then add the item and optionally queue the download.
+  **Add to list** writes only the manifest entry; **Add & download** also queues
+  a job.
+- **Import from disk**: preview and apply a local import with a folder browser,
+  manage external sources, and run read-only scans of local folders or Arca
+  archives with selectable candidates.
+- **Jobs & queue**: a live queue with byte and file progress for download,
+  verify, index, documentation, and import jobs, plus a status filter with
+  counts and pause, resume, cancel, retry, and logs. The same section starts
+  downloads for manifest entries that have no lock yet.
+
+**Admin** holds configuration and policy:
 
 - **Overview**: archive, provider, job, proposal, and documentation status with
-  workflow shortcuts.
+  workflow shortcuts and the setup checklist (volume, optional Hugging Face
+  token, engine/provider, optional sharing, first item).
+- **Plan**: two sub-pages. **Capacity & queue** previews the `arcad plan`
+  selection for a tier, kind, category, or explicit IDs, inspects free space and
+  budget, then queues download or verification for exactly those items; force,
+  git update, and SHA256 verification are available before queueing.
+  **Manifest** adds, edits, or retires manifest entries with a field-by-field
+  diff, HF metadata inspection, budget and space checks, manifest backup, and
+  audit. An upsert that would replace an existing entry asks for confirmation.
 - **Volumes**: capacity and free space per volume, archive composition by type
   as doughnut charts, storage totals from the index, largest items, and actions
   to browse the catalog, plan for the volume, add an item, or switch between
   writable and read-only. Adding or adopting a volume still requires a restart.
-- **Add & download**: paste a Hugging Face model/dataset link or a git remote,
-  inspect commit, licence and size, review the manifest diff and budget, then add
-  the item and optionally queue the download. Bulk JSON imports remain in the
-  manifest editor.
-- **Import**: preview and apply a local import with a folder browser, manage
-  external sources, and run read-only scans of local folders or Arca archives
-  with selectable candidates.
-- **Plan & operations**: preview the `arcad plan` selection for a tier, kind,
-  category, or explicit IDs, inspect free space and budget, then queue download
-  or verification for exactly those items. Force, git update, and SHA256
-  verification are available before queueing.
-- **Manifest editor**: add, edit, or retire manifest items with a field-by-field
-  diff, HF metadata inspection, budget and space checks, manifest backup, and
-  audit. An upsert that would replace an existing item asks for confirmation.
 - **AI providers** under **Settings**: connect an LLM provider once and pick
   models from the list it exposes. Arca reads OpenAI-compatible `/v1/models`
   metadata and, on Ollama hosts, the native `/api/tags` and `/api/show`
@@ -384,16 +461,11 @@ section adds:
   show whether they are set and where they come from. Access and Advanced edits
   validate the complete TOML, back it up, and use a base hash; a restart is
   requested where the runtime needs one. Rare settings stay visible in
-  **Advanced** instead of hidden menus. **Overview** starts with a setup
-  checklist: volume, optional Hugging Face token, engine/provider, optional
-  sharing, first import.
-- **Jobs**: a live queue with byte and file progress for download, verify,
-  index, documentation, and import jobs, plus a status filter with counts and
-  pause, resume, cancel, retry, and logs.
-- **Docs & proposals**: per-item documentation status and generation beside the
-  staged proposals; approve or reject each language separately. The tab shows
-  the latest documentation job, its progress and any provider error, so a
-  failed generation is visible without opening Jobs.
+  **Advanced** instead of hidden menus.
+- **Documentation**: per-item documentation status and generation beside the
+  staged proposals; approve or reject each language separately. The section
+  shows the latest documentation job, its progress and any provider error, so a
+  failed generation is visible without opening the queue.
 - **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
   opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
   metainfo, download a fresh item from a magnet link or info hash, and inspect
@@ -497,6 +569,7 @@ installer remain on the roadmap.
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
+| [specs/versioned-registry/](specs/versioned-registry/README.md) | Planned versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
@@ -521,6 +594,20 @@ volume filter in the public catalog. The **0.4.0** line added volume management,
 the global sharing switch (off by default) and the review-first Add & download
 flow.
 
+The next planned program is a **versioned, pull-only local registry** between
+upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
+aliases, an Ollama source with the complete bundle, a runner client that writes
+the local Ollama store, volume mirroring and state backup, git history and paper
+metadata. It is additive: the current manifest, locks, item APIs and public file
+routes keep working. The design and phased plan are in
+[`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
+layer, retention snapshots and the additive blob store are implemented:
+immutable descriptors, aliases, synthetic releases for old locks, an admin
+backfill, hardlink/copy snapshots before an update, per-artifact retention with
+pinning, and content-addressed objects with previewed garbage collection. The
+Ollama source, runner client, mirror, git history and papers are not implemented
+yet.
+
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
@@ -533,15 +620,18 @@ soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. Ollama bundle import from local blobs and manifests.
-2. Multi-location deduplication by SHA-256, with one catalog entry and several
+1. An Ollama registry source, complete bundle import and a runner pull client
+   that materializes the local Ollama store.
+2. Volume mirroring and automated state backup.
+3. Git history, LFS and submodules; paper and engine artifact metadata.
+4. Multi-location deduplication by SHA-256, with one catalog entry and several
    locations.
-3. A Windows service installer and Docker images. The Windows path is
+5. A Windows service installer and Docker images. The Windows path is
    portable-only; the Linux/Raspberry Pi systemd packaging is included in this
    release. See [packaging/windows/README.md](packaging/windows/README.md).
-4. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
+7. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
    descriptor, trust policy, verification before use and quarantine.
-5. A supported public sharing plane. The sharing runtime exists and is opt-in,
+8. A supported public sharing plane. The sharing runtime exists and is opt-in,
    per-item and disabled by default, but it is not release-supported for
    untrusted peers until the Trust layer is complete.
 

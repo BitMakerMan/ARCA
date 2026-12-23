@@ -55,8 +55,6 @@
   const tokenError = $("#tokenError");
   const tokenClear = $("#tokenClear");
   const gateClose = $("#gateClose");
-  const headerStatus = $("#headerStatus");
-  const headerStatusText = $("#headerStatusText");
   const headerP2P = $("#headerP2P");
   const confirmDialog = $("#confirmDialog");
   const volumeDialog = $("#volumeDialog");
@@ -72,12 +70,27 @@
   let currentDetailId = null;
   let checkingToken = false;
   let adminRefreshTimer = null;
+  let cockpitTimer = null;
+  let cockpitJobsBlocked = false;
+  let catalogTimer = null;
+  let catalogRefreshing = false;
+  let catalogSignature = "";
+  let catalogSeq = 0;
+  // Client-side sampling keeps the dock honest: a rate appears only after two
+  // polls with growing byte counts for the same job.
+  let cockpitSample = null;
+  let cockpitSpeed = null;
+  let cockpitActiveIds = null;
   let sharingItems = {};
 
   const admin = {
     ready: false,
     loading: false,
     tab: "overview",
+    planPage: "overview",
+    downloadsMode: "web",
+    downloadsBusy: false,
+    lastAdminError: "",
     status: null,
     control: null,
     sharing: null,
@@ -117,17 +130,21 @@
       pending: null,
       stale: false,
       busy: false,
+      phase: "",
       error: "",
       notice: "",
       job: null,
       autoId: "",
       autoTarget: "",
+      autoSize: "",
+      inspectVariant: "",
       form: {
         source: "",
         kind: "auto",
         id: "",
         repo: "",
         revision: "main",
+        variant: "",
         target: "",
         family: "",
         categoryPick: "",
@@ -229,6 +246,12 @@
   const state = {
     items: [],
     volumes: [],
+    volumeDetails: null,
+    volumeDetailsAt: 0,
+    volumeDetailsBusy: false,
+    volumeDetailsError: "",
+    cockpitJobs: [],
+    cockpitJobsLoaded: false,
     totals: {},
     generatedAt: "",
     q: "",
@@ -258,8 +281,8 @@
       health = await api("/health");
       paintHealth();
     } catch (err) {
-      headerStatus.classList.add("is-down");
-      headerStatusText.textContent = "server unreachable";
+      health = null;
+      renderCockpit();
     }
 
     if (health && health.auth_required && !token) {
@@ -267,9 +290,12 @@
       return;
     }
 
+    startCockpit();
+
     try {
       await loadCatalog();
       route();
+      scheduleCatalogRefresh(10000);
     } catch (err) {
       if (err && err.status === 401) {
         handleUnauthorized();
@@ -445,6 +471,9 @@
       await loadCatalog();
       hideGate();
       route();
+      cockpitJobsBlocked = false;
+      startCockpit();
+      scheduleCatalogRefresh(10000);
     } catch (err) {
       if (err && err.status === 401) {
         handleUnauthorized();
@@ -482,8 +511,16 @@
      Catalog loading
      ------------------------------------------------------------------------ */
 
-  async function loadCatalog() {
-    const data = await api("/api/catalog");
+  async function loadCatalog(options) {
+    const opts = options || {};
+    const seq = ++catalogSeq;
+    const data = await api("/api/catalog?lang=" + encodeURIComponent(lang));
+    if (seq !== catalogSeq) return false;
+    const signature = JSON.stringify(data);
+    if (catalogLoaded && !opts.force && signature === catalogSignature) {
+      return false;
+    }
+    catalogSignature = signature;
     state.items = Array.isArray(data.items) ? data.items : [];
     state.volumes = Array.isArray(data.volumes) ? data.volumes : [];
     state.totals = data.totals || {};
@@ -498,8 +535,40 @@
     updateMeta();
     renderCatalog();
     renderVolumes();
-    updateHeaderStatus();
-    loadSharingSummary();
+    renderCockpit();
+    if (!opts.silent) loadSharingSummary();
+    return true;
+  }
+
+  function scheduleCatalogRefresh(delay) {
+    if (catalogTimer) window.clearTimeout(catalogTimer);
+    catalogTimer = window.setTimeout(pollCatalog, delay);
+  }
+
+  // The catalog is the public status surface: keep it current while it is
+  // visible, without replacing the DOM when the server data did not change.
+  async function pollCatalog() {
+    catalogTimer = null;
+    if (document.hidden) {
+      scheduleCatalogRefresh(60000);
+      return;
+    }
+    if (!catalogLoaded || !health) {
+      scheduleCatalogRefresh(15000);
+      return;
+    }
+    if (state.view === "catalog" && !catalogRefreshing) {
+      catalogRefreshing = true;
+      try {
+        await loadCatalog({ silent: true });
+      } catch (err) {
+        if (err && err.status === 401) handleUnauthorized();
+      } finally {
+        catalogRefreshing = false;
+      }
+    }
+    const active = state.view === "catalog" && cockpitJobState().active.length > 0;
+    scheduleCatalogRefresh(active ? 3000 : state.view === "catalog" ? 10000 : 30000);
   }
 
   function paintHealth() {
@@ -514,7 +583,6 @@
     setStat("served", fmtBytes(health.bytes));
     const completeLabel = $("#statCompleteLabel");
     if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
-    updateHeaderStatus();
   }
 
   function paintStats() {
@@ -533,23 +601,6 @@
 
     const completeLabel = $("#statCompleteLabel");
     if (completeLabel) completeLabel.textContent = "ready out of " + fmtNum(total);
-
-    updateHeaderStatus();
-  }
-
-  function updateHeaderStatus() {
-    const total = Number(state.totals.items) || Number(health && health.items) || 0;
-    const complete = Number(state.totals.complete);
-    const ready = isFinite(complete) ? complete : Number(health && health.complete) || 0;
-    const bytes = Number(state.totals.bytes_complete);
-    const served = isFinite(bytes) ? bytes : Number(health && health.bytes) || 0;
-
-    headerStatus.classList.remove("is-down");
-    if (catalogLoaded) {
-      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready · " + fmtBytes(served);
-    } else if (health) {
-      headerStatusText.textContent = fmtNum(ready) + " / " + fmtNum(total) + " ready";
-    }
   }
 
   function setStat(name, value) {
@@ -732,6 +783,7 @@
       if (state.status === "planned" && item.complete) return false;
 
       if (q) {
+        const docs = itemDocs(item) || {};
         const haystack = [
           item.id,
           item.family,
@@ -745,6 +797,14 @@
           item.volume,
           item.target,
           (item.tags || []).join(" "),
+          docs.summary,
+          docs.description,
+          docs.role,
+          docs.category,
+          docs.family,
+          (docs.tags || []).join(" "),
+          (docs.highlights || []).join(" "),
+          (docs.use_cases || []).join(" "),
         ]
           .join(" ")
           .toLocaleLowerCase("en");
@@ -836,13 +896,51 @@
       esc(label) + "</span>";
   }
 
+  // The language switch re-renders immediately, before the matching catalog
+  // response arrives. Hide metadata generated for the previous language so a
+  // card never shows a wrong or missing fallback marker for a moment.
+  function itemDocs(item) {
+    const docs = item && item.docs;
+    if (!docs || !docs.lang) return null;
+    if (docs.lang_requested && docs.lang_requested !== lang) return null;
+    return docs;
+  }
+
+  function docsBadgeHTML(item) {
+    const docs = itemDocs(item);
+    if (!docs) return "";
+    const label = String(docs.lang).toUpperCase();
+    const language = docs.lang === "it" ? t("Italian") : t("English");
+    const fallback = docs.lang_fallback ? " (" + t("fallback") + ")" : "";
+    const title = t("Documentation") + " · " + language + fallback;
+    return '<span class="badge docs" title="' + esc(title) + '" data-no-i18n>' +
+      esc(t("docs") + " · " + label + fallback) + "</span>";
+  }
+
+  function itemTags(item) {
+    const meta = itemDocs(item);
+    const docs = meta && Array.isArray(meta.tags) ? meta.tags : [];
+    const own = Array.isArray(item.tags) ? item.tags : [];
+    const out = [];
+    docs.concat(own).forEach(function (tag) {
+      const value = String(tag == null ? "" : tag).trim();
+      if (value && out.indexOf(value) === -1) out.push(value);
+    });
+    return out;
+  }
+
   function cardHTML(item) {
     const ready = !!item.complete;
-    const tags = (item.tags || []).slice(0, 3);
+    const tags = itemTags(item).slice(0, 3);
     const category = categoryLabel(item.category);
     const tier = item.tier || "";
     const kind = item.kind || "";
     const format = item.format || "";
+    const docs = itemDocs(item);
+    const summary = docs && (docs.summary || docs.description)
+      ? String(docs.summary || docs.description).trim()
+      : "";
+    const description = summary || item.role || "No description.";
 
     return (
       '<a class="card ' + (ready ? "is-ready" : "is-planned") + '" href="#item/' +
@@ -852,12 +950,16 @@
       (ready ? "complete" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
+      (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
+      docsBadgeHTML(item) +
       sharingBadgeHTML(item.id) +
       "</div>" +
       '<div class="card-head"><h3 data-no-i18n>' + esc(item.id) + "</h3>" +
       '<p class="repo">' + esc(item.repo || "—") + "</p></div>" +
-      '<p class="role"' + (item.role ? " data-no-i18n" : "") + ">" + esc(item.role || "No description.") + "</p>" +
+      '<p class="role"' + (summary || item.role ? " data-no-i18n" : "") + ">" + esc(description) + "</p>" +
       '<div class="card-tags">' +
       (tags.length
         ? tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("")
@@ -987,45 +1089,114 @@
      Volumes
      ------------------------------------------------------------------------ */
 
+  function volumesAreDetailed() {
+    return Array.isArray(state.volumeDetails) && state.volumeDetails.length > 0;
+  }
+
+  function volumeList() {
+    if (volumesAreDetailed()) return state.volumeDetails;
+    return Array.isArray(state.volumes) ? state.volumes : [];
+  }
+
   function renderVolumes() {
+    const summary = $("#volumesSummary");
     const grid = $("#volumesGrid");
     if (!grid) return;
 
-    if (!state.volumes.length) {
-      grid.innerHTML =
-        '<div class="empty-state span-all"><h3>No volumes configured</h3>' +
-        "<p>Add a volume in <code>arca.toml</code> and re-read the index.</p></div>";
+    const detailed = volumesAreDetailed();
+    const volumes = volumeList();
+    const stamp = $("#volumesUpdated");
+    if (stamp) {
+      stamp.textContent = state.volumeDetailsAt
+        ? t("updated " + new Date(state.volumeDetailsAt).toLocaleTimeString(uiLocale()))
+        : state.volumeDetailsBusy
+          ? t("loading capacity…")
+          : "—";
+    }
+    if (summary) {
+      const notice = state.volumeDetailsError
+        ? '<div class="callout volumes-notice"><strong>Capacity unavailable</strong><p>' +
+          esc(t(state.volumeDetailsError)) + "</p></div>"
+        : "";
+      summary.innerHTML = notice + (detailed ? storageOverviewHTML(volumes) : "");
+    }
+
+    if (!volumes.length) {
+      grid.innerHTML = state.volumeDetailsBusy
+        ? '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div></div>'
+        : '<div class="empty-state span-all"><h3>' + esc(t("No volumes configured")) + "</h3>" +
+          "<p>" + esc(t("Add a volume in")) + " <code>arca.toml</code> " + esc(t("and re-read the index.")) + "</p></div>";
       return;
     }
 
-    grid.innerHTML = state.volumes
-      .map(function (volume) {
-        const items = state.items.filter(function (item) { return item.volume === volume.id; });
-        const total = Number(volume.items) || items.length;
-        const complete = Number(volume.complete) || items.filter(function (item) { return item.complete; }).length;
-        const bytes = items.reduce(function (acc, item) {
-          return acc + (item.complete ? Number(item.size_bytes) || 0 : 0);
-        }, 0);
-        const pct = total > 0 ? Math.min(100, Math.round((complete / total) * 100)) : 0;
+    grid.innerHTML = volumes.map(publicVolumeCardHTML).join("");
+  }
 
-        return (
-          '<article class="volume-card">' +
-          '<div class="volume-head">' +
-          '<span class="volume-icon" aria-hidden="true">' +
-          '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 13h17" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="17.2" cy="16" r="1" fill="currentColor"/></svg>' +
-          "</span>" +
-          "<div><h3>" + esc(volume.id) + "</h3><code>" + esc(volume.root) + "</code></div>" +
-          "</div>" +
-          '<div class="volume-stats"><strong>' + fmtNum(complete) + "</strong> complete" +
-          '<span class="sep">·</span><span>' + fmtNum(total) + " items</span>" +
-          '<span class="sep">·</span><span>' + fmtBytes(bytes) + " served</span></div>" +
-          '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
-          '" aria-label="Volume completion ' + esc(volume.id) + '"><i data-progress="' + pct + '"></i></div>' +
-          '<div class="volume-foot"><span>' + pct + "% complete</span><span class=\"ro\">read-only</span></div>" +
-          "</article>"
-        );
-      })
-      .join("");
+  function publicVolumeCardHTML(volume, index) {
+    const capacity = volumeCapacity(volume);
+    const analytics = volume.archive_bytes != null && Array.isArray(volume.kinds);
+    const total = Number(volume.items) || 0;
+    const complete = Number(volume.complete) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((complete / total) * 100)) : 0;
+    const space = capacity.hasSpace
+      ? fmtBytes(capacity.free) + " " + t("free of") + " " + fmtBytes(capacity.total)
+      : t(volume.available === false ? "disk not mounted" : "space unavailable");
+    return '<article class="volume-card public-volume-card">' +
+      '<div class="volume-head"><span class="volume-icon" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+      '<path d="M3.5 13h17" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+      '<circle cx="17.2" cy="16" r="1" fill="currentColor"/></svg></span>' +
+      '<div class="volume-head-copy"><h3>' + esc(volume.id) +
+      (index === 0 ? ' <span class="admin-badge">primary</span>' : "") + "</h3>" +
+      '<code title="' + esc(volume.root) + '">' + esc(volume.root) + "</code>" +
+      '<div class="volume-stats">' + volumeBadges(volume) +
+      (volume.archive_name && volume.archive_name !== volume.id
+        ? '<span class="admin-muted">' + esc(volume.archive_name) + "</span>"
+        : "") +
+      "</div></div></div>" +
+      '<div class="volume-metrics">' +
+      "<span><strong>" + fmtNum(complete) + "</strong> " + esc(t("ready")) + "</span>" +
+      "<span><strong>" + fmtNum(total) + "</strong> " + esc(t("items")) + "</span>" +
+      (analytics
+        ? "<span><strong>" + esc(fmtBytes(volume.archive_bytes || 0)) + "</strong> " + esc(t("archive")) + "</span>"
+        : "") +
+      "<span>" + esc(space) + "</span>" +
+      "</div>" +
+      (analytics
+        ? '<div class="volume-capacity">' + capacityBarHTML(volume) + capacityLegendHTML(volume) + "</div>"
+        : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct +
+          '" aria-label="Volume completion ' + esc(volume.id) + '"><i data-progress="' + pct + '"></i></div>') +
+      (analytics && Number(volume.planned_bytes) > 0
+        ? '<p class="panel-caption volume-planned">' + esc(t("Planned")) + ": " + esc(fmtBytes(volume.planned_bytes)) + "</p>"
+        : "") +
+      (volume.error ? '<p class="form-error">' + esc(volume.error) + "</p>" : "") +
+      '<div class="volume-public-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-volume-catalog="' + esc(volume.id) + '">' +
+      esc(t("Browse items")) + "</button></div></article>";
+  }
+
+  async function refreshVolumeDetails(force) {
+    if (state.volumeDetailsBusy) return;
+    if (!health || health.admin_enabled === false) return;
+    const fresh = state.volumeDetailsAt && Date.now() - state.volumeDetailsAt < 30000;
+    if (!force && fresh) return;
+    state.volumeDetailsBusy = true;
+    renderVolumes();
+    try {
+      const data = await adminApi("/api/admin/volumes");
+      state.volumeDetails = Array.isArray(data.volumes) ? data.volumes : [];
+      state.volumeDetailsAt = Date.now();
+      state.volumeDetailsError = "";
+    } catch (err) {
+      state.volumeDetailsAt = Date.now();
+      state.volumeDetailsError = err && err.status === 401
+        ? "Sign in to Admin to see capacity and composition."
+        : "Capacity and composition are temporarily unavailable.";
+    } finally {
+      state.volumeDetailsBusy = false;
+      renderVolumes();
+      renderCockpit();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -1046,7 +1217,7 @@
     detailBody.scrollTop = 0;
 
     try {
-      const item = await api("/api/items/" + encodeURIComponent(id));
+      const item = await api("/api/items/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
       if (seq !== detailSeq) return;
       renderDetail(item);
     } catch (err) {
@@ -1072,6 +1243,14 @@
     const revision = String(item.revision || "");
     const revShort = revision ? revision.slice(0, 12) : "";
     const repoUrl = repositoryUrl(item);
+    const sourceUrl = externalHref(item.source_url) || externalHref(repoUrl);
+    const revisionUrl = externalHref(item.source_revision_url);
+    const volumeInfo = volumeList().find(function (volume) { return volume.id === item.volume; });
+    const lockPath = volumeInfo && volumeInfo.root
+      ? displayPath(volumeInfo.root, "00_meta/locks/" + item.id + ".json")
+      : "";
+    const itemApiHref = "/api/items/" + encodeURIComponent(item.id);
+    const itemFilesHref = "/files/" + encodeURIComponent(item.id) + "/";
     const tier = item.tier || "";
     const kind = item.kind || "";
     const format = item.format || "";
@@ -1100,7 +1279,10 @@
       (ready ? "complete" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
+      (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
+      (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
+      (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
       '<span id="detailSharingBadge">' + sharingBadgeHTML(item.id) + "</span>";
 
     const sub = [];
@@ -1121,10 +1303,32 @@
       metaRow("Volume", item.volume ? "<code>" + esc(item.volume) + "</code>" : "—") +
       metaRow("Path", item.target ? "<code>" + esc(item.target) + "</code>" : "—") +
       metaRow("Revision", item.revision_requested ? "<code>" + esc(item.revision_requested) + "</code>" : "—") +
-      metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revShort) + "…</code>" : "—") +
-      metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
       metaRow("Size", fmtBytes(item.size_bytes)) +
       metaRow("Files", fmtNum(fileCount));
+
+    const sourceCell = sourceUrl
+      ? '<a class="link-inline" href="' + esc(sourceUrl) + '" target="_blank" rel="noreferrer noopener" title="' +
+        esc(sourceUrl) + '">' + esc(item.repo || sourceUrl) + "</a>"
+      : item.repo ? "<code>" + esc(item.repo) + "</code>" : "—";
+    const revisionCell = revisionUrl
+      ? '<a class="link-inline" href="' + esc(revisionUrl) + '" target="_blank" rel="noreferrer noopener" title="' +
+        esc(revisionUrl) + '">' + esc(revShort) + "…</a>"
+      : revision ? '<code title="' + esc(revision) + '">' + esc(revShort) + "…</code>" : "—";
+    const provenance =
+      metaRow("Source", sourceCell) +
+      metaRow("Revision", revisionCell) +
+      metaRow("Commit", revision ? '<code title="' + esc(revision) + '">' + esc(revision) + "</code>" : "—") +
+      (item.release && item.release.release
+        ? metaRow("Release", '<code title="' + esc(item.release.release) + '">' + esc(item.release.release) + "</code>")
+        : "") +
+      metaRow("Downloaded", esc(item.downloaded_at ? fmtDate(item.downloaded_at) : "—")) +
+      metaRow("Lock", lockPath ? '<code title="' + esc(lockPath) + '">' + esc(lockPath) + "</code>" : "—") +
+      metaRow("API", '<a class="link-inline" href="' + esc(itemApiHref) + '" target="_blank" rel="noreferrer noopener">' +
+        esc(itemApiHref) + "</a>") +
+      metaRow("Files", ready
+        ? '<a class="link-inline" href="' + esc(itemFilesHref) + '" target="_blank" rel="noreferrer noopener">' +
+          esc(itemFilesHref) + "</a>"
+        : "—");
 
     const licenseFiles = Array.isArray(item.license_files) ? item.license_files : [];
     const licenseSource = item.license_source === "repository"
@@ -1173,10 +1377,12 @@
       "</div>" +
       commandHTML(item) +
       "</section>" +
+      releasePanelHTML(item) +
       '<div id="detailDocsSlot"></div>' +
       "</div>" +
       '<aside class="detail-side">' +
       '<section class="panel detail-panel"><h3>Identity</h3><dl class="meta-list">' + meta + "</dl></section>" +
+      '<section class="panel detail-panel"><h3>Provenance</h3><dl class="meta-list">' + provenance + "</dl></section>" +
       '<section class="panel detail-panel"><h3>License</h3>' + license + "</section>" +
       "</aside>" +
       "</div>";
@@ -1192,24 +1398,174 @@
     }
   }
 
+  function docLangBadgesHTML(doc) {
+    const shown = String(doc.lang || "en").toUpperCase();
+    const available = Array.isArray(doc.available_langs) ? doc.available_langs : [];
+    return '<span class="admin-badge ok">' + esc(shown) + "</span>" +
+      (doc.lang_fallback
+        ? ' <span class="admin-badge warn">' + esc(t("fallback")) + "</span>"
+        : "") +
+      (available.length
+        ? ' <span class="admin-muted" data-no-i18n>' + esc(available.map(function (code) {
+            return String(code).toUpperCase();
+          }).join(" · ")) + "</span>"
+        : "");
+  }
+
+  function docListHTML(title, values) {
+    const list = Array.isArray(values)
+      ? values.map(function (value) { return String(value || "").trim(); }).filter(function (value) { return !!value; })
+      : [];
+    if (!list.length) return "";
+    return '<div class="doc-section"><h4>' + esc(t(title)) + "</h4><ul>" +
+      list.map(function (value) { return "<li data-no-i18n>" + esc(value) + "</li>"; }).join("") +
+      "</ul></div>";
+  }
+
+  function docsPanelHTML(doc, options) {
+    const full = !!(options && options.full);
+    const meta = [];
+    if (doc.category) meta.push([t("Category"), doc.category]);
+    if (doc.role) meta.push([t("Role"), doc.role]);
+    if (doc.family) meta.push([t("Family"), doc.family]);
+    if (doc.hardware) meta.push([t("Hardware"), doc.hardware]);
+    if (full && doc.approved_at) meta.push([t("Approved"), fmtDate(doc.approved_at)]);
+    const metaHTML = meta.length
+      ? '<dl class="meta-list doc-meta">' + meta.map(function (pair) {
+          return "<div><dt>" + esc(pair[0]) + "</dt><dd data-no-i18n>" + esc(pair[1]) + "</dd></div>";
+        }).join("") + "</dl>"
+      : "";
+    const tags = Array.isArray(doc.tags) ? doc.tags : [];
+    const warnings = Array.isArray(doc.warnings) ? doc.warnings : [];
+    return '<section class="panel detail-panel detail-docs">' +
+      '<div class="panel-head"><h3>' + esc(t("Documentation")) + "</h3>" +
+      '<span class="panel-note">' + docLangBadgesHTML(doc) + "</span></div>" +
+      (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
+      metaHTML +
+      (doc.description ? '<div class="doc-section"><h4>' + esc(t("Description")) + "</h4>" +
+        '<p data-no-i18n>' + esc(doc.description) + "</p></div>" : "") +
+      docListHTML("Highlights", doc.highlights) +
+      docListHTML("Use cases", doc.use_cases) +
+      (warnings.length
+        ? '<div class="doc-section"><h4>' + esc(t("Warnings")) + "</h4>" +
+          warnings.map(function (value) {
+            return '<p class="warning" data-no-i18n>' + esc(value) + "</p>";
+          }).join("") + "</div>"
+        : "") +
+      (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) {
+        return '<span class="tag">' + esc(tag) + "</span>";
+      }).join("") + "</div>" : "") +
+      (full
+        ? '<details class="doc-details"><summary>' + esc(t("Read the full card")) +
+          "</summary><pre class=\"markdown-view\">" + esc(doc.markdown || "") + "</pre></details>"
+        : "") +
+      "</section>";
+  }
+
   async function loadDetailDoc(id) {
+    if (currentDetailId !== id) return;
+    const slot = $("#detailDocsSlot");
+    const item = state.items.find(function (entry) { return entry.id === id; });
+    const docs = itemDocs(item);
+    if (slot) {
+      if (docs) slot.innerHTML = docsPanelHTML(docs, { full: false });
+      else if (item && item.docs) slot.innerHTML = "";
+    }
     try {
       const doc = await api("/api/docs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
       if (currentDetailId !== id) return;
-      const slot = $("#detailDocsSlot");
-      if (!slot) return;
-      const tags = Array.isArray(doc.tags) ? doc.tags : [];
-      slot.innerHTML = '<section class="panel detail-panel detail-docs">' +
-        '<div class="panel-head"><h3>Documentation</h3><span class="panel-note" data-no-i18n>' +
-        esc((doc.provider || "") + " / " + (doc.model || "")) + "</span></div>" +
-        (doc.summary ? '<p class="detail-doc-summary" data-no-i18n>' + esc(doc.summary) + "</p>" : "") +
-        (tags.length ? '<div class="tag-cloud">' + tags.map(function (tag) { return '<span class="tag">' + esc(tag) + "</span>"; }).join("") + "</div>" : "") +
-        '<details class="doc-details"><summary>Read the full card</summary><pre class="markdown-view">' +
-        esc(doc.markdown || "") + "</pre></details>" +
-        "</section>";
+      const current = $("#detailDocsSlot");
+      if (!current) return;
+      current.innerHTML = docsPanelHTML(doc, { full: true });
     } catch (err) {
-      /* no documentation published: stay silent */
+      /* no documentation published: keep the compact card from the catalog */
     }
+  }
+
+  function releaseShort(value) {
+    const text = String(value || "");
+    return text.length > 22 ? text.slice(0, 20) + "…" : text;
+  }
+
+  function releaseStatus(release) {
+    return release && release.available ? "available" : "metadata only";
+  }
+
+  function releasePanelHTML(item) {
+    const current = item.release || null;
+    const releases = Array.isArray(item.releases) ? item.releases.slice() : [];
+    if (current && !releases.some(function (entry) { return entry.release === current.release; })) {
+      releases.unshift(current);
+    }
+    const aliases = item.aliases && typeof item.aliases === "object"
+      ? Object.keys(item.aliases).sort().map(function (name) {
+          return { name: name, release: String(item.aliases[name] || "") };
+        })
+      : [];
+    if (!current && !releases.length) {
+      return '<section class="panel detail-panel detail-releases">' +
+        '<div class="panel-head"><h3>Releases</h3></div>' +
+        '<p class="panel-caption">No release descriptor yet. A completed download writes one; the backfill under Settings &gt; Advanced can create it for existing items.</p>' +
+        "</section>";
+    }
+    const head = current || releases[0] || {};
+    const sourceUrl = externalHref(head.source_url);
+    const sourceCell = sourceUrl
+      ? '<a class="link-inline" href="' + esc(sourceUrl) + '" target="_blank" rel="noreferrer noopener">' +
+        esc(head.source_type || "source") + "</a>"
+      : esc(head.source_type || "—");
+    const details =
+      metaRow("Release", '<code title="' + esc(head.release || "") + '">' + esc(head.release || "—") + "</code>") +
+      metaRow("Source", sourceCell) +
+      metaRow("Revision", head.revision ? '<code title="' + esc(head.revision) + '">' + esc(releaseShort(head.revision)) + "</code>" : "—") +
+      metaRow("Date", esc(head.created_at ? fmtDate(head.created_at) : "—")) +
+      metaRow("Size", fmtBytes(head.total_bytes || 0)) +
+      metaRow("Files", fmtNum(head.file_count || 0)) +
+      metaRow("Availability", '<span class="release-state ' + (head.available ? "ok" : "meta") + '">' +
+        esc(releaseStatus(head)) + "</span>") +
+      metaRow("Mode", esc(head.synthetic ? "derived from lock" : (head.materialization || "target"))) +
+      (head.target ? metaRow("Path", '<code title="' + esc(head.target) + '">' + esc(head.target) + "</code>") : "");
+    const aliasHTML = aliases.length
+      ? '<div class="release-aliases"><h4>Aliases</h4><div class="tag-cloud">' +
+        aliases.map(function (alias) {
+          return '<span class="tag" title="' + esc(alias.release) + '">' + esc(alias.name) +
+            " → <code>" + esc(releaseShort(alias.release)) + "</code></span>";
+        }).join("") + "</div></div>"
+      : "";
+    const history = releases.length > 1
+      ? '<details class="doc-details release-history"><summary>' + esc(String(releases.length)) + " releases</summary>" +
+        '<div class="release-list">' + releases.map(function (release) {
+          return '<div class="release-row' + (release.current ? " current" : "") + '">' +
+            '<div class="release-row-id"><code title="' + esc(release.release || "") + '">' +
+            esc(releaseShort(release.release)) + "</code>" +
+            (release.current ? '<span class="badge">current</span>' : "") +
+            (release.synthetic ? '<span class="badge">derived</span>' : "") +
+            (release.pinned ? '<span class="badge">pinned</span>' : "") + "</div>" +
+            '<div class="release-row-meta">' + esc(release.created_at ? fmtDate(release.created_at) : "—") +
+            " · " + esc(fmtBytes(release.total_bytes || 0)) +
+            " · " + esc(releaseStatus(release)) +
+            " · " + esc(release.materialization || "target") +
+            (admin.ready && release.available && !release.synthetic
+              ? ' <button class="btn btn-ghost btn-xs" type="button" data-release-pin="' +
+                (release.pinned ? "false" : "true") + '" data-release-artifact="' + esc(item.id) +
+                '" data-release-id="' + esc(release.release || "") + '" data-release-volume="' + esc(release.volume || item.volume) +
+                '" data-item-id="' + esc(item.id) + '">' + (release.pinned ? "Unpin" : "Pin") + "</button>"
+              : "") +
+            "</div></div>";
+        }).join("") + "</div></details>"
+      : "";
+    const warning = item.release_warning
+      ? '<p class="warning" data-no-i18n>' + esc(item.release_warning) + "</p>"
+      : "";
+    const syntheticNote = head.synthetic
+      ? '<p class="panel-caption" data-no-i18n>Derived from the lock in memory. The next download or the admin backfill persists a descriptor.</p>'
+      : "";
+    return '<section class="panel detail-panel detail-releases">' +
+      '<div class="panel-head"><h3>Releases <span class="count">' + fmtNum(releases.length) + "</span></h3>" +
+      '<span class="panel-note">immutable versions</span></div>' +
+      '<dl class="meta-list release-current">' + details + "</dl>" +
+      aliasHTML + syntheticNote + warning + history +
+      "</section>";
   }
 
   function filesHTML(item, files) {
@@ -1305,6 +1661,20 @@
     return "";
   }
 
+  // Only http(s) links are rendered as anchors; provenance files are editable
+  // on disk and must not be able to inject another scheme into the page.
+  function externalHref(value) {
+    const text = String(value || "").trim();
+    return /^https?:\/\//i.test(text) ? text : "";
+  }
+
+  function displayPath(root, rest) {
+    const base = String(root || "").replace(/[\\/]+$/, "");
+    if (!base) return "";
+    const sep = base.indexOf("\\") >= 0 ? "\\" : "/";
+    return base + sep + String(rest || "").replace(/[\\/]+/g, sep);
+  }
+
   function fileHref(item, path) {
     const encoded = String(path)
       .split("/")
@@ -1363,12 +1733,43 @@
       return;
     }
 
+    if (raw === "downloads" || raw.indexOf("downloads/") === 0) {
+      const mode = raw === "downloads" ? "web" : raw.slice("downloads/".length);
+      if (mode === "disk" || mode === "queue" || mode === "web") admin.downloadsMode = mode;
+      setView("downloads", { scroll: false });
+      return;
+    }
+
+    if (raw.indexOf("admin/") === 0) {
+      const tab = raw.slice("admin/".length);
+      // Old acquisition links keep working, but they now open the dedicated
+      // workspace instead of reviving the removed admin tabs.
+      if (tab === "download" || tab === "jobs" || tab === "import") {
+        admin.downloadsMode = tab === "import" ? "disk" : tab === "jobs" ? "queue" : "web";
+        window.history.replaceState(null, "", "#downloads/" + admin.downloadsMode);
+        setView("downloads", { scroll: false });
+        return;
+      }
+      admin.tab = adminTabAlias(tab);
+      if (admin.tab === "plan") {
+        if (tab === "manifest") admin.planPage = "manifest";
+        else if (tab === "plan" || tab === "operations") admin.planPage = "overview";
+      }
+      if (tab === "engines") admin.settingsPage = "providers";
+      if (tab === "operations" || tab === "engines" || tab === "proposals" || tab === "sources") {
+        window.history.replaceState(null, "", "#admin/" + admin.tab);
+      }
+      setView("admin", { scroll: false });
+      if (admin.ready) refreshAdminData(true);
+      return;
+    }
+
     setView(raw || "catalog");
   }
 
   function setView(name, options) {
     const opts = options || {};
-    const allowed = ["catalog", "volumes", "api", "admin"];
+    const allowed = ["catalog", "downloads", "volumes", "api", "admin"];
     const view = allowed.indexOf(name) !== -1 ? name : "catalog";
     const changed = state.view !== view;
 
@@ -1384,10 +1785,35 @@
 
     state.view = view;
     if (view === "admin") loadAdmin();
-    if (view === "catalog") loadSharingSummary();
+    if (view === "downloads") loadDownloads();
+    if (view === "volumes") {
+      refreshVolumeDetails(false);
+      renderVolumes();
+    }
+    if (view === "catalog") {
+      loadSharingSummary();
+      if (catalogLoaded) scheduleCatalogRefresh(0);
+    }
     if (changed && opts.scroll !== false) {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
+  }
+
+  function adminTabAlias(tab) {
+    const aliases = {
+      operations: "plan",
+      manifest: "plan",
+      plan: "plan",
+      engines: "settings",
+      proposals: "docs",
+      sharing: "sharing",
+      settings: "settings",
+      sources: "volumes",
+      volumes: "volumes",
+      docs: "docs",
+      overview: "overview",
+    };
+    return aliases[tab] || "overview";
   }
 
   function goToCatalogVolume(volumeId) {
@@ -1520,6 +1946,12 @@
     });
 
     window.addEventListener("hashchange", route);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        pollCockpit();
+        scheduleCatalogRefresh(0);
+      }
+    });
 
     document.addEventListener("click", function (event) {
       const copy = event.target.closest("[data-copy-target], [data-copy-text]");
@@ -1574,36 +2006,120 @@
     const entry = event.target.closest("[data-admin-entry]");
     if (!entry) return;
     event.preventDefault();
-    const tab = entry.dataset.adminEntry === "sources" ? "volumes" : entry.dataset.adminEntry;
-    if (admin.ready) switchAdminTab(tab);
-    else admin.tab = tab;
-    if (window.location.hash === "#admin") {
-      setView("admin");
+    openAdminEntry(entry.dataset.adminEntry);
+  }
+
+  function openDownloads(mode) {
+    admin.downloadsMode = mode === "disk" || mode === "queue" ? mode : "web";
+    const target = "#downloads/" + admin.downloadsMode;
+    if (window.location.hash === target) setView("downloads");
+    else window.location.hash = target;
+  }
+
+  function openPlanPage(page) {
+    admin.planPage = page === "manifest" ? "manifest" : "overview";
+    admin.tab = "plan";
+    const target = "#admin/" + (admin.planPage === "manifest" ? "manifest" : "plan");
+    if (window.location.hash === target) {
+      setView("admin", { scroll: false });
+      if (admin.ready) refreshAdminData(true);
     } else {
-      window.location.hash = "admin";
+      window.location.hash = target;
     }
+  }
+
+  function openAdminEntry(name) {
+    const entry = name === "sources" ? "volumes" : name;
+    if (entry === "download" || entry === "jobs" || entry === "import") {
+      openDownloads(entry === "import" ? "disk" : entry === "jobs" ? "queue" : "web");
+      return;
+    }
+    if (entry === "operations" || entry === "plan" || entry === "manifest") {
+      openPlanPage(entry === "manifest" ? "manifest" : "overview");
+      return;
+    }
+    admin.tab = adminTabAlias(entry);
+    if (admin.ready) switchAdminTab(admin.tab);
+    const target = "#admin/" + admin.tab;
+    if (window.location.hash === target) setView("admin", { scroll: false });
+    else window.location.hash = target;
   }
 
   function onAdminClick(event) {
     const target = event.target;
+    const cockpit = target.closest("[data-cockpit-goto]");
+    if (cockpit) {
+      event.preventDefault();
+      const where = cockpit.dataset.cockpitGoto;
+      if (where === "downloads") {
+        openDownloads(cockpitJobState().current ? "queue" : "web");
+      } else if (where === "volumes") {
+        if (window.location.hash === "#volumes") setView("volumes");
+        else window.location.hash = "volumes";
+      } else if (window.location.hash === "#catalog") {
+        setView("catalog");
+      } else {
+        window.location.hash = "catalog";
+      }
+      return;
+    }
+    if (target.closest("[data-volumes-refresh]")) {
+      event.preventDefault();
+      refreshVolumeDetails(true);
+      return;
+    }
     const tab = target.closest("[data-admin-tab]");
     if (tab) {
       event.preventDefault();
       switchAdminTab(tab.dataset.adminTab);
       return;
     }
+    const downloadsMode = target.closest("[data-downloads-mode]");
+    if (downloadsMode) {
+      event.preventDefault();
+      const mode = downloadsMode.dataset.downloadsMode || "web";
+      admin.downloadsMode = mode === "disk" || mode === "queue" ? mode : "web";
+      window.history.replaceState(null, "", "#downloads/" + admin.downloadsMode);
+      renderDownloads();
+      refreshAdminData(true);
+      return;
+    }
+    const planPage = target.closest("[data-plan-page]");
+    if (planPage) {
+      event.preventDefault();
+      const page = planPage.dataset.planPage === "manifest" ? "manifest" : "overview";
+      if (admin.planPage === page) return;
+      admin.planPage = page;
+      window.history.replaceState(null, "", "#admin/" + (page === "manifest" ? "manifest" : "plan"));
+      renderAdmin();
+      refreshAdminData(true);
+      return;
+    }
     const goto = target.closest("[data-admin-goto]");
     if (goto) {
       event.preventDefault();
+      const destination = goto.dataset.adminGoto;
       const volumeId = goto.dataset.volumeDownload || "";
       if (volumeDetailDialog && volumeDetailDialog.open) closeVolumeDetail();
-      if (goto.dataset.settingsPage) admin.settingsPage = goto.dataset.settingsPage;
-      switchAdminTab(goto.dataset.adminGoto);
       if (volumeId) {
         admin.download.volume = volumeId;
         admin.download.form.volume = volumeId;
         loadDownloadPlan(volumeId);
       }
+      if (goto.dataset.settingsPage) admin.settingsPage = goto.dataset.settingsPage;
+      if (destination === "download" || destination === "jobs" || destination === "import") {
+        openDownloads(destination === "import" ? "disk" : destination === "jobs" ? "queue" : "web");
+        return;
+      }
+      if (destination === "operations" || destination === "plan" || destination === "manifest") {
+        openPlanPage(destination === "manifest" ? "manifest" : "overview");
+        return;
+      }
+      if (state.view !== "admin") {
+        window.location.hash = "#admin/" + adminTabAlias(destination);
+        return;
+      }
+      switchAdminTab(destination);
       return;
     }
     const settingsPage = target.closest("[data-settings-page]");
@@ -1710,6 +2226,30 @@
     if (target.closest("[data-sharing-settings-save]")) {
       event.preventDefault();
       saveSharingSettings();
+      return;
+    }
+    const releaseBackfill = target.closest("[data-release-backfill]");
+    if (releaseBackfill) {
+      event.preventDefault();
+      runReleaseBackfill(releaseBackfill.dataset.releaseBackfill === "apply");
+      return;
+    }
+    const releasePin = target.closest("[data-release-pin]");
+    if (releasePin) {
+      event.preventDefault();
+      toggleReleasePin(releasePin);
+      return;
+    }
+    const releasePrune = target.closest("[data-release-prune]");
+    if (releasePrune) {
+      event.preventDefault();
+      runReleasePrune(releasePrune.dataset.releasePrune === "apply");
+      return;
+    }
+    const objectsAction = target.closest("[data-objects-action]");
+    if (objectsAction) {
+      event.preventDefault();
+      runObjectsAction(objectsAction.dataset.objectsAction);
       return;
     }
     if (target.closest("[data-sharing-settings-reload]")) {
@@ -1862,7 +2402,7 @@
       admin.ops.volume = planVolume;
       admin.ops.plan = null;
       admin.ops.stale = false;
-      switchAdminTab("operations");
+      openPlanPage("overview");
       return;
     }
     if (target.closest("[data-scan-focus]")) {
@@ -1949,6 +2489,12 @@
       testTask(testTaskBtn);
       return;
     }
+    const downloadsRefresh = target.closest("#downloadsRefresh");
+    if (downloadsRefresh) {
+      event.preventDefault();
+      loadDownloads(true);
+      return;
+    }
     const refresh = target.closest("#adminRefresh");
     if (refresh) {
       event.preventDefault();
@@ -1957,6 +2503,33 @@
   }
 
   function onAdminSubmit(event) {
+    if (event.target.id === "downloadsTokenForm") {
+      event.preventDefault();
+      const input = $("#downloadsTokenInput");
+      const value = input ? input.value.trim() : "";
+      const error = $("#downloadsTokenError");
+      if (!value) {
+        if (error) {
+          error.hidden = false;
+          error.textContent = "Enter the admin token.";
+        }
+        return;
+      }
+      adminToken = value;
+      saveAdminToken(value);
+      admin.ready = false;
+      admin.lastAdminError = "";
+      state.volumeDetails = null;
+      state.volumeDetailsAt = 0;
+      state.volumeDetailsError = "";
+      state.cockpitJobs = [];
+      state.cockpitJobsLoaded = false;
+      cockpitJobsBlocked = false;
+      loadAdmin(true).then(function () {
+        renderDownloads();
+      });
+      return;
+    }
     if (event.target.id === "adminTokenForm") {
       event.preventDefault();
       const input = $("#adminTokenInput");
@@ -1972,6 +2545,13 @@
       adminToken = value;
       saveAdminToken(value);
       admin.ready = false;
+      admin.lastAdminError = "";
+      state.volumeDetails = null;
+      state.volumeDetailsAt = 0;
+      state.volumeDetailsError = "";
+      state.cockpitJobs = [];
+      state.cockpitJobsLoaded = false;
+      cockpitJobsBlocked = false;
       loadAdmin(true);
       return;
     }
@@ -2301,6 +2881,7 @@
       admin.status = await adminApi("/api/admin/status");
       if (admin.status && admin.status.sharing) applySharingStatus(admin.status.sharing);
       admin.ready = true;
+      admin.lastAdminError = "";
       const controlRes = await adminApi("/api/admin/control");
       admin.control = controlRes.control || null;
       $("#adminLock").hidden = true;
@@ -2310,9 +2891,12 @@
       startAdminRefresh();
     } catch (err) {
       admin.ready = false;
+      admin.lastAdminError = err && err.status === 401 && err.data && err.data.admin_token_required
+        ? (adminToken ? "Wrong admin token. Try again." : "")
+        : (err && err.message) || "Admin unreachable.";
       $("#adminBody").hidden = true;
       if (err && err.status === 401 && err.data && err.data.admin_token_required) {
-        showAdminLock(adminToken ? "Wrong admin token. Try again." : "");
+        showAdminLock(admin.lastAdminError);
       } else if (err && err.status === 401) {
         handleUnauthorized();
       } else if (err && err.status === 403) {
@@ -2320,6 +2904,7 @@
       } else {
         showAdminNotice((err && err.message) || "Admin unreachable.");
       }
+      if (state.view === "downloads") renderDownloads();
     } finally {
       admin.loading = false;
     }
@@ -2356,18 +2941,25 @@
   function startAdminRefresh() {
     if (adminRefreshTimer) window.clearInterval(adminRefreshTimer);
     adminRefreshTimer = window.setInterval(function () {
-      if (state.view !== "admin" || !admin.ready) return;
+      if ((state.view !== "admin" && state.view !== "downloads") || !admin.ready) return;
       if (document.hidden) return;
-      const monitorScan = admin.tab === "import" && !!admin.scanJobId;
-      const monitorSharing = admin.tab === "sharing";
-      const monitorDocs = admin.tab === "docs" && !!admin.docsJob &&
+      const inDownloads = state.view === "downloads";
+      const downloadsMode = admin.downloadsMode;
+      const monitorScan = inDownloads && downloadsMode === "disk" && !!admin.scanJobId;
+      const monitorImport = inDownloads && downloadsMode === "disk" && !!admin.importJobId;
+      const monitorQueue = inDownloads && downloadsMode === "queue";
+      const monitorWeb = inDownloads && downloadsMode === "web" &&
+        (admin.jobs || []).some(function (job) { return isJobActive(job); });
+      const monitorSharing = !inDownloads && admin.tab === "sharing";
+      const monitorDocs = !inDownloads && admin.tab === "docs" && !!admin.docsJob &&
         (admin.docsJob.status === "queued" || admin.docsJob.status === "running" || admin.docsJob.status === "paused");
-      if (admin.tab !== "overview" && admin.tab !== "jobs" && admin.tab !== "import" && !monitorDocs && !monitorScan && !monitorSharing) return;
-      if (admin.tab === "import" && !admin.importJobId && !admin.scanJobId) return;
+      if (!inDownloads && admin.tab !== "overview" && !monitorDocs && !monitorSharing) return;
+      if (inDownloads && !monitorScan && !monitorImport && !monitorQueue && !monitorWeb) return;
       if (monitorSharing && (admin.sharingBusy || admin.sharingSettingsBusy ||
           admin.sharingSettingsDirty || admin.sharingDownloadBusy)) return;
       const active = document.activeElement;
-      if (!admin.scanJobId && active && $("#adminContent") && $("#adminContent").contains(active) &&
+      const content = inDownloads ? $("#downloadsContent") : $("#adminContent");
+      if (!admin.scanJobId && active && content && content.contains(active) &&
           /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
         return;
       }
@@ -2378,7 +2970,9 @@
   async function refreshAdminData(silent) {
     if (!admin.ready) return;
     const calls = [];
-    const jobsLike = admin.tab === "overview" || admin.tab === "jobs";
+    const inDownloads = state.view === "downloads";
+    const downloadsMode = admin.downloadsMode;
+    const jobsLike = inDownloads || admin.tab === "overview";
     if (jobsLike) {
       calls.push(adminApi("/api/admin/status").then(function (value) {
         admin.status = value;
@@ -2387,9 +2981,17 @@
       calls.push(adminApi("/api/admin/jobs").then(function (value) {
         admin.jobs = Array.isArray(value.jobs) ? value.jobs : [];
         admin.summary = value.summary || null;
+        state.cockpitJobs = admin.jobs;
+        state.cockpitJobsLoaded = true;
+        updateDownloadsBadge();
+        renderCockpit();
+        if (inDownloads && admin.download.job) {
+          const latest = admin.jobs.find(function (job) { return job.id === admin.download.job.id; });
+          if (latest) admin.download.job = latest;
+        }
       }));
     }
-    if (admin.tab === "sharing") {
+    if (!inDownloads && admin.tab === "sharing") {
       calls.push(adminApi("/api/admin/sharing/status").then(function (value) {
         applySharingStatus(value.sharing || null);
         admin.sharingError = "";
@@ -2401,16 +3003,17 @@
         calls.push(loadSharingSettings());
       }
     }
-    if (admin.tab === "settings") {
+    if (!inDownloads && admin.tab === "settings") {
       calls.push(loadSettings());
       if (admin.settingsPage === "advanced") calls.push(loadSharingSettings());
       if (admin.settingsPage === "sharing") calls.push(loadSharingSettings());
     }
-    if (admin.tab === "overview") {
+    if (!inDownloads && admin.tab === "overview") {
       calls.push(loadSettings());
       if (!admin.volumeBusy) calls.push(loadVolumeData(true, true));
     }
-    if (admin.tab === "download" && !admin.download.busy && !admin.download.planLoading) {
+    if (inDownloads && downloadsMode === "web" && !admin.download.plan &&
+        !admin.download.busy && !admin.download.planLoading) {
       calls.push(fetchDownloadPlan(admin.download.volume).then(function () {
         admin.download.error = "";
       }).catch(function (err) {
@@ -2418,27 +3021,23 @@
         throw err;
       }));
     }
-    if (admin.tab === "engines" || admin.tab === "import" || admin.tab === "settings") {
+    if ((!inDownloads && admin.tab === "settings") || (inDownloads && downloadsMode === "disk")) {
       calls.push(adminApi("/api/admin/control").then(function (value) { admin.control = value.control || admin.control; }));
       calls.push(adminApi("/api/admin/status").then(function (value) { admin.status = value; }));
     }
-    if ((admin.tab === "volumes" || admin.tab === "import") && !admin.volumeBusy) {
+    if (((!inDownloads && admin.tab === "volumes") || (inDownloads && downloadsMode === "disk")) && !admin.volumeBusy) {
       calls.push(loadVolumeData(true, true));
     }
-    if (admin.tab === "plan") {
-      if (!admin.planDirty && !admin.planPreview) {
-        calls.push(reloadPlan(admin.planVolume));
+    if (!inDownloads && admin.tab === "plan") {
+      if (admin.planPage === "manifest") {
+        if (!admin.planDirty && !admin.planPreview) {
+          calls.push(reloadPlan(admin.planVolume));
+        }
+      } else if (!admin.ops.plan && !admin.ops.busy) {
+        calls.push(previewOpsPlan(true));
       }
     }
-    if (admin.tab === "operations" && !admin.ops.plan && !admin.ops.busy) {
-      calls.push(previewOpsPlan(true));
-    }
-    if (admin.tab === "proposals") {
-      calls.push(adminApi("/api/admin/proposals").then(function (value) {
-        admin.proposals = Array.isArray(value.proposals) ? value.proposals : [];
-      }));
-    }
-    if (admin.tab === "docs") {
+    if (!inDownloads && admin.tab === "docs") {
       calls.push(adminApi("/api/admin/docs").then(function (value) {
         admin.docs = Array.isArray(value.items) ? value.items : [];
       }));
@@ -2495,7 +3094,8 @@
         }
       }).catch(function () {}));
     }
-    if (admin.tab === "import" && admin.importForm && admin.importForm.source &&
+    if (inDownloads && downloadsMode === "disk" &&
+        admin.importForm && admin.importForm.source &&
         !admin.importSourceUsage && !admin.importSourceUsageLoading && !admin.importSourceUsageError) {
       loadImportSourceUsage(admin.importForm.source);
     }
@@ -2506,7 +3106,9 @@
         const err = result.reason;
         if (err && err.status === 401 && err.data && err.data.admin_token_required) {
           admin.ready = false;
-          showAdminLock("Wrong or missing admin token.");
+          admin.lastAdminError = "Wrong or missing admin token.";
+          showAdminLock(admin.lastAdminError);
+          if (state.view === "downloads") renderDownloads();
           return;
         }
         if (err && err.status === 401) {
@@ -2517,7 +3119,7 @@
       }
     }
     admin.lastRefresh = new Date().toISOString();
-    if (admin.tab === "import" && admin.scanJobId) {
+    if (inDownloads && downloadsMode === "disk" && admin.scanJobId) {
       // Keep the form stable while the scan runs; the next poll renders the result.
       return;
     }
@@ -2529,13 +3131,21 @@
 
   function switchAdminTab(tab) {
     if (tab === "sources") tab = "volumes";
+    if (tab === "download" || tab === "jobs" || tab === "import") {
+      openDownloads(tab === "import" ? "disk" : tab === "jobs" ? "queue" : "web");
+      return;
+    }
+    if (tab === "operations" || tab === "manifest") {
+      admin.planPage = tab === "manifest" ? "manifest" : "overview";
+      tab = "plan";
+    }
     if (tab === "engines") {
       admin.settingsPage = "providers";
       tab = "settings";
     }
     if (admin.tab === tab) {
       // Same tab: a redirect such as Engines still needs to show its page.
-      if (tab === "settings") renderAdmin();
+      if (tab === "settings" || tab === "plan") renderAdmin();
       return;
     }
     admin.tab = tab;
@@ -2555,6 +3165,10 @@
 
   function renderAdmin() {
     if (!admin.ready) return;
+    if (state.view === "downloads") {
+      renderDownloads();
+      return;
+    }
     $$("#adminTabs .admin-tab").forEach(function (button) {
       const active = button.dataset.adminTab === admin.tab;
       button.classList.toggle("is-active", active);
@@ -2566,24 +3180,427 @@
     }
     const content = $("#adminContent");
     if (!content) return;
-    if (admin.tab === "overview") content.innerHTML = adminOverviewHTML();
-    else if (admin.tab === "download") content.innerHTML = adminDownloadHTML();
+    if (admin.tab === "plan") content.innerHTML = adminPlanPageHTML();
     else if (admin.tab === "sharing") content.innerHTML = adminSharingHTML();
-    else if (admin.tab === "plan") content.innerHTML = adminPlanHTML();
-    else if (admin.tab === "operations") content.innerHTML = adminOperationsHTML();
-    else if (admin.tab === "import") {
-      content.innerHTML = adminImportHTML();
-      suggestImportTarget();
-    }
-    else if (admin.tab === "engines") content.innerHTML = adminEnginesHTML();
     else if (admin.tab === "settings") content.innerHTML = adminSettingsHTML();
-    else if (admin.tab === "jobs") content.innerHTML = adminJobsHTML();
-    else if (admin.tab === "proposals") content.innerHTML = adminProposalsHTML();
     else if (admin.tab === "docs") content.innerHTML = adminDocsHTML();
     else if (admin.tab === "volumes" || admin.tab === "sources") content.innerHTML = adminVolumesHTML();
+    else content.innerHTML = adminOverviewHTML();
+    updateDownloadsBadge();
+  }
+
+  function adminPlanPageHTML() {
+    const page = admin.planPage === "manifest" ? "manifest" : "overview";
+    return '<div class="admin-toolbar plan-toolbar">' +
+      '<div class="admin-tabs" role="tablist" aria-label="Plan sections">' +
+      '<button class="admin-tab' + (page === "overview" ? " is-active" : "") + '" type="button" data-plan-page="overview" role="tab" aria-selected="' + (page === "overview" ? "true" : "false") + '">Capacity &amp; queue</button>' +
+      '<button class="admin-tab' + (page === "manifest" ? " is-active" : "") + '" type="button" data-plan-page="manifest" role="tab" aria-selected="' + (page === "manifest" ? "true" : "false") + '">Manifest</button>' +
+      "</div>" +
+      '<span class="panel-note">' + (page === "manifest" ? "entries, not downloaded files" : "selection, space and jobs") + "</span>" +
+      "</div>" +
+      (page === "manifest" ? adminPlanHTML() : adminOperationsHTML());
+  }
+
+  function renderDownloads() {
+    const body = $("#downloadsBody");
+    if (!body) return;
+    const lock = $("#downloadsLock");
+    if (!admin.ready) {
+      body.hidden = true;
+      if (lock) lock.hidden = false;
+      const lockMode = $("#downloadsLockMode");
+      if (lockMode) lockMode.textContent = admin.status && admin.status.loopback_only ? "localhost only" : "dedicated token";
+      const error = $("#downloadsTokenError");
+      if (error) {
+        error.hidden = !admin.lastAdminError;
+        error.textContent = admin.lastAdminError || "";
+      }
+      return;
+    }
+    if (lock) lock.hidden = true;
+    body.hidden = false;
+    $$("#downloadsModes .admin-tab").forEach(function (button) {
+      const active = button.dataset.downloadsMode === admin.downloadsMode;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const stamp = $("#downloadsRefreshState");
+    if (stamp) {
+      stamp.textContent = admin.lastRefresh ? "updated " + new Date(admin.lastRefresh).toLocaleTimeString(uiLocale()) : "—";
+    }
+    const content = $("#downloadsContent");
+    if (content) {
+      if (admin.downloadsMode === "disk") {
+        content.innerHTML = adminImportHTML();
+        suggestImportTarget();
+      } else if (admin.downloadsMode === "queue") {
+        content.innerHTML = adminJobsHTML();
+      } else {
+        content.innerHTML = adminDownloadHTML();
+      }
+    }
     updateDownloadSelection();
     updateScanSelectionUI();
     filterDownloadRows();
+    updateDownloadsBadge();
+  }
+
+  async function loadDownloads(force) {
+    if (state.view !== "downloads") return;
+    if (!admin.ready) {
+      if (admin.loading) return;
+      await loadAdmin(force);
+    }
+    if (!admin.ready) {
+      renderDownloads();
+      return;
+    }
+    if (admin.downloadsBusy) return;
+    admin.downloadsBusy = true;
+    try {
+      await refreshAdminData(true);
+    } finally {
+      admin.downloadsBusy = false;
+    }
+    renderDownloads();
+    startAdminRefresh();
+  }
+
+  /* ------------------------------------------------------------------------
+     Cockpit — the always-visible status dock
+     ------------------------------------------------------------------------ */
+
+  function cockpitJobs() {
+    if (state.cockpitJobsLoaded) return state.cockpitJobs;
+    if (admin.ready && Array.isArray(admin.jobs)) return admin.jobs;
+    return Array.isArray(state.cockpitJobs) ? state.cockpitJobs : [];
+  }
+
+  function cockpitJobState() {
+    const jobs = cockpitJobs();
+    const active = jobs.filter(isJobActive);
+    const running = active.filter(function (job) { return job.status === "running"; });
+    const queued = active.filter(function (job) { return job.status === "queued"; });
+    return {
+      active: active,
+      running: running,
+      queued: queued,
+      current: running[0] || queued[0] || active[0] || jobs[0] || null,
+    };
+  }
+
+  function fmtClock(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat(uiLocale(), { timeStyle: "short" }).format(date);
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function fmtEta(seconds) {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    if (value < 60) return value + "s";
+    const minutes = Math.round(value / 60);
+    if (minutes < 60) return minutes + " min";
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? hours + " h " + rest + " min" : hours + " h";
+  }
+
+  // Older jobs were saved with a generic title. One-item jobs can still use
+  // the item name without rewriting the stored job list.
+  function jobDisplayTitle(job) {
+    if (!job) return "";
+    const title = String(job.title || "");
+    const ids = Array.isArray(job.item_ids) ? job.item_ids : [];
+    if (ids.length === 1) {
+      if (/^Download of 1 items?$/.test(title)) return "Download " + ids[0];
+      if (/^Verification of 1 items?$/.test(title)) return "Verification " + ids[0];
+      if (/^Documentation for 1 items?$/.test(title)) return "Documentation " + ids[0];
+    }
+    return title || job.kind || t("Job");
+  }
+
+  function sampleCockpit(current) {
+    const now = Date.now();
+    if (!health || !current || current.status !== "running") {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      return;
+    }
+    const progress = current.progress || {};
+    const bytes = Number(progress.bytes_done) || 0;
+    const total = Number(progress.bytes_total) || 0;
+    if (!(bytes > 0) || !(total > bytes)) {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      return;
+    }
+    if (!cockpitSample || cockpitSample.id !== current.id || bytes < cockpitSample.bytes) {
+      cockpitSample = { id: current.id, bytes: bytes, at: now };
+      cockpitSpeed = null;
+      return;
+    }
+    const seconds = (now - cockpitSample.at) / 1000;
+    if (seconds < 1.5) return;
+    const delta = bytes - cockpitSample.bytes;
+    const rate = delta / seconds;
+    cockpitSample = { id: current.id, bytes: bytes, at: now };
+    cockpitSpeed = {
+      id: current.id,
+      rate: rate,
+      eta: rate > 0 ? (total - bytes) / rate : 0,
+    };
+  }
+
+  function cockpitSpeedText(current) {
+    if (!cockpitSpeed || !current || cockpitSpeed.id !== current.id) return "";
+    if (!(cockpitSpeed.rate > 0)) return "";
+    const parts = [fmtBytes(cockpitSpeed.rate) + "/s"];
+    if (cockpitSpeed.eta > 0) {
+      parts.push(fmtEta(cockpitSpeed.eta) + " " + t("remaining"));
+    }
+    return parts.join(" · ");
+  }
+
+  // A paused download only shows a bar when byte progress exists: older jobs
+  // report completed file counts, which would overstate a large shard download.
+  function cockpitProgressVisible(job) {
+    if (!job) return false;
+    if (job.status === "running") return true;
+    if (job.status !== "paused") return false;
+    return (Number((job.progress || {}).bytes_total) || 0) > 0;
+  }
+
+  function renderCockpit() {
+    const ready = $("#cockpitReady");
+    if (!ready) return;
+
+    const servedEl = $("#cockpitServed");
+    const dot = $("#cockpitDot");
+    const badge = $("#cockpitJobBadge");
+    const title = $("#cockpitJobTitle");
+    const detail = $("#cockpitJobDetail");
+    const bar = $("#cockpitBar");
+    const fill = $("#cockpitBarFill");
+    const pctEl = $("#cockpitJobPct");
+    const jobButton = $("#cockpitJob");
+    const freeEl = $("#cockpitFree");
+    const diskEl = $("#cockpitDisk");
+    const capacityFill = $("#cockpitCapacityFill");
+
+    // The dock is the only status surface: when /health is unavailable it says
+    // so instead of leaving a stale "ready" count on screen.
+    if (!health) {
+      cockpitSample = null;
+      cockpitSpeed = null;
+      ready.textContent = t("server unreachable");
+      servedEl.textContent = t("retrying automatically");
+      dot.className = "cockpit-dot is-down";
+      badge.className = "admin-badge error";
+      badge.textContent = t("offline");
+      title.textContent = t("Job state unavailable");
+      detail.textContent = t("waiting for the server");
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+      if (jobButton) jobButton.title = t("Open jobs and queue");
+      freeEl.textContent = "—";
+      diskEl.textContent = t("space unavailable");
+      capacityFill.style.width = "0%";
+      return;
+    }
+
+    const totals = state.totals || {};
+    const total = Number(totals.items) || state.items.length || Number(health.items) || 0;
+    const complete = Number(totals.complete);
+    const completeCount = isFinite(complete)
+      ? complete
+      : state.items.filter(function (item) { return item.complete; }).length;
+    const served = Number(totals.bytes_complete) || Number(health.bytes) || 0;
+
+    ready.textContent = t(fmtNum(completeCount) + " / " + fmtNum(total) + " ready");
+    servedEl.textContent = t(fmtBytes(served) + " served");
+    const state_ = cockpitJobState();
+    dot.className = "cockpit-dot " + (state_.running.length ? "is-busy" : "is-ok");
+    const current = state_.current;
+    const waiting = state_.active.filter(function (job) {
+      return !current || job.id !== current.id;
+    });
+    const queued = waiting.filter(function (job) { return job.status === "queued"; });
+    const nextUp = queued[0] || waiting[0];
+
+    if (jobButton) {
+      if (nextUp) {
+        const next = nextUp;
+        jobButton.title = t("Next") + ": " + jobDisplayTitle(next) +
+          " (" + t(jobStatusLabel(next.status)) + ")" +
+          (waiting.length > 1 ? " · +" + fmtNum(waiting.length - 1) : "");
+      } else {
+        jobButton.title = t("Open jobs and queue");
+      }
+    }
+
+    const name = current ? jobDisplayTitle(current) : "";
+    if (!current) {
+      badge.className = "admin-badge off";
+      badge.textContent = t("idle");
+      title.textContent = t("No active jobs");
+      detail.textContent = "";
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+    } else if (!state_.active.length) {
+      // Last finished job: show the outcome, but not its progress as if it were live.
+      badge.className = "admin-badge " + jobStatusClass(current.status);
+      badge.textContent = t(jobStatusLabel(current.status));
+      title.textContent = t("Last job") + " · " + name;
+      const parts = [];
+      if (current.message) parts.push(current.message);
+      else if (current.stage) parts.push(current.stage);
+      if (current.finished_at) parts.push(t("finished") + " " + fmtClock(current.finished_at));
+      detail.textContent = parts.filter(Boolean).join(" · ");
+      bar.hidden = true;
+      pctEl.hidden = true;
+      bar.classList.remove("indeterminate");
+      fill.style.width = "0%";
+      pctEl.textContent = "";
+    } else {
+      const pct = jobProgressPct(current);
+      const measured = jobProgressMeasured(current);
+      const running = current.status === "running";
+      const progressDetail = jobProgressDetail(current);
+      const showProgress = cockpitProgressVisible(current);
+      badge.className = "admin-badge " + jobStatusClass(current.status);
+      badge.textContent = t(jobStatusLabel(current.status));
+      title.textContent = name;
+      bar.hidden = !showProgress;
+      pctEl.hidden = !showProgress;
+      bar.classList.toggle("indeterminate", running && !measured);
+      fill.style.width = (showProgress ? (running && !measured ? 40 : pct) : 0) + "%";
+      pctEl.textContent = showProgress ? (running && !measured ? "" : pct + "%") : "";
+      const parts = [];
+      if (current.message) parts.push(current.message);
+      else if (current.stage) parts.push(current.stage);
+      if (progressDetail) parts.push(progressDetail);
+      const speedText = cockpitSpeedText(current);
+      if (speedText) parts.push(speedText);
+      if (queued.length) {
+        parts.push(fmtNum(queued.length) + " " + t("in queue"));
+      }
+      detail.textContent = parts.filter(Boolean).join(" · ");
+    }
+
+    const volumes = volumeList();
+    const primary = volumes.find(function (volume) {
+      return volume.available !== false && Number(volume.total_bytes) > 0;
+    }) || volumes[0] || null;
+    if (primary) {
+      const capacity = volumeCapacity(primary);
+      freeEl.textContent = capacity.hasSpace
+        ? t(fmtBytes(capacity.free) + " free")
+        : t(primary.available === false ? "disk not mounted" : "space unavailable");
+      diskEl.textContent = capacity.hasSpace
+        ? primary.id + " · " + fmtBytes(capacity.total)
+        : primary.id;
+      capacityFill.style.width = (capacity.hasSpace ? capacity.free / capacity.total * 100 : 0) + "%";
+      const space = $(".cockpit-space");
+      if (space) {
+        space.title = volumes.map(function (volume) {
+          const cap = volumeCapacity(volume);
+          return volume.id + ": " + (cap.hasSpace ? fmtBytes(cap.free) + " " + t("free") : t("space unavailable"));
+        }).join(" · ");
+      }
+    } else {
+      freeEl.textContent = "—";
+      diskEl.textContent = t("space unavailable");
+      capacityFill.style.width = "0%";
+    }
+  }
+
+  function startCockpit() {
+    renderCockpit();
+    pollCockpit();
+  }
+
+  async function pollCockpit() {
+    if (cockpitTimer) {
+      window.clearTimeout(cockpitTimer);
+      cockpitTimer = null;
+    }
+    if (document.hidden) {
+      scheduleCockpit(10000);
+      return;
+    }
+    if (!health) {
+      // A cold start or a short outage must not leave the dock offline forever.
+      try {
+        health = await api("/health");
+        paintHealth();
+      } catch (err) {
+        renderCockpit();
+        scheduleCockpit(10000);
+        return;
+      }
+    }
+    if (health.admin_enabled === false || cockpitJobsBlocked) {
+      scheduleCockpit(15000);
+      return;
+    }
+    const calls = [];
+    calls.push(adminApi("/api/admin/jobs").then(function (value) {
+      state.cockpitJobs = Array.isArray(value.jobs) ? value.jobs : [];
+      state.cockpitJobsLoaded = true;
+    }).catch(function (err) {
+      if (err && (err.status === 401 || err.status === 403)) cockpitJobsBlocked = true;
+    }));
+    calls.push(refreshVolumeDetails(false));
+    await Promise.allSettled(calls);
+    sampleCockpit(cockpitJobState().current);
+    renderCockpit();
+    updateDownloadsBadge();
+    // A finished job usually changes completion state or publishes docs, so
+    // refresh the catalog now instead of waiting for the next idle poll.
+    const activeJobs = cockpitJobState().active;
+    const activeIds = activeJobs.map(function (job) { return job.id; });
+    if (cockpitActiveIds) {
+      const finished = cockpitActiveIds.some(function (id) {
+        return activeIds.indexOf(id) === -1;
+      });
+      if (finished) scheduleCatalogRefresh(0);
+    }
+    cockpitActiveIds = activeIds;
+    const active = activeJobs.length > 0 ||
+      (admin.ready && (admin.jobs || []).some(isJobActive));
+    scheduleCockpit(active ? 2000 : 15000);
+  }
+
+  function scheduleCockpit(delay) {
+    if (cockpitTimer) window.clearTimeout(cockpitTimer);
+    cockpitTimer = window.setTimeout(pollCockpit, delay);
+  }
+
+  function updateDownloadsBadge() {
+    const badge = $("#downloadsBadge");
+    if (!badge) return;
+    const active = cockpitJobs().filter(isJobActive);
+    if (!active.length) {
+      badge.hidden = true;
+      badge.textContent = "";
+      badge.removeAttribute("title");
+      return;
+    }
+    const running = active.filter(function (job) { return job.status === "running"; }).length;
+    badge.hidden = false;
+    badge.textContent = String(active.length);
+    badge.title = fmtNum(active.length) + " " + t("active") + " · " + fmtNum(running) + " " + t("running");
   }
 
   function adminSetupChecklistHTML() {
@@ -2637,12 +3654,12 @@
         page: masterOn ? "" : "sharing",
       },
       {
-        title: "Import the first item",
+        title: "Add the first item",
         done: Number(index.items) > 0,
         optional: false,
-        text: "Scan a folder you already have, or download an item from Hugging Face.",
-        label: Number(index.items) > 0 ? "Add another" : "Open import",
-        goto: "import",
+        text: "Download from Hugging Face or a git repository, then import a folder you already have if you need it.",
+        label: Number(index.items) > 0 ? "Add another" : "Open Downloads",
+        goto: "download",
       },
     ];
     const rows = steps.map(function (step, position) {
@@ -2680,7 +3697,7 @@
       ? running.map(function (job) {
           const pct = jobProgressPct(job);
           return '<div class="admin-active">' +
-            '<div class="admin-line"><strong>' + esc(job.title || job.kind) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
+            '<div class="admin-line"><strong>' + esc(jobDisplayTitle(job)) + '</strong><span class="admin-badge running">' + esc(job.stage || "running") + "</span></div>" +
             jobProgressBarHTML(job) +
             '<p class="panel-caption">' + esc(job.kind) + " · " + esc(jobProgressDetail(job) || pct + "%") + "</p>" +
             "</div>";
@@ -2710,9 +3727,9 @@
       '<section class="panel"><div class="panel-head"><h2>Quick actions</h2></div>' +
       '<div class="admin-actions">' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="volumes">' + esc(t("Manage volumes")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download">' + esc(t("Add an item")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="import">' + esc(t("Scan a folder")) + "</button>" +
-      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">' + esc(t("Plan & operations")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="download">' + esc(t("Add from the web")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="import">' + esc(t("Import from disk")) + "</button>" +
+      '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="operations">' + esc(t("Open plan")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="jobs">' + esc(t("Open jobs")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="docs">' + esc(t("Generate documentation")) + "</button>" +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-action="index">' + esc(t("Rebuild index")) + "</button>" +
@@ -2726,6 +3743,11 @@
       const data = await adminApi("/api/admin/volumes");
       admin.volumeData = data;
       admin.volumeError = "";
+      if (Array.isArray(data.volumes)) {
+        state.volumeDetails = data.volumes;
+        state.volumeDetailsAt = Date.now();
+        state.volumeDetailsError = "";
+      }
       return data;
     } catch (err) {
       admin.volumeError = (err && err.message) || "Volume list unavailable";
@@ -2948,6 +3970,7 @@
       id: "",
       repo: "",
       revision: "main",
+      variant: "",
       target: "",
       family: "",
       categoryPick: "",
@@ -2973,14 +3996,50 @@
   }
 
   const HF_HOST_RE = /(^|\.)huggingface\.co$/i;
+  const OLLAMA_SITE_RE = /^(www\.)?ollama\.com$/i;
+  const OLLAMA_REGISTRY_RE = /^registry\.ollama\.ai$/i;
   const GIT_HOST_RE = /(^|\.)(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|git\.sr\.ht)$/i;
   const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|conin\$|conout\$|clock\$)(\..*)?$/i;
 
+  // Split the trailing `:tag` without confusing a registry host:port.
+  function splitOllamaTag(value) {
+    const raw = String(value || "");
+    const colon = raw.lastIndexOf(":");
+    const slash = raw.lastIndexOf("/");
+    if (colon > slash && colon < raw.length - 1) {
+      return { repo: raw.slice(0, colon), tag: raw.slice(colon + 1) };
+    }
+    return { repo: raw, tag: "" };
+  }
+
+  function ollamaSourceParts(repoPath, tag) {
+    let repository = String(repoPath || "").trim().replace(/^\/+|\/+$/g, "");
+    let revision = String(tag || "").trim();
+    if (!repository) return { error: "The Ollama link has no model name." };
+    const split = splitOllamaTag(repository);
+    repository = split.repo;
+    if (!revision && split.tag) revision = split.tag;
+    if (!repository) return { error: "The Ollama link has no model name." };
+    if (repository.indexOf("/") === -1) repository = "library/" + repository;
+    if (/\s/.test(repository) || !/^[A-Za-z0-9][A-Za-z0-9._\/:-]*$/.test(repository)) {
+      return { error: "This Ollama reference is not valid." };
+    }
+    return {
+      repo: "ollama://" + repository,
+      kind: "model",
+      revision: revision,
+      network: true,
+      hf: false,
+      git: false,
+      ollama: true,
+    };
+  }
+
   /**
-   * Accepts a Hugging Face link, an `org/model` shorthand or a git remote and
-   * returns the canonical fields the manifest needs. A leading sentence with a
-   * URL is deliberately rejected: silently choosing one of several links would
-   * make the download unpredictable.
+   * Accepts a Hugging Face link, an `org/model` shorthand, a git remote or an
+   * Ollama reference and returns the canonical fields the manifest needs. A
+   * leading sentence with a URL is deliberately rejected: silently choosing
+   * one of several links would make the download unpredictable.
    */
   function downloadSourceParts(value, hint) {
     const raw = String(value == null ? "" : value).trim();
@@ -2990,6 +4049,10 @@
     if (/^hf\.co\//i.test(candidate)) candidate = "https://huggingface.co/" + candidate.slice(6);
     if (/^huggingface\.co\//i.test(candidate)) candidate = "https://" + candidate;
 
+    if (/^ollama:\/\//i.test(candidate)) {
+      return ollamaSourceParts(candidate.replace(/^ollama:\/\//i, ""), "");
+    }
+
     if (/^https?:\/\//i.test(candidate)) {
       let url;
       try {
@@ -2998,6 +4061,22 @@
         return { error: "This link is not a valid URL." };
       }
       const host = url.hostname.toLowerCase();
+      if (OLLAMA_SITE_RE.test(host) || OLLAMA_REGISTRY_RE.test(host)) {
+        let repository = url.pathname;
+        let tag = "";
+        const parts = repository.split("/").filter(Boolean);
+        if (parts[0] === "v2") {
+          const index = parts.indexOf("manifests");
+          if (index < 2 || index === parts.length - 1) {
+            return { error: "This registry link needs /manifests/<tag>." };
+          }
+          tag = parts.slice(index + 1).join("/");
+          repository = parts.slice(1, index).join("/");
+        } else {
+          repository = parts.join("/");
+        }
+        return ollamaSourceParts(repository, tag);
+      }
       if (HF_HOST_RE.test(host)) {
         const parts = url.pathname.split("/").filter(Boolean);
         let kind = kindHint === "dataset" ? "dataset" : "model";
@@ -3035,9 +4114,12 @@
       return { repo: raw, kind: "git", revision: "", network: false, hf: false, git: true };
     }
 
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw)) {
+      return ollamaSourceParts(raw, "");
+    }
     const repo = raw.replace(/^\/+|\/+$/g, "");
     if (/\s/.test(repo) || !/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) {
-      return { error: "Paste a Hugging Face model/dataset link, an org/model, or a git repository URL." };
+      return { error: "Paste a Hugging Face link, an org/model, a git repository URL or an Ollama reference." };
     }
     if (kindHint === "git") {
       return { repo: "https://github.com/" + repo, kind: "git", revision: "", network: false, hf: false, git: true };
@@ -3070,6 +4152,13 @@
       .replace(/^git@([^:]+):/i, "https://$1/")
       .replace(/\.git$/i, "")
       .replace(/[?#].*$/, "");
+    if (/^ollama:\/\//i.test(raw)) {
+      const rest = raw.replace(/^ollama:\/\//i, "").replace(/^\/+|\/+$/g, "");
+      const parts = rest.split("/").filter(Boolean);
+      const tail = parts.length ? parts[parts.length - 1] : "";
+      const org = parts.length > 1 ? parts[parts.length - 2] : "";
+      return { org: org, tail: tail, repo: parts.join("/") };
+    }
     const parts = [];
     if (/^[a-z]+:\/\//i.test(raw)) {
       try {
@@ -3234,6 +4323,9 @@
       form.size_gb = "";
       form.license = "";
       form.format = "";
+      form.variant = "";
+      admin.download.autoSize = "";
+      admin.download.inspectVariant = "";
       const gated = $("#downloadGated");
       if (gated) gated.checked = false;
       setDownloadField("downloadSize", "");
@@ -3271,7 +4363,7 @@
     }
     if (parsed.revision) {
       const revision = $("#manifestRevision");
-      if (revision && !revision.value.trim()) revision.value = parsed.revision;
+      if (revision && (!revision.value.trim() || revision.value.trim() === "main")) revision.value = parsed.revision;
     }
   }
 
@@ -3380,6 +4472,7 @@
       repo: repo,
       revision: kind === "git" ? (String(form.revision || "").trim() || "main") :
         (String(form.revision || "").trim() || parsed.revision || "main"),
+      variant: String(form.variant || "").trim(),
       target: target,
       family: String(form.family || "").trim(),
       category: category,
@@ -3461,12 +4554,26 @@
       form.license = info.license;
       setDownloadField("downloadLicense", info.license);
     }
+    if (info.format && !String(form.format || "").trim()) {
+      form.format = info.format;
+      setDownloadField("downloadFormat", info.format);
+    }
+    if (info.family && !String(form.family || "").trim()) {
+      form.family = info.family;
+      setDownloadField("downloadFamily", info.family);
+    }
     form.gated = isTrue(info.gated);
     const gated = $("#downloadGated");
     if (gated) gated.checked = form.gated;
-    if (info.suggested_size_gb != null && !String(form.size_gb || "").trim()) {
-      form.size_gb = info.suggested_size_gb;
-      setDownloadField("downloadSize", info.suggested_size_gb);
+    if (info.suggested_size_gb != null) {
+      // Re-inspecting after a variant change must refresh the estimate without
+      // overwriting a size the operator typed by hand.
+      const autoSize = admin.download.autoSize;
+      if (!String(form.size_gb || "").trim() || String(form.size_gb) === String(autoSize)) {
+        form.size_gb = info.suggested_size_gb;
+        admin.download.autoSize = String(info.suggested_size_gb);
+        setDownloadField("downloadSize", info.suggested_size_gb);
+      }
     }
   }
 
@@ -3491,6 +4598,7 @@
       return;
     }
     admin.download.busy = true;
+    admin.download.phase = "inspect";
     admin.download.error = "";
     admin.download.notice = "";
     renderAdmin();
@@ -3510,6 +4618,7 @@
         });
       }
       admin.download.inspect = info;
+      admin.download.inspectVariant = built.item.variant || "";
       applyDownloadInspectInfo(info);
       suggestDownloadIdentity();
       admin.download.notice = info && info.network
@@ -3518,9 +4627,11 @@
       markDownloadStale();
     } catch (err) {
       admin.download.inspect = null;
+      admin.download.inspectVariant = "";
       admin.download.error = (err && err.message) || "Inspection failed";
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
     }
   }
@@ -3556,6 +4667,7 @@
     form.repo = built.item.repo;
     form.kind = built.item.kind;
     admin.download.busy = true;
+    admin.download.phase = "preview";
     admin.download.error = "";
     admin.download.notice = "";
     admin.download.stale = false;
@@ -3563,20 +4675,28 @@
     try {
       let item = built.item;
       const inspected = admin.download.inspect;
+      const inspectVariant = admin.download.inspectVariant || "";
+      const variantChanged = String(item.variant || "") !== inspectVariant;
       if (item.kind !== "git" &&
-          (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo))) {
+          (!inspected || !inspected.repo || downloadRepoKey(inspected.repo) !== downloadRepoKey(item.repo) || variantChanged)) {
+        admin.download.phase = "inspect";
+        updateDownloadPhase();
         try {
           const info = await adminApi("/api/admin/manifest/inspect", {
             method: "POST",
             body: { volume: volume, item: item },
           });
           admin.download.inspect = info;
+          admin.download.inspectVariant = item.variant || "";
           applyDownloadInspectInfo(info);
           const rebuilt = downloadItemFromForm(true);
           if (!rebuilt.error) item = rebuilt.item;
         } catch (inspectErr) {
           admin.download.inspect = null;
+          admin.download.inspectVariant = "";
         }
+        admin.download.phase = "preview";
+        updateDownloadPhase();
       }
       const preview = await adminApi("/api/admin/manifest/preview", {
         method: "POST",
@@ -3597,6 +4717,7 @@
       admin.download.error = (err && err.message) || "Preview failed";
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
       const panel = $("#downloadPreviewPanel");
       if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3633,6 +4754,7 @@
       if (!confirmed) return;
     }
     admin.download.busy = true;
+    admin.download.phase = "apply";
     admin.download.error = "";
     admin.download.notice = "";
     admin.download.job = null;
@@ -3674,6 +4796,8 @@
       admin.download.form = blankDownloadForm(volume);
       admin.download.autoId = "";
       admin.download.autoTarget = "";
+      admin.download.autoSize = "";
+      admin.download.inspectVariant = "";
       admin.download.lastSource = "";
       try {
         await fetchDownloadPlan(volume);
@@ -3698,6 +4822,7 @@
       }
     } finally {
       admin.download.busy = false;
+      admin.download.phase = "";
       renderAdmin();
     }
   }
@@ -3785,12 +4910,13 @@
       "<div><dt>Declared size</dt><dd>" + esc(item.size_gb == null ? "—" : item.size_gb + " GB") + "</dd></div>" +
       "<div><dt>License</dt><dd>" + esc(item.license || "not declared") + (item.gated ? " · gated" : "") + "</dd></div>" +
       "</dl>" +
-      (replacing ? '<div class="callout admin-notice"><strong>Existing item</strong><p>This review updates <code>' +
-        esc(item.id || "") + '</code> instead of creating a second entry. Existing files stay on disk.</p></div>' : "") +
+      (replacing ? '<div class="callout admin-notice"><strong>Existing manifest entry</strong><p>This review updates the manifest entry <code>' +
+        esc(item.id || "") + '</code> instead of creating a second one. It does not copy files; any files already on disk stay where they are.</p></div>' : "") +
       (added.length ? '<p class="panel-caption"><strong>Added:</strong> ' + esc(added.join(", ")) + "</p>" : "") +
       changes + selected +
       (errors.length ? '<div class="callout admin-notice"><strong>Errors</strong><p>' + esc(errors.join(" · ")) + "</p></div>" : "") +
       (warnings.length ? '<div class="callout admin-notice"><strong>Warnings</strong><p>' + esc(warnings.join(" · ")) + "</p></div>" : "") +
+      downloadBusyHTML(admin.download.phase) +
       '<div class="admin-actions">' +
       '<button class="btn btn-primary" type="button" data-download-action="apply-run" data-download-apply' + (disabled ? " disabled" : "") + ">" +
         (replacing ? "Update &amp; download" : "Add &amp; download") + "</button>" +
@@ -3804,6 +4930,26 @@
       (admin.download.stale ? "The form changed after the review: review it again before applying." :
         "Base: " + esc((preview.base_sha256 || "").slice(0, 12)) + " · nothing has been saved yet") +
       "</p></section>";
+  }
+
+  function downloadVariantFieldHTML() {
+    const form = admin.download.form;
+    const info = admin.download.inspect;
+    const variants = info && Array.isArray(info.variants) ? info.variants : [];
+    if (!variants.length) {
+      return '<label class="field"><span>Ollama platform</span><input class="form-input" id="downloadVariant" data-download-field="variant" value="' +
+        esc(form.variant) + '" spellcheck="false" placeholder="automatic or linux/arm64"></label>';
+    }
+    const current = String(form.variant || "");
+    const options = ['<option value=""' + (current ? "" : " selected") + ">Automatic (prefer linux/amd64)</option>"];
+    variants.forEach(function (entry) {
+      const platform = [entry.os, entry.architecture, entry.variant].filter(Boolean).join("/");
+      const label = (platform || "manifest") + " · " + fmtBytes(entry.total_bytes) + (entry.selected ? " · selected" : "");
+      options.push('<option value="' + esc(entry.digest) + '"' + (current === entry.digest ? " selected" : "") + ">" +
+        esc(label) + "</option>");
+    });
+    return '<label class="field"><span>Ollama platform</span><select class="form-input" id="downloadVariant" data-download-field="variant">' +
+      options.join("") + "</select></label>";
   }
 
   function downloadFormHTML() {
@@ -3841,7 +4987,7 @@
       '<div class="admin-form-grid">' +
       '<label class="field wide"><span>Source</span>' +
       '<input class="form-input" id="downloadSource" data-download-field="source" value="' + esc(form.source) +
-      '" spellcheck="false" placeholder="https://huggingface.co/Qwen/Qwen3-8B · org/model · https://github.com/org/repo"></label>' +
+      '" spellcheck="false" placeholder="https://huggingface.co/Qwen/Qwen3-8B · https://ollama.com/library/qwen3 · https://github.com/org/repo"></label>' +
       '<label class="field"><span>Volume</span><select class="form-input" id="downloadVolume" data-download-field="volume">' + volumeOptions + "</select></label>" +
       '<label class="field"><span>Type</span><select class="form-input" id="downloadKind" data-download-field="kind">' +
       kindOption("auto", "Auto-detect") + kindOption("model", "Model") + kindOption("dataset", "Dataset") + kindOption("git", "Git repository") +
@@ -3857,6 +5003,7 @@
       '<details class="doc-details"><summary>Advanced fields</summary><div class="admin-form-grid">' +
       '<label class="field"><span>Revision</span><input class="form-input" id="downloadRevision" data-download-field="revision" value="' +
       esc(form.revision) + '" placeholder="main"></label>' +
+      downloadVariantFieldHTML() +
       '<label class="field wide"><span>Repository</span><input class="form-input" id="downloadRepo" data-download-field="repo" value="' +
       esc(form.repo) + '" spellcheck="false" placeholder="Qwen/Qwen3-8B"></label>' +
       '<label class="field wide"><span>Target folder</span><input class="form-input" id="downloadTarget" data-download-field="target" value="' +
@@ -3886,12 +5033,36 @@
       '<label class="checkline"><input type="checkbox" id="downloadSelectSpread" data-download-field="selectSpread"' + (form.selectSpread ? " checked" : "") + "> Spread the matches</label>" +
       '<label class="checkline"><input type="checkbox" id="downloadForce" data-download-field="force"' + (form.force ? " checked" : "") + "> Force a new download if the item is already complete</label>" +
       "</div></details>" +
+      downloadBusyHTML(admin.download.phase) +
       '<div class="admin-actions">' +
       '<button class="btn btn-primary" type="submit"' + (admin.download.busy ? " disabled" : "") + ">Review &amp; add</button>" +
       '<button class="btn btn-ghost" type="button" data-download-action="reset"' + (admin.download.busy ? " disabled" : "") + ">Reset</button>" +
       "</div>" +
       '<p class="form-note">Arca fetches the repository metadata, builds a manifest preview and checks budget, licenses and locks. Nothing is written until you approve the review.</p>' +
       "</form>";
+  }
+
+  function downloadPhaseText(phase) {
+    if (phase === "inspect") return "Contacting the source and reading the file list…";
+    if (phase === "preview") return "Building the manifest preview…";
+    if (phase === "apply") return "Writing the manifest change…";
+    return "";
+  }
+
+  function downloadBusyHTML(phase) {
+    const text = downloadPhaseText(phase);
+    return '<div class="download-busy" role="status"' + (text ? "" : " hidden") + ">" +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span data-download-phase>' + esc(t(text)) + "</span></div>";
+  }
+
+  function updateDownloadPhase() {
+    const text = downloadPhaseText(admin.download.phase);
+    $$(".download-busy").forEach(function (box) {
+      box.hidden = !text;
+      const label = box.querySelector("[data-download-phase]");
+      if (label) label.textContent = t(text);
+    });
   }
 
   function adminDownloadHTML() {
@@ -3902,19 +5073,20 @@
         ? '<div class="callout admin-notice"><strong>Add &amp; download</strong><p>' + esc(d.notice) + "</p></div>"
         : "";
     if (!d.plan) {
+      const busy = downloadBusyHTML(d.phase);
       if (d.error) {
-        return notice + '<div class="empty-files"><strong>Volumes unavailable</strong><p>Use Refresh to retry.</p>' +
+        return notice + busy + '<div class="empty-files"><strong>Volumes unavailable</strong><p>Use Refresh to retry.</p>' +
           '<button class="btn btn-ghost btn-sm" type="button" data-download-action="reload">Retry</button></div>';
       }
-      return notice + '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
+      return notice + busy + '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div><div class="sk w60"></div></div>';
     }
     const job = d.job;
     const jobHTML = job
-      ? '<section class="panel"><div class="panel-head"><h2>Queued download</h2><span class="panel-note">' +
+      ? '<section class="panel"><div class="panel-head"><h2>Download queued</h2><span class="panel-note">' +
         esc(job.status || "queued") + "</span></div>" +
-        '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(job.title || job.kind || "download") +
-        '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs</button></div>' +
-        '<p class="panel-caption">The job is in the normal queue and can be paused, cancelled or inspected from Jobs.</p></section>'
+        '<div class="admin-line"><strong>' + esc(job.id || "") + "</strong><span>" + esc(jobDisplayTitle(job) || "download") +
+        '</span><button class="link-btn" type="button" data-admin-goto="jobs">Open jobs &amp; queue</button></div>' +
+        '<p class="panel-caption">The job is in the queue below. Pause, resume, cancel or read its log from <strong>Jobs &amp; queue</strong>.</p></section>'
       : "";
     const plan = d.plan;
     const manifestItems = (plan.manifest && plan.manifest.items) || [];
@@ -3923,16 +5095,19 @@
       '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Add a model, dataset or repository</h2><span class="panel-note">' +
       esc(volume.id || "") + (volume.read_only ? " · read-only" : "") + "</span></div>" +
-      '<p class="panel-caption">Paste a Hugging Face model or dataset link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then download. The JSON manifest box remains available under Manifest for bulk imports.</p>' +
+      '<p class="panel-caption">Paste a Hugging Face model or dataset link, an Ollama model link, or a git repository URL. The normal path is guided: inspect, review the manifest diff, then choose whether to download now.</p>' +
+      '<p class="panel-caption">The JSON manifest box remains available under <strong>Admin &gt; Plan &gt; Manifest</strong> for bulk edits.</p>' +
       downloadFormHTML() +
       "</section>" +
       '<section class="panel"><div class="panel-head"><h2>How it works</h2><span class="panel-note">safe by default</span></div>' +
       '<ol class="steps-list">' +
-      '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Git repositories skip the network estimate.</p></div></li>' +
+      '<li><span class="step-index">1</span><div><strong>Inspect</strong><p>The Hugging Face API reports the commit, licence, gated flag and a size estimate. Ollama links resolve the manifest and its platform variants. Git repositories skip the network estimate.</p></div></li>' +
       '<li><span class="step-index">2</span><div><strong>Review</strong><p>Arca computes the manifest diff and the budget impact. Nothing is written before you confirm.</p></div></li>' +
-      '<li><span class="step-index">3</span><div><strong>Download</strong><p>A normal download job is queued on the chosen volume. The manifest edit keeps its backup and audit line.</p></div></li>' +
+      '<li><span class="step-index">3</span><div><strong>Add</strong><p><strong>Add &amp; download</strong> writes the manifest entry and queues a job. <strong>Add to list</strong> writes only the manifest entry: nothing is copied.</p></div></li>' +
+      '<li><span class="step-index">4</span><div><strong>Verify</strong><p>The job downloads and verifies each file; only then is a lock written. A manifest entry alone is not downloaded content.</p></div></li>' +
       "</ol>" +
-      '<p class="panel-caption">Planned items: ' + fmtNum(manifestItems.length) + ". Use Manifest to edit or remove existing entries.</p></section>" +
+      '<p class="panel-caption">Manifest entries: <strong>' + fmtNum(manifestItems.length) + '</strong>.</p>' +
+      '<p class="panel-caption">Use <button class="link-btn" type="button" data-admin-goto="manifest">Plan &gt; Manifest</button> to edit or remove them.</p></section>' +
       "</div>" +
       downloadInspectHTML() +
       downloadPreviewHTML();
@@ -4497,7 +5672,7 @@
         '<button class="link-btn" type="button" data-manifest-remove="' + esc(item.id) + '">Remove</button></td>' +
         "</tr>";
     }).join("");
-    return '<div class="admin-grid">' +
+    return '<div class="admin-grid admin-split-grid">' +
       '<section class="panel"><div class="panel-head"><h2>Budget and space</h2><span class="panel-note">' + esc(plan.volume ? plan.volume.id : "") + (plan.volume && plan.volume.read_only ? " · read-only" : "") + "</span></div>" +
       '<dl class="meta-list">' +
       "<div><dt>Items</dt><dd>" + fmtNum(summary.items) + "</dd></div>" +
@@ -4511,12 +5686,13 @@
       "<div><dt>Reserve</dt><dd>" + esc(summary.reserve_gb == null ? "—" : summary.reserve_gb + " GB") + "</dd></div>" +
       "</dl>" +
       '<p class="panel-caption">The budget applies to the manifest\'s default tier; extended and optional do not consume it until you select them. Every save creates a backup in <code>00_meta/backups</code> and a line in <code>00_meta/audit.jsonl</code>.</p></section>' +
-      '<section class="panel"><div class="panel-head"><h2>Planned items</h2><span class="panel-note">' + fmtNum(items.length) + " total</span></div>" +
+      '<section class="panel"><div class="panel-head"><h2>Manifest entries</h2><span class="panel-note">' + fmtNum(items.length) + " total</span></div>" +
+      '<p class="panel-caption">Each row is a manifest entry. <strong>Complete</strong> means a verified lock exists; <strong>planned</strong> means Arca knows the item but no lock is on disk yet. Download jobs start from <strong>Downloads</strong>.</p>' +
       (items.length
         ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Type</th><th>Target</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody>' + rows + "</tbody></table></div>"
-        : '<div class="empty-files"><strong>Empty plan</strong><p>Add a model, a dataset or a git repository.</p></div>') +
+        : '<div class="empty-files"><strong>Empty manifest</strong><p>Add a model, a dataset or a git repository.</p></div>') +
       "</section></div>" +
-      '<div class="admin-grid">' +
+      '<div class="admin-grid two">' +
       manifestFormHTML() +
       '<section class="panel"><div class="panel-head"><h2>Import list</h2><span class="panel-note">JSON</span></div>' +
       '<form id="manifestImportForm" autocomplete="off">' +
@@ -4576,7 +5752,8 @@
       "</select></label>" +
       '<label class="field"><span>ID</span><input class="form-input" id="manifestId" value="' + esc(source.id || "") + '"' + (editing ? " readonly" : "") + ' placeholder="e.g. qwen3.8-27b-bf16"></label>' +
       '<label class="field"><span>Revision</span><input class="form-input" id="manifestRevision" value="' + esc(source.revision || "main") + '" placeholder="main"></label>' +
-      '<label class="field wide"><span>Repository</span><input class="form-input" id="manifestRepo" value="' + esc(source.repo || "") + '" placeholder="Qwen/Qwen3.8-27B"></label>' +
+      '<label class="field"><span>Ollama platform</span><input class="form-input" id="manifestVariant" value="' + esc(source.variant || "") + '" spellcheck="false" placeholder="automatic or linux/arm64"></label>' +
+      '<label class="field wide"><span>Repository</span><input class="form-input" id="manifestRepo" value="' + esc(source.repo || "") + '" placeholder="Qwen/Qwen3.8-27B · ollama://library/qwen3"></label>' +
       '<label class="field wide"><span>Target</span><input class="form-input" id="manifestTarget" value="' + esc(source.target || "") + '" placeholder="01_modelli/01_llm/qwen3.8-27b/bf16"></label>' +
       '<label class="field"><span>Family</span><input class="form-input" id="manifestFamily" value="' + esc(source.family || "") + '"></label>' +
       '<label class="field"><span>Category</span><input class="form-input" id="manifestCategory" value="' + esc(source.category || "") + '" placeholder="01_llm"></label>' +
@@ -4673,6 +5850,32 @@
     if (!info.network) {
       return '<div class="admin-line"><strong>Preview</strong><span>' + esc(info.message || "source without Hugging Face files") + "</span></div>";
     }
+    const variants = Array.isArray(info.variants) ? info.variants : [];
+    if (info.source === "ollama" || /^ollama:\/\//i.test(String(info.repo || ""))) {
+      const facts = [
+        info.format ? "format " + info.format : "",
+        info.family ? "family " + info.family : "",
+        info.parameters ? "parameters " + info.parameters : "",
+        info.quantization ? "quantization " + info.quantization : "",
+        info.context_length ? "context " + fmtNum(info.context_length) : "",
+      ].filter(Boolean).join(" · ");
+      const list = variants.map(function (entry) {
+        const platform = [entry.os, entry.architecture, entry.variant].filter(Boolean).join("/") || "manifest";
+        return '<div class="admin-line"><strong>' + esc(platform) + "</strong><span>" +
+          fmtBytes(entry.total_bytes) + " · " + esc(String(entry.digest || "").slice(0, 19)) +
+          (entry.selected ? " · selected" : "") + "</span></div>";
+      }).join("");
+      const layers = (info.sample || []).map(function (layer) {
+        return layer.role ? layer.role + ": " + layer.path : layer.path;
+      }).join(" · ");
+      return '<div class="admin-line"><strong>Manifest</strong><span><code>' + esc(String(info.commit || "").slice(0, 19)) + "</code></span></div>" +
+        '<div class="admin-line"><strong>License</strong><span>' + esc(info.license || "not declared") + "</span></div>" +
+        '<div class="admin-line"><strong>Platform</strong><span>' + esc(info.platform || "automatic") + "</span></div>" +
+        (facts ? '<div class="admin-line"><strong>Facts</strong><span>' + esc(facts) + "</span></div>" : "") +
+        '<div class="admin-line"><strong>Bundle</strong><span>' + fmtNum(info.selected_files) + " files · " + esc(info.selected_human || "0 B") + "</span></div>" +
+        (layers ? '<p class="panel-caption">' + esc(layers) + (info.truncated ? " …" : "") + "</p>" : "") +
+        (list ? '<p class="panel-caption"><strong>Platform variants</strong></p>' + list : "");
+    }
     const sample = (info.sample || []).map(function (file) { return file.path; }).join(" · ");
     return '<div class="admin-line"><strong>Commit</strong><span><code>' + esc(info.commit || "—") + "</code></span></div>" +
       '<div class="admin-line"><strong>License</strong><span>' + esc(info.license || "not declared") + "</span></div>" +
@@ -4714,7 +5917,12 @@
       if (parsedRepo.git) item.kind = "git";
       else if (parsedRepo.kind === "dataset" && item.kind === "model") item.kind = "dataset";
     }
-    item.revision = value("manifestRevision").trim() || parsedRepo.revision || "main";
+    item.revision = value("manifestRevision").trim();
+    if (!item.revision || (item.revision === "main" && parsedRepo.revision)) {
+      item.revision = parsedRepo.revision || item.revision || "main";
+    }
+    item.variant = value("manifestVariant").trim();
+    if (!item.variant) delete item.variant;
     item.target = value("manifestTarget").trim();
     item.family = value("manifestFamily").trim();
     item.category = value("manifestCategory").trim();
@@ -5130,7 +6338,7 @@
       '<label class="field"><span>Reserved space (GB)</span><input class="form-input" type="number" min="0" step="1" id="engineReserve" value="' + esc(engine.reserve_gb == null ? 50 : engine.reserve_gb) + '"></label>' +
       '<label class="field"><span>Parallel downloads</span><input class="form-input" type="number" min="1" max="32" id="engineJobs" value="' + esc(engine.download_jobs || 8) + '"></label>' +
       "</div>" +
-      '<p class="panel-caption">The engine downloads, resumes, verifies and imports without other runtimes. Admin jobs apply these values immediately; <code>arcad download</code> reads them at startup unless <code>--jobs</code> or <code>--reserve-gb</code> is given.</p></section>' +
+      '<p class="panel-caption">The engine downloads, resumes, verifies and imports without other runtimes. Admin jobs apply these values immediately; <code>arcad download</code> reads them at startup unless <code>--jobs</code> or <code>--reserve-gb</code> is given. Reserved space stays free: a download fails when its size plus the reserve exceeds the volume free space.</p></section>' +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save engine settings</button>" +
       '<span class="form-note">Applies to new jobs.</span></div>' +
       "</form>";
@@ -5222,6 +6430,29 @@
       "</div>" +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save advanced settings</button>" +
       '<span class="form-note">Restart required after saving.</span></div></section></form>' +
+      '<section class="panel"><div class="panel-head"><h2>Release backfill</h2><span class="panel-note">additive sidecars</span></div>' +
+      '<p class="panel-caption">Derive an immutable release descriptor and aliases for every existing lock. The preview never writes. Apply writes only to writable volumes, marks old descriptors as metadata-only when a target was reused, and records an audit entry.</p>' +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-release-backfill="preview">Preview backfill</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-release-backfill="apply">Apply backfill</button>' +
+      "</div><div id=\"releaseBackfillResult\" class=\"release-backfill-result\"></div></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Release retention</h2><span class="panel-note">preview before deleting</span></div>' +
+      '<p class="panel-caption">Updates snapshot the previous target when <code>[registry] keep_releases</code> is greater than zero. Pruning keeps the current release plus the newest historical releases and turns older descriptors into metadata-only entries; pinned releases are never pruned. Apply refuses read-only volumes.</p>' +
+      '<div class="admin-form-grid">' +
+      '<label class="field"><span>Artifact ID</span><input class="form-input" id="releasePruneArtifact" spellcheck="false" placeholder="org/model"></label>' +
+      '<label class="field"><span>Keep historical releases</span><input class="form-input" type="number" min="0" id="releasePruneKeep" placeholder="config default"></label>' +
+      "</div>" +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-release-prune="preview">Preview prune</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-release-prune="apply">Apply prune</button>' +
+      "</div><div id=\"releasePruneResult\" class=\"release-backfill-result\"></div></section>" +
+      '<section class="panel"><div class="panel-head"><h2>Blob store</h2><span class="panel-note">content-addressed objects</span></div>' +
+      '<p class="panel-caption">Store each locked file once under <code>00_meta/objects/sha256</code>. Ingest also restores a target file from its object when the object is present. Garbage collection previews unreferenced objects; apply deletes them only on writable volumes, keeps every lock and available release, and skips objects younger than an hour.</p>' +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-objects-action="ingest">Store existing objects</button>' +
+      '<button class="btn btn-ghost btn-sm" type="button" data-objects-action="gc-preview">Preview GC</button>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-objects-action="gc-apply">Apply GC</button>' +
+      "</div><div id=\"objectsResult\" class=\"release-backfill-result\"></div></section>" +
       '<section class="panel"><div class="panel-head"><h2>Sharing, discovery and reachability</h2><span class="panel-note">raw TOML - restart required</span></div>' +
       rawSharingHTML + "</section>" +
       '<section class="panel"><div class="panel-head"><h2>Read-only configuration</h2><span class="panel-note">secrets redacted</span></div>' +
@@ -5684,6 +6915,185 @@
     }
   }
 
+  async function runReleaseBackfill(apply) {
+    const out = $("#releaseBackfillResult");
+    if (!out) return;
+    if (apply && !window.confirm("Write release descriptors and aliases on every writable volume?")) {
+      return;
+    }
+    out.innerHTML = '<p class="panel-caption">' +
+      (apply ? "Writing release descriptors…" : "Reading locks and existing descriptors…") + "</p>";
+    try {
+      const data = await adminApi("/api/admin/releases/backfill", {
+        method: "POST",
+        body: { apply: !!apply },
+      });
+      const totals = data.totals || {};
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const lines = volumes.map(function (report) {
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          (report.read_only ? '<span class="badge">read-only</span> ' : "") +
+          esc(String(report.eligible || 0)) + " locks · " +
+          esc(String(report.written || 0)) + " to write · " +
+          esc(String(report.existing || 0)) + " existing · " +
+          esc(String(report.repaired || 0)) + " repair" +
+          (report.skipped ? " · " + esc(String(report.skipped)) + " skipped" : "") +
+          " · " + esc(fmtBytes(report.content_bytes || 0)) + "</li>";
+      }).join("");
+      out.innerHTML =
+        '<div class="admin-line"><strong>Mode</strong><code>' + (data.apply ? "apply" : "preview") + "</code></div>" +
+        '<div class="admin-line"><strong>Volumes</strong><code>' + esc(String(totals.volumes || 0)) + "</code></div>" +
+        '<div class="admin-line"><strong>Locks</strong><code>' + esc(String(totals.eligible || 0)) + "</code></div>" +
+        '<div class="admin-line"><strong>Descriptors</strong><code>' + esc(String(totals.written || 0)) +
+          " to write · " + esc(String(totals.existing || 0)) + " existing · " +
+          esc(String(totals.repaired || 0)) + " repair</code></div>" +
+        (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+        (data.index ? '<p class="panel-caption">Index rebuilt: ' + esc(String(data.index.items || 0)) +
+          " items, " + esc(String(data.index.complete || 0)) + " complete.</p>" : "") +
+        (warnings.length
+          ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+          : '<p class="panel-caption">No warnings.</p>');
+      showToast(data.apply ? "Release backfill applied" : "Release backfill preview ready");
+      if (data.apply) await loadCatalog();
+    } catch (err) {
+      out.innerHTML = '<p class="warning" data-no-i18n>' +
+        esc((err && err.message) || "Release backfill failed") + "</p>";
+    }
+  }
+
+  async function toggleReleasePin(button) {
+    const pinned = button.dataset.releasePin === "true";
+    try {
+      await adminApi("/api/admin/releases/pin", {
+        method: "POST",
+        body: {
+          artifact: button.dataset.releaseArtifact,
+          release: button.dataset.releaseId,
+          volume: button.dataset.releaseVolume,
+          pinned: pinned,
+        },
+      });
+      showToast(pinned ? "Release pinned" : "Release unpinned");
+      if (button.dataset.itemId) await openDetail(button.dataset.itemId);
+    } catch (err) {
+      showToast((err && err.message) || "Release pin failed");
+    }
+  }
+
+  async function runReleasePrune(apply) {
+    const out = $("#releasePruneResult");
+    const artifact = ($("#releasePruneArtifact") && $("#releasePruneArtifact").value || "").trim();
+    const keepRaw = ($("#releasePruneKeep") && $("#releasePruneKeep").value || "").trim();
+    if (!artifact) {
+      showToast("Artifact ID is required");
+      return;
+    }
+    if (apply && !window.confirm("Turn releases beyond the retention window into metadata-only entries?")) {
+      return;
+    }
+    const body = { apply: !!apply, artifact: artifact };
+    if (keepRaw !== "") body.keep = Number(keepRaw);
+    if (out) {
+      out.innerHTML = '<p class="panel-caption">' +
+        (apply ? "Pruning snapshot directories…" : "Counting available releases…") + "</p>";
+    }
+    try {
+      const data = await adminApi("/api/admin/releases/prune", { method: "POST", body: body });
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const lines = volumes.map(function (report) {
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          esc(String(report.kept || 0)) + " kept · " +
+          esc(String(report.pinned || 0)) + " pinned · " +
+          esc(String(report.candidates || 0)) + " beyond window · " +
+          esc(String(report.removed || 0)) + " released · " +
+          esc(String(report.snapshot_dirs_removed || 0)) + " snapshot dirs</li>";
+      }).join("");
+      if (out) {
+        out.innerHTML =
+          '<div class="admin-line"><strong>Mode</strong><code>' + (data.apply ? "apply" : "preview") + "</code></div>" +
+          '<div class="admin-line"><strong>Window</strong><code>current + ' + esc(String(data.keep || 0)) + " historical</code></div>" +
+          '<div class="admin-line"><strong>Result</strong><code>' + esc(String(data.removed || 0)) + " released · " +
+            esc(String(data.candidates || 0)) + " beyond window · " +
+            esc(String(data.pinned || 0)) + " pinned</code></div>" +
+          (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+          (warnings.length
+            ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+            : '<p class="panel-caption">No warnings.</p>');
+      }
+      showToast(data.apply ? "Release retention applied" : "Release retention preview ready");
+      if (data.apply) await loadCatalog();
+    } catch (err) {
+      if (out) {
+        out.innerHTML = '<p class="warning" data-no-i18n>' +
+          esc((err && err.message) || "Release retention failed") + "</p>";
+      }
+    }
+  }
+
+  async function runObjectsAction(action) {
+    const out = $("#objectsResult");
+    if (!out) return;
+    const ingest = action === "ingest";
+    const apply = action === "gc-apply";
+    if (ingest && !window.confirm("Store every locked file under the blob store on writable volumes?")) {
+      return;
+    }
+    if (apply && !window.confirm("Delete unreferenced objects older than one hour on every writable volume?")) {
+      return;
+    }
+    out.innerHTML = '<p class="panel-caption">' + esc(
+      ingest ? "Storing objects…" : apply ? "Collecting unreferenced objects…" : "Reading objects and locks…"
+    ) + "</p>";
+    try {
+      const data = ingest
+        ? await adminApi("/api/admin/objects/ingest", { method: "POST", body: {} })
+        : await adminApi("/api/admin/objects/gc", { method: "POST", body: { apply: apply } });
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      const lines = volumes.map(function (report) {
+        if (ingest) {
+          return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+            esc(String(report.locks || 0)) + " locks · " +
+            esc(String(report.objects_added || 0)) + " objects added · " +
+            esc(String(report.objects_reused || 0)) + " reused · " +
+            esc(String(report.materialized || 0)) + " restored · " +
+            esc(fmtBytes(report.bytes || 0)) + "</li>";
+        }
+        return "<li><strong>" + esc(report.volume || "volume") + "</strong> " +
+          (report.read_only ? '<span class="badge">read-only</span> ' : "") +
+          esc(String(report.objects || 0)) + " objects · " +
+          esc(String(report.live || 0)) + " live · " +
+          esc(String(report.pinned || 0)) + " pinned · " +
+          esc(String(report.recent || 0)) + " recent · " +
+          esc(String(report.unreferenced || 0)) + " unreferenced · " +
+          esc(fmtBytes(report.reclaimable_bytes || 0)) + " reclaimable" +
+          (report.deleted ? " · " + esc(String(report.deleted)) + " deleted" : "") + "</li>";
+      }).join("");
+      const totals = data.totals || {};
+      const summary = ingest
+        ? '<div class="admin-line"><strong>Objects</strong><code>' +
+          esc(String((volumes.reduce(function (sum, report) { return sum + (report.objects_added || 0); }, 0)))) +
+          " added · " +
+          esc(String((volumes.reduce(function (sum, report) { return sum + (report.objects_reused || 0); }, 0)))) +
+          " reused</code></div>"
+        : '<div class="admin-line"><strong>Objects</strong><code>' +
+          esc(String(totals.objects || 0)) + " · " +
+          esc(String(totals.reclaimable_bytes ? fmtBytes(totals.reclaimable_bytes) : "0 B")) + " reclaimable · " +
+          esc(String(totals.deleted || 0)) + " deleted</code></div>";
+      out.innerHTML = summary +
+        (lines ? '<ul class="release-backfill-list">' + lines + "</ul>" : "") +
+        (warnings.length
+          ? '<p class="warning" data-no-i18n>' + esc(warnings.join(" ")) + "</p>"
+          : '<p class="panel-caption">No warnings.</p>');
+      showToast(ingest ? "Blob store updated" : apply ? "Garbage collection applied" : "Garbage collection preview ready");
+    } catch (err) {
+      out.innerHTML = '<p class="warning" data-no-i18n>' +
+        esc((err && err.message) || "Blob store action failed") + "</p>";
+    }
+  }
+
   async function saveSharingStructured(event) {
     event.preventDefault();
     if (admin.settingsBusy) return;
@@ -5889,7 +7299,7 @@
       admin.ops.error = (err && err.message) || "Plan preview failed";
     } finally {
       admin.ops.busy = false;
-      if (admin.tab === "operations") renderAdmin();
+      if (admin.tab === "plan" && admin.planPage !== "manifest") renderAdmin();
     }
   }
 
@@ -6026,8 +7436,8 @@
     }
     const notices =
       (ops.error && plan ? '<p class="form-note error">' + esc(ops.error) + "</p>" : "") +
-      (ops.notice ? '<p class="form-note ok">' + esc(ops.notice) + ' <button class="link-btn" type="button" data-admin-goto="jobs">Open Jobs</button></p>' : "");
-    return '<div class="admin-grid">' +
+      (ops.notice ? '<p class="form-note ok">' + esc(ops.notice) + ' <button class="link-btn" type="button" data-admin-goto="jobs">Open jobs &amp; queue</button></p>' : "");
+    return '<div class="admin-grid two">' +
       '<section class="panel admin-ops-form-panel"><div class="panel-head"><h2>Plan preview</h2><span class="panel-note">read-only</span></div>' +
       '<p class="panel-caption">Same selection rules as <code>arcad plan</code>: cumulative tier, optional kind and category filters, or an explicit ID list. The preview reads manifests and locks; it writes nothing.</p>' +
       '<form id="opsForm" class="admin-form-grid" autocomplete="off">' +
@@ -6042,8 +7452,8 @@
       (readOnly ? '<p class="panel-caption"><span class="admin-badge warn">read-only volume</span> the plan is still available; downloads are not.</p>' : "") +
       "</section>" +
       '<section class="panel admin-ops-notes-panel"><div class="panel-head"><h2>What this covers</h2></div>' +
-      '<p class="panel-caption">This panel replaces the repetitive CLI loop: preview a tier, inspect budget and free space, then queue download or verification for exactly those items. Manifest editing, local import, provider configuration and documentation keep their dedicated tabs.</p>' +
-      '<p class="panel-caption">Bootstrap and configuration remain CLI operations: <code>init</code>, <code>serve</code>, editing volumes and adopting a whole archive. Every queued job can be paused, resumed, cancelled and inspected in <strong>Jobs</strong>.</p>' +
+      '<p class="panel-caption">This panel replaces the repetitive CLI loop: preview a tier, inspect budget and free space, then queue download or verification for exactly those items. The other Plan sub-page edits the manifest; local import lives in <strong>Downloads &gt; Import from disk</strong>.</p>' +
+      '<p class="panel-caption">A <strong>planned</strong> row is a manifest entry, not downloaded content. A row becomes <strong>complete</strong> only when a lock exists after verification. Bootstrap and configuration remain CLI operations: <code>init</code>, <code>serve</code>, editing volumes and adopting a whole archive. Every queued job can be paused, resumed, cancelled and inspected in <strong>Downloads &gt; Jobs &amp; queue</strong>.</p>' +
       "</section></div>" + notices + bodyHTML;
   }
 
@@ -6065,7 +7475,7 @@
     const rows = filteredJobs.length
       ? filteredJobs.map(function (job) {
           return '<tr><td><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span></td>" +
-            "<td><strong>" + esc(job.title || job.kind) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
+            "<td><strong>" + esc(jobDisplayTitle(job)) + "</strong><div class=\"admin-muted\">" + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</div></td>" +
             "<td>" + jobProgressHTML(job) + "</td>" +
             "<td>" + jobActionsHTML(job) + "</td></tr>";
         }).join("")
@@ -6081,16 +7491,16 @@
             '<span class="download-name"><strong>' + esc(item.id) + "</strong><small>" + esc(item.repo) + "</small></span>" +
             '<span class="download-meta">' + fmtBytes(item.size_bytes) + " · " + esc(item.volume) + " · " + esc(item.tier || "—") + "</span></label>";
         }).join("")
-      : '<div class="empty-files"><strong>No planned items</strong><p>Everything planned is already complete.</p></div>';
+      : '<div class="empty-files"><strong>No manifest entries waiting</strong><p>Every manifest entry has a lock.</p></div>';
     return '<section class="panel admin-queue-panel"><div class="panel-head"><h2>Live queue</h2><span class="panel-note">' +
       fmtNum(running.length) + " running · " + fmtNum(queued.length) + " queued" + (paused.length ? " · " + fmtNum(paused.length) + " paused" : "") + "</span></div>" +
       '<div class="queue-list">' + activeRows + "</div>" +
-      '<p class="panel-caption">Progress is refreshed every 1.5 seconds while the admin is open. Jobs run one at a time; queued work starts when the current job finishes.</p></section>' +
-      '<div class="admin-grid">' +
-      '<section class="panel"><div class="panel-head"><h2>New download</h2><span class="panel-note">' + fmtNum(planned.length) + " planned</span></div>" +
-      '<p class="panel-caption">Select items from the same volume. Arca downloads, resumes and verifies with the built-in engine; pause and resume continue from partial files. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
+      '<p class="panel-caption">Progress is refreshed every 1.5 seconds while this workspace is open. Jobs run one at a time; queued work starts when the current job finishes.</p></section>' +
+      '<div class="admin-grid admin-split-grid">' +
+      '<section class="panel"><div class="panel-head"><h2>Manifest entries not downloaded</h2><span class="panel-note">' + fmtNum(planned.length) + " waiting</span></div>" +
+      '<p class="panel-caption">These entries exist in the manifest but have no lock yet: nothing is on disk. Select entries from the same volume to queue the download. A lock appears only after every file is verified. Do not queue downloads if another downloader is already running outside Arca: the UI cannot detect it.</p>' +
       '<div class="admin-inline"><input class="form-input" id="adminDownloadFilter" value="' + esc(admin.downloadFilter || "") + '" placeholder="Filter by id, repo, tag">' +
-      '<button class="btn btn-primary btn-sm" type="button" data-job-start="download">Queue download</button></div>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-job-start="download">Download selected</button></div>' +
       '<div class="download-list">' + downloadRows + "</div>" +
       '<div class="admin-inline spread"><span class="panel-caption" id="downloadSelected">0 selected</span>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-job-verify-all>Verify all complete</button></div></section>' +
@@ -6136,7 +7546,7 @@
   function activeJobHTML(job) {
     return '<div class="queue-item">' +
       '<div class="admin-line"><span class="admin-badge ' + jobStatusClass(job.status) + '">' + esc(jobStatusLabel(job.status)) + "</span>" +
-      "<strong>" + esc(job.title || job.kind) + '</strong><span class="admin-muted">' + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
+      "<strong>" + esc(jobDisplayTitle(job)) + '</strong><span class="admin-muted">' + esc(job.kind) + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
       jobProgressHTML(job) +
       jobActionsHTML(job) +
       "</div>";
@@ -6185,6 +7595,17 @@
     return job.status === "done" ? 100 : 0;
   }
 
+  function progressUnit(unit, total) {
+    if (total === 1) {
+      if (unit === "items") return "item";
+      if (unit === "files") return "file";
+      return unit;
+    }
+    if (unit === "item") return "items";
+    if (unit === "file") return "files";
+    return unit;
+  }
+
   function jobProgressDetail(job) {
     const progress = job.progress || {};
     const parts = [];
@@ -6194,7 +7615,8 @@
     }
     const total = Number(progress.total) || 0;
     if (total > 0) {
-      parts.push(fmtNum(Number(progress.done) || 0) + " / " + fmtNum(total) + " " + (progress.unit || "items"));
+      const unit = progress.unit || "items";
+      parts.push(fmtNum(Number(progress.done) || 0) + " / " + fmtNum(total) + " " + progressUnit(unit, total));
     }
     if (!parts.length && job.status === "queued") parts.push("waiting for a free slot");
     return parts.join(" · ");
@@ -6386,6 +7808,11 @@
       dialog.close();
       showToast(result.warning || "Proposal approved");
       await refreshAdminData(true);
+      if (catalogLoaded) {
+        loadCatalog({ silent: true }).catch(function () {
+          /* the catalog poll will retry */
+        });
+      }
     } catch (err) {
       showToast((err && err.message) || "Approval failed");
     }
@@ -6440,14 +7867,26 @@
             return '<span class="admin-badge ' + (statusClass[status] || "off") + '">' +
               '<strong>' + code.toUpperCase() + "</strong> <span>" + esc(status) + "</span></span>";
           }).join(" ");
-          const opens = published.map(function (code) {
-            return '<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
-              '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>";
-          }).join(" ");
+          const actions = [];
+          DOC_UI_LANGS.forEach(function (code) {
+            const entry = langs[code] || {};
+            const pending = entry.proposal_id && (entry.status === "pending" || entry.status === "stale");
+            // A newer proposal may sit on top of an already published card.
+            // Keep both actions: the published variant opens, the draft is
+            // still reviewable.
+            if (published.indexOf(code) >= 0) {
+              actions.push('<button class="link-btn" type="button" data-doc-open="' + esc(doc.id) +
+                '" data-doc-lang="' + esc(code) + '">Open ' + esc(code.toUpperCase()) + "</button>");
+            }
+            if (pending) {
+              actions.push('<button class="link-btn" type="button" data-proposal-open="' + esc(entry.proposal_id) +
+                '" title="Review the pending proposal">Review ' + esc(code.toUpperCase()) + "</button>");
+            }
+          });
           return "<tr><td><strong data-no-i18n>" + esc(doc.id) + '</strong><div class="admin-muted">' + esc(doc.repo) + "</div></td>" +
             "<td>" + fmtBytes(doc.size_bytes) + "</td>" +
             "<td><div class=\"doc-lang-badges\">" + badges + "</div></td>" +
-            "<td>" + opens +
+            "<td>" + actions.join(" ") +
             '<button class="link-btn" type="button" data-doc-generate="' + esc(doc.id) + '">' + (doc.has_docs ? "Regenerate" : "Generate") + "</button></td></tr>";
         }).join("")
       : '<tr><td colspan="4"><div class="empty-files"><strong>No complete items</strong><p>Documentation is generated for items with a lock.</p></div></td></tr>';
@@ -6460,7 +7899,7 @@
     const job = admin.docsJob;
     const jobNotice = job
       ? '<div class="callout admin-notice"><strong>Latest documentation job: ' + esc(jobStatusLabel(job.status)) + "</strong>" +
-        "<p>" + esc(job.title || "Documentation") + " · " + esc(fmtDate(job.created_at)) + " · <code>" + esc(job.id || "") + "</code></p>" +
+        "<p>" + esc(jobDisplayTitle(job)) + " · " + esc(fmtDate(job.created_at)) + " · <code>" + esc(job.id || "") + "</code></p>" +
         (job.status === "failed"
           ? '<p class="job-message">' + esc(job.message || "unknown error").replace(/\n/g, "<br>") + "</p>"
           : jobProgressHTML(job)) +
@@ -6476,12 +7915,13 @@
       (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="settings" data-settings-page="providers">Settings &gt; AI providers</a> to generate the cards.</p></div>') +
       jobNotice +
       errorNotice +
-      '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.</p>' +
+      '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to the other published language when a variant is missing.</p>' +
       '<div class="docs-langs">' + langBoxes + "</div></div>" +
       '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all' + (selected.length ? "" : " disabled") + ">Generate for all complete items</button></div>" +
       '<p class="admin-muted">' + fmtNum(pendingVariants) + " <span>pending</span> · " +
       fmtNum(staleVariants) + " <span>stale</span> · " + fmtNum(missingVariants) + " <span>missing</span></p>" +
+      '<p class="panel-caption">Pending means a proposal is ready to review; missing means no proposal exists for that language yet.</p>' +
       '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>Item</th><th>Size</th><th>Languages</th><th>Actions</th></tr></thead><tbody>' + rows + "</tbody></table></div></section>" +
       adminProposalsHTML();
   }
@@ -6615,7 +8055,7 @@
     const applied = result.result || null;
     const busy = job && (job.status === "queued" || job.status === "running");
     const statusHTML = job
-      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(job.title || "Local import") + "</strong>" +
+      ? '<div class="admin-line"><span class="admin-badge ' + (job.status === "done" ? "ok" : job.status === "failed" ? "error" : "running") + '">' + esc(job.status) + "</span><strong>" + esc(jobDisplayTitle(job)) + "</strong>" +
         '<span class="admin-muted">' + esc(job.kind || "import") + " · " + esc(fmtDate(job.created_at)) + "</span></div>" +
         ((busy || job.status === "failed") ? jobProgressHTML(job) : "")
       : "";
@@ -6651,9 +8091,9 @@
     } else if (job) {
       resultHTML = statusHTML + '<p class="panel-caption">' +
         (job.status === "queued" ? "Waiting in the queue." : "Import in progress; the bar advances while hashing and copying.") +
-        " You can also follow it in <strong>Jobs</strong>.</p>";
+        " You can also follow it in <strong>Jobs &amp; queue</strong>.</p>";
     }
-    return '<div class="admin-grid">' +
+    return '<div class="admin-grid two">' +
       '<section class="panel"><div class="panel-head"><h2>Import from local archives</h2><span class="panel-note">no download</span></div>' +
       '<p class="panel-caption">Bring into Arca a folder already downloaded from another archive or an external disk. <strong>Copy</strong> leaves the source, <strong>move</strong> removes it after SHA256 verification, <strong>adopt</strong> registers files already inside the volume. With <strong>Browse…</strong> you navigate disks and folders; files stay visible so you can recognize the model, but the folder containing them is what gets imported.</p>' +
       '<form id="importForm" class="admin-form-grid" autocomplete="off">' +
@@ -6741,8 +8181,8 @@
     admin.importJob = null;
     admin.importResult = null;
     admin.importJobId = null;
-    if (admin.tab === "import") renderAdmin();
-    else switchAdminTab("import");
+    if (state.view === "downloads" && admin.downloadsMode === "disk") renderDownloads();
+    else openDownloads("disk");
   }
 
   async function startImport(dryRun) {
@@ -7274,7 +8714,7 @@
     if (queued) {
       showToast(queued + " import" + (queued === 1 ? "" : "s") + " queued" + (errors.length ? " · " + errors.length + " failed" : ""));
       await refreshAdminData(true);
-      switchAdminTab("jobs");
+      openDownloads("queue");
     } else {
       showToast(errors[0] || "No import queued");
       await refreshAdminData(true);
@@ -8500,6 +9940,9 @@
       }],
       [/^([\d.,]+) active filters?$/, function (m) { return m[1] + (m[1] === "1" ? " filtro attivo" : " filtri attivi"); }],
       [/^([\d.,]+)% complete$/, function (m) { return m[1] + "% completato"; }],
+      [/^([\d.,]+) of ([\d.,]+) complete$/, function (m) {
+        return m[1] + " di " + m[2] + " completati";
+      }],
       [/^updated ([\s\S]+)$/, function (m) { return "aggiornato " + m[1]; }],
       [/^Open (.+)$/, function (m) { return "Apri " + m[1]; }],
       [/^Download (.+)$/, function (m) { return "Scarica " + m[1]; }],
@@ -8564,6 +10007,16 @@
       }],
       [/^([\d.,]+) connected · ([\d.,]+) connecting$/, function (m) {
         return m[1] + " connessi · " + m[2] + " in connessione";
+      }],
+      [/^Review (.+)$/, function (m) { return "Rivedi " + m[1]; }],
+      [/^Documentation finished with ([\d.,]+) errors?$/, function (m) {
+        return "Documentazione completata con " + m[1] + (m[1] === "1" ? " errore" : " errori");
+      }],
+      [/^Documentation failed: ([\s\S]+)$/, function (m) {
+        return "Documentazione non riuscita: " + m[1];
+      }],
+      [/^generated ([\d.,]+) proposals, ([\d.,]+) errors$/, function (m) {
+        return "generate " + m[1] + " proposte, " + m[2] + " errori";
       }],
     ];
     for (let i = 0; i < rules.length; i++) {
@@ -8747,7 +10200,15 @@
       updateMeta();
       paintHealth();
       renderCatalog();
+      renderVolumes();
+      renderCockpit();
+      // Documentation summaries depend on the reader language, so refresh the
+      // catalog data instead of only retranslating the existing DOM.
+      loadCatalog().catch(function () {
+        /* keep the current catalog when the refresh fails */
+      });
     }
+    if (currentDetailId && dialog.open) loadDetailDoc(currentDetailId);
     if (admin.ready) renderAdmin();
   }
 

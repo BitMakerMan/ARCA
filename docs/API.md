@@ -123,7 +123,18 @@ An item has these fields:
 | `target` | Path relative to the volume root. |
 | `size_bytes`, `size_gb`, `file_count` | Known or declared size information. |
 | `complete` | Whether the item has a lock. |
+| `release` | Current immutable release summary derived from the lock: `release`, `source_type`, `source_url`, `revision`, `created_at`, `total_bytes`, `file_count`, `available`, `materialization`, `volume`, `target`, `current`, `synthetic`, `pinned`. Omitted when the item has no lock. |
+| `releases` | Release history found on the configured volumes, newest first. |
+| `aliases` | Mutable aliases such as `latest` or the requested revision. |
+| `release_warning` | Descriptor/lock mismatch, unavailable content, or an alias conflict between volumes. |
 | `files` | File entries: `path`, `size`, `sha256`. Empty unless `full=true`. |
+
+A release descriptor is written under `00_meta/releases/<artifact>/<release>.json`
+after the lock, with aliases under `00_meta/aliases/<artifact>.json`. Both are
+additive sidecars: old archives without them still index every complete item. In
+that case the API reports a `synthetic` release derived from the lock, and the
+admin backfill can persist it. The descriptor never replaces the lock as proof
+that the files are complete.
 
 ```powershell
 curl.exe http://127.0.0.1:8080/api/catalog
@@ -268,7 +279,7 @@ described above. They are not reachable through the public read-only surface.
 | `GET` | `/docs` | Documentation status for indexed items, including per-language `published_langs`, `pending_langs`, `stale_langs`, and `missing_langs`. |
 | `POST` | `/docs/generate` | Enqueue documentation generation. |
 | `GET` | `/manifest` | Manifest, current `sha256`, summary, lock annotations, and the configured volumes with their `read_only` flag. `?volume=` selects a volume. |
-| `POST` | `/manifest/inspect` | Inspect an HF draft item's commit, license, gated state, and file selection. Git and manual sources return `network: false`. |
+| `POST` | `/manifest/inspect` | Inspect a draft item before adding it. Hugging Face sources return the commit, license, gated state and file selection; Ollama sources return the manifest digest, platform variants, bundle facts and layers; git and manual sources return `network: false`. |
 | `POST` | `/manifest/preview` | Validate a manifest change and return a diff without writing. |
 | `POST` | `/manifest/apply` | Apply a previewed change with base-hash protection, backup, and audit. A replacing upsert returns `409 replace_required` unless `confirm_replace` is true. |
 | `GET` | `/volumes` | Configured volumes, the configuration `sha256`, and per-volume availability, manifest, archive name, item counts, free space and index aggregates (`archive_bytes`, `planned_bytes`, `kinds`). |
@@ -280,6 +291,11 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/proposals/{id}/approve` | Approve and publish a proposal. |
 | `POST` | `/proposals/{id}/reject` | Reject a proposal. |
 | `POST` | `/index` | Rebuild the index immediately. |
+| `POST` | `/releases/backfill` | Preview or apply immutable release descriptors for existing locks. Body `{"apply":false,"volume":"main"}`; omit `volume` for all volumes. Preview never writes; apply refuses read-only volumes, writes an audit record on each writable volume, and rebuilds the index when something changed. |
+| `POST` | `/releases/prune` | Preview or apply release retention. Body `{"apply":false,"artifact":"org/model","keep":1,"volume":"main"}`; `keep` falls back to `[registry] keep_releases`, `volume` to all volumes. Preview reports `candidates` without writing or deleting. Apply keeps the current release plus the newest historical releases, preserves pinned releases, turns older descriptors into metadata-only entries, removes their snapshot directories, refuses read-only volumes and audits each change. |
+| `POST` | `/releases/pin` | Pin or unpin an available release. Body `{"artifact":"org/model","release":"<id>","volume":"main","pinned":true}`. Pinned releases survive retention pruning. Refuses read-only volumes and metadata-only releases. |
+| `POST` | `/objects/ingest` | Store every locked file under `00_meta/objects/sha256` on the selected writable volumes. Body `{"volume":"main"}`; omit `volume` for all volumes. Restores a missing target from its object when possible and audits each volume. |
+| `POST` | `/objects/gc` | Preview or apply garbage collection for content-addressed objects. Body `{"apply":false,"volume":"main"}`. Preview never writes; apply refuses read-only volumes, keeps every lock and available release, skips objects younger than one hour, deletes only unreferenced objects, and audits each writable volume. |
 | `POST` | `/sources/scan` | Enqueue a read-only local source scan (default depth 12); an Arca archive also returns its manifest items. |
 | `POST` | `/fs/list` | Browse filesystem roots and directories for the import UI. |
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
@@ -301,6 +317,9 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/sharing/backfill` | Derive missing v1 piece metainfo; `{"ids":["demo"]}` or `{}`. |
 | `POST` | `/sharing/reachability/reprobe` | Re-probe UPnP/NAT-PMP/PCP mapping for active sessions. |
 | `POST` | `/sharing/reachability/cleanup` | Remove mappings owned by active sessions. |
+
+Job actions return `{ "result": ..., "job": ... }`. For `retry`, `job` is the
+newly queued job; for `pause`, `resume` and `cancel` it is the updated job.
 
 ### Provider model discovery
 
@@ -382,8 +401,10 @@ the manifest, locks, and free space; it writes nothing and starts no job.
 The response contains `volume`, `selection`, `counts`, `summary`, and `rows`.
 `summary` reports selected and complete bytes, missing bytes, free disk space,
 reserve, budget, budget left, and the `over_budget` and `insufficient_space`
-flags. Each row has `id`, `kind`, `tier`, `target`, `expected_bytes`, `status`
-(`complete`, `planned`, or `unsupported`), and `detail`.
+flags. `reserve` is the live `engine.reserve_gb` from `state/control.json`, so a
+change in Settings applies to the next plan without a restart. Each row has
+`id`, `kind`, `tier`, `target`, `expected_bytes`, `status` (`complete`,
+`planned`, or `unsupported`), and `detail`.
 
 The admin UI uses this response to queue downloads for planned rows and
 verifications for complete rows, without duplicating selection logic.
@@ -410,6 +431,11 @@ verifications for complete rows, without duplicating selection logic.
 - Import jobs reset the bar at each phase and use these stages: `hashing`,
   `checking existing files`, `copying`, `linking`, `moving`, `registering`,
   `finalizing`, then `complete`.
+- Documentation jobs use `unit: "variants"`, where a variant is one item and
+  language pair. A pause or cancel takes effect at the next variant boundary;
+  the log records how many variants completed.
+- Index, source-scan and documentation jobs write a log file, available from
+  `GET /jobs/{id}/log` while the job runs and after it finishes.
 - Clients should prefer bytes when `bytes_total > 0`, otherwise files, and
   show an indeterminate bar while a running job has no totals.
 
@@ -434,7 +460,7 @@ Supported kinds:
 
 | Kind | Inputs |
 |---|---|
-| `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. All items must belong to one volume, and it must be writable. |
+| `download` | `item_ids`; optional `params.volume`, `params.force`, and `params.update`. A complete item needs `force` or `update` to be downloaded again. All items must belong to one volume, and it must be writable. |
 | `verify` | `item_ids`; optional `params.volume` and `params.hash`. Items must be complete. |
 | `index` | No item IDs. |
 | `docs` | `item_ids`; the docs task must be enabled. Optional `params.langs` (default `["en"]`); each language produces its own proposal. |
@@ -480,20 +506,68 @@ Actions:
 | `import` | `items` array; optional `replace: true`. |
 
 `preview` returns `ok`, `base_sha256`, `diff`, `errors`, `warnings`,
-`selections`, `will_replace`, and a summary. `apply` requires the `base_sha256`
+`selections`, `will_replace`, and a summary. Space warnings and the summary
+reserve use the live engine setting, so they match the value a queued download
+will enforce. `apply` requires the `base_sha256`
 from the preview. If the manifest changed in the meantime, it returns `409` and
 the preview must be repeated. An upsert that would replace an existing id also
 returns `409 replace_required` with the existing item unless the body includes
 `"confirm_replace": true`; the console shows the replacement before applying. A successful apply writes a backup under
 `00_meta/backups`, appends to `00_meta/audit.jsonl`, and rebuilds the index.
 
-The admin **Add & download** tab is a guided frontend over the same routes: it
-normalises a Hugging Face URL or `org/model`, or accepts a git remote, calls
-`inspect`, shows the manifest diff from `preview`, then lets the operator apply
-it and optionally queue a normal download job. A read-only volume disables the
-apply step. The JSON manifest editor remains available for bulk imports. The
-wizard never bypasses the manifest, lock, hash, budget, licence, backup or audit
-checks.
+**Downloads > Add & download** is a guided frontend over the same routes: it
+normalises a Hugging Face URL or `org/model`, an Ollama link or `name:tag`, or
+accepts a git remote, calls `inspect`, shows the manifest diff from `preview`,
+then lets the operator apply it and optionally queue a normal download job. A
+read-only volume disables the apply step. The JSON manifest editor remains
+available under **Admin > Plan > Manifest** for bulk imports. The wizard never
+bypasses the manifest, lock, hash, budget, licence, backup or audit checks.
+
+### Ollama inspection
+
+`POST /manifest/inspect` accepts either `{"item": {...}}` or a flat item and
+normalises `ollama://library/qwen3`, `https://ollama.com/library/qwen3`,
+`https://registry.ollama.ai/v2/.../manifests/<tag>` and bare `name:tag`
+references. The item keeps `kind = "model"`; the `ollama://` repository marks
+the source:
+
+```json
+{
+  "item": {
+    "id": "qwen3-8b",
+    "kind": "model",
+    "repo": "ollama://library/qwen3",
+    "revision": "8b",
+    "variant": "linux/arm64",
+    "target": "01_modelli/qwen3-8b"
+  }
+}
+```
+
+Inspection reads the registry manifest and never writes to the archive. The
+response adds `source: "ollama"`, `network: true`, `commit` (the selected
+manifest digest), `registry`, `repository`, `tag`, `source_url`,
+`manifest_digest`, `media_type`, `variants`, `selected_variant`, `layers`,
+`total_bytes`, `total_human`, `license`, `license_source`, `format`, `family`,
+`parameters`, `quantization`, `context_length` (when known) and `platform`.
+Each entry in `variants` carries `digest`, `os`, `architecture`, `variant`,
+`manifest_bytes`, `total_bytes` and `selected`; each layer carries `path`,
+`role`, `media_type`,
+`digest` and `size`. The preview lists the first layers as `sample` and reports
+`selected_files`, `selected_bytes`, `selected_human` and `suggested_size_gb` for
+the chosen variant.
+
+`variant` accepts an `os`, `os/arch` or `os/arch/variant` selector, or a full
+`sha256:` manifest digest. Without it Arca prefers `linux/amd64`, then
+`linux/arm64`, then the first entry. Only `ollama.com`, `registry.ollama.ai`
+and other `ollama.ai` subdomains are accepted as item references by default; a
+private/loopback registry also needs `allow_private_registry`, and another
+public reference host must be listed in `registry_hosts`. Manifest and blob
+downloads may redirect to a public HTTPS object store or CDN; those targets are
+followed even when they are not listed, while plain HTTP and private targets
+still follow the allowlist. Inspection returns `400` with the reason for a
+rejected host, a missing tag or a digest mismatch. During a download, a failed
+layer or digest check fails the job and writes no lock, descriptor or alias.
 
 ```powershell
 curl.exe -X POST `

@@ -4,14 +4,14 @@ use crate::hf::{self, FileProgress, HfClient, ProgressFn, RepoFile};
 use anyhow::{anyhow, bail, Context, Result};
 use fs2::available_space;
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
 pub struct SelectionOptions {
@@ -236,6 +236,7 @@ pub fn plan(
     config: &Config,
     options: &SelectionOptions,
     volume: Option<&str>,
+    reserve_gb: Option<f64>,
 ) -> Result<PlanReport> {
     let (volume_id, root) = volume_root(config, volume)?;
     let manifest = Manifest::load(&root)?;
@@ -303,7 +304,8 @@ pub fn plan(
         complete_bytes,
         free_bytes,
         budget_bytes: (manifest.archive.budget_gb.max(0.0) * 1_000_000_000.0) as u64,
-        reserve_bytes: (config.engine.reserve_gb.max(0.0) * 1_000_000_000.0) as u64,
+        reserve_bytes: (reserve_gb.unwrap_or(config.engine.reserve_gb).max(0.0) * 1_000_000_000.0)
+            as u64,
         manifest_items: manifest.items.len(),
     })
 }
@@ -565,7 +567,58 @@ pub async fn download(
             bail!("download canceled");
         }
         let existing = Lock::load(&root, &item.id)?;
+        let keep = config.registry.keep_for(&item.id);
+        let mut snapshot: Option<crate::retention::SnapshotOutcome> = None;
         if let Some(lock) = &existing {
+            if (options.force || options.update)
+                && keep > 0
+                && lock.target == item.target
+                && !lock.files.is_empty()
+                && item.kind != "manual"
+            {
+                // Preserve the bytes an update is about to replace. The
+                // descriptor is switched to the snapshot before the download
+                // starts, so a failed update cannot leave it pointing at a
+                // half-rewritten target.
+                match lock_files_present(&root, lock) {
+                    Ok(true) => {
+                        let meta = crate::release::ReleaseMeta::from_item_and_lock(item, lock);
+                        match crate::retention::snapshot_before_update(
+                            &root,
+                            &volume_id,
+                            lock,
+                            &item.kind,
+                            &meta,
+                            item.kind != "git",
+                        ) {
+                            Ok(outcome) => {
+                                if let Some(outcome) = &outcome {
+                                    info!(
+                                        item = %item.id,
+                                        release = %outcome.release,
+                                        target = %outcome.target,
+                                        copied = outcome.copied,
+                                        "previous release snapshotted"
+                                    );
+                                }
+                                snapshot = outcome;
+                            }
+                            Err(err) => warn!(
+                                item = %item.id,
+                                "previous release not snapshotted: {err:#}"
+                            ),
+                        }
+                    }
+                    Ok(false) => warn!(
+                        item = %item.id,
+                        "previous release not snapshotted: locked files are incomplete"
+                    ),
+                    Err(err) => warn!(
+                        item = %item.id,
+                        "previous release not snapshotted: {err:#}"
+                    ),
+                }
+            }
             if !options.force && !options.update {
                 if lock.target != item.target {
                     warn!(
@@ -595,6 +648,21 @@ pub async fn download(
                 continue;
             }
             "git" => download_git(item, &root, options, cancelled.clone()).await,
+            _ if item.is_ollama() => {
+                download_ollama_item(
+                    config,
+                    item,
+                    &root,
+                    existing.as_ref(),
+                    options,
+                    jobs,
+                    reserve_bytes,
+                    cancelled.clone(),
+                    progress.clone(),
+                    config.registry.blob_store,
+                )
+                .await
+            }
             _ => {
                 download_hf_item(
                     &client,
@@ -607,14 +675,90 @@ pub async fn download(
                     reserve_bytes,
                     cancelled.clone(),
                     progress.clone(),
+                    config.registry.blob_store,
                 )
                 .await
             }
         };
         match result {
             Ok(Some(lock)) => {
+                let meta = crate::release::ReleaseMeta::from_item_and_lock(item, &lock);
+                match crate::release::publish_lock(&root, &lock, &item.kind, &volume_id, &meta) {
+                    Ok(outcome) => {
+                        if outcome.descriptor_written {
+                            info!(
+                                item = %item.id,
+                                release = %outcome.descriptor.release,
+                                aliases = outcome.aliases_written,
+                                "release descriptor written"
+                            );
+                        }
+                        for warning in outcome.warnings {
+                            warn!(item = %item.id, "{warning}");
+                        }
+                        if let Some(snap) = &snapshot {
+                            if snap.release == outcome.descriptor.release
+                                && outcome.descriptor.materialization.mode != "snapshot"
+                            {
+                                // The update produced the same release: the
+                                // snapshot is redundant and the descriptor
+                                // already points at the live target again.
+                                match crate::retention::discard_snapshot(
+                                    &root,
+                                    &item.id,
+                                    &snap.release,
+                                ) {
+                                    Ok(true) => info!(
+                                        item = %item.id,
+                                        release = %snap.release,
+                                        "unchanged release snapshot removed"
+                                    ),
+                                    Ok(false) => {}
+                                    Err(err) => warn!(
+                                        item = %item.id,
+                                        "unchanged release snapshot not removed: {err:#}"
+                                    ),
+                                }
+                            }
+                        }
+                        if keep > 0 {
+                            match crate::retention::prune(&root, &volume_id, &item.id, keep, true) {
+                                Ok(report) if report.removed > 0 => info!(
+                                    item = %item.id,
+                                    kept = report.kept,
+                                    removed = report.removed,
+                                    snapshots = report.snapshot_dirs_removed,
+                                    "release retention applied"
+                                ),
+                                Ok(_) => {}
+                                Err(err) => {
+                                    warn!(item = %item.id, "release retention failed: {err:#}")
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!(item = %item.id, "release descriptor not written: {err:#}");
+                    }
+                }
                 report.bytes += lock.total_bytes;
                 report.done += 1;
+                if config.registry.blob_store {
+                    let hardlink = item.kind != "git";
+                    let stored = crate::blob::ingest_lock(&root, &lock, hardlink);
+                    for warning in stored.warnings {
+                        warn!(item = %item.id, "{warning}");
+                    }
+                    if stored.objects_added > 0 || stored.materialized > 0 {
+                        info!(
+                            item = %item.id,
+                            objects = stored.objects_added,
+                            reused = stored.objects_reused,
+                            materialized = stored.materialized,
+                            "blob store updated"
+                        );
+                    }
+                }
             }
             Ok(None) => {
                 report.skipped += 1;
@@ -642,6 +786,7 @@ async fn download_hf_item(
     reserve_bytes: u64,
     cancelled: Arc<AtomicBool>,
     progress: ProgressFn,
+    blob_store: bool,
 ) -> Result<Option<Lock>> {
     if cancelled.load(Ordering::SeqCst) {
         bail!("download canceled");
@@ -685,6 +830,7 @@ async fn download_hf_item(
             last_modified: meta.last_modified.unwrap_or_default(),
             used_storage: meta.used_storage.unwrap_or_default(),
             documentation: Vec::new(),
+            bundle: None,
         };
         (meta.sha, Some(captured))
     };
@@ -715,7 +861,47 @@ async fn download_hf_item(
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicUsize::new(0));
     let total_files = files.len();
-    let force = options.force;
+    // `update` resolves a new revision: an existing file may legitimately have
+    // a different size or hash and must be replaced. Identical content is still
+    // detected by hash and not downloaded again.
+    let force = options.force || options.update;
+
+    // Partial files are read again to seed the SHA-256 state before the Range
+    // request. On multi-gigabyte models that check can take minutes, so report
+    // what is already on disk instead of starting the job view at zero.
+    let mut inflight = HashMap::new();
+    let mut resumed_bytes = 0u64;
+    for file in &files {
+        let path = safe_join(&target_root, &file.path)?;
+        if !force {
+            if let Ok(meta) = tokio::fs::metadata(&path).await {
+                if meta.len() == file.size {
+                    // The final file is already there; download_file will verify
+                    // it and ignore any stale part left by an earlier crash.
+                    continue;
+                }
+            }
+        }
+        if let Ok(meta) = tokio::fs::metadata(hf::part_path(&path)).await {
+            let offset = meta.len().min(file.size);
+            if offset > 0 {
+                resumed_bytes = resumed_bytes.saturating_add(offset);
+                inflight.insert(file.path.clone(), offset);
+            }
+        }
+    }
+    if resumed_bytes > 0 {
+        progress(FileProgress {
+            path: String::new(),
+            bytes_done: resumed_bytes,
+            bytes_total: expected,
+            files_done: 0,
+            files_total: total_files,
+            phase: "resume",
+        });
+    }
+    let inflight = Arc::new(Mutex::new(inflight));
+
     let mut set: JoinSet<Result<FileEntry>> = JoinSet::new();
     for file in files {
         let permit = semaphore.clone().acquire_owned().await?;
@@ -724,9 +910,11 @@ async fn download_hf_item(
         let repo_type = item.repo_type().to_string();
         let commit = commit.clone();
         let target_root = target_root.clone();
+        let root = root.to_path_buf();
         let cancelled = cancelled.clone();
         let bytes_done = bytes_done.clone();
         let files_done = files_done.clone();
+        let inflight = inflight.clone();
         let progress = progress.clone();
         set.spawn(async move {
             let _permit = permit;
@@ -737,17 +925,34 @@ async fn download_hf_item(
             let file_progress = {
                 let bytes_done = bytes_done.clone();
                 let files_done = files_done.clone();
+                let inflight = inflight.clone();
                 let progress = progress.clone();
                 let path_name = file.path.clone();
-                let total_bytes = file.size;
                 Arc::new(move |update: FileProgress| {
-                    let done = bytes_done.load(Ordering::SeqCst) + update.bytes_done;
+                    if update.phase == "hash" {
+                        progress(FileProgress {
+                            path: update.path,
+                            bytes_done: update.bytes_done,
+                            bytes_total: update.bytes_total,
+                            files_done: files_done.load(Ordering::SeqCst),
+                            files_total: total_files,
+                            phase: "hash",
+                        });
+                        return;
+                    }
+                    let done = {
+                        let mut inflight =
+                            inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+                        inflight.insert(path_name.clone(), update.bytes_done);
+                        bytes_done.load(Ordering::SeqCst) + inflight.values().copied().sum::<u64>()
+                    };
                     progress(FileProgress {
                         path: path_name.clone(),
                         bytes_done: done,
-                        bytes_total: total_bytes,
+                        bytes_total: expected,
                         files_done: files_done.load(Ordering::SeqCst),
                         files_total: total_files,
+                        phase: "download",
                     });
                 }) as ProgressFn
             };
@@ -763,7 +968,24 @@ async fn download_hf_item(
                 cancelled.clone(),
             )
             .await?;
-            bytes_done.fetch_add(file.size, Ordering::SeqCst);
+            {
+                let mut inflight = inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+                inflight.remove(&file.path);
+                bytes_done.fetch_add(file.size, Ordering::SeqCst);
+            }
+            if blob_store {
+                match crate::blob::link_verified_target(&root, &path, &hash, file.size) {
+                    Ok(true) => {}
+                    Ok(false) => debug!(
+                        path = %file.path,
+                        "object store link unavailable; target stays independent"
+                    ),
+                    Err(err) => warn!(
+                        path = %file.path,
+                        "object store link failed: {err:#}"
+                    ),
+                }
+            }
             files_done.fetch_add(1, Ordering::SeqCst);
             Ok(FileEntry {
                 path: file.path,
@@ -797,6 +1019,14 @@ async fn download_hf_item(
     if let Some(err) = first_error {
         return Err(err);
     }
+    progress(FileProgress {
+        path: String::new(),
+        bytes_done: expected,
+        bytes_total: expected,
+        files_done: total_files,
+        files_total: total_files,
+        phase: "download",
+    });
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     if let Some(meta) = repo_meta.as_mut() {
         meta.documentation = entries
@@ -808,13 +1038,17 @@ async fn download_hf_item(
             .map(|entry| entry.path.clone())
             .collect();
     }
+    let repo_type = item.repo_type().to_string();
+    let (source_url, source_revision_url) = archive::source_links(&item.repo, &repo_type, &commit);
     let mut lock = Lock {
         id: item.id.clone(),
         repo: item.repo.clone(),
-        repo_type: item.repo_type().to_string(),
+        repo_type,
         commit,
         revision_requested,
         downloaded_at: archive::now_iso(),
+        source_url,
+        source_revision_url,
         target: item.target.clone(),
         total_bytes: entries.iter().map(|entry| entry.size).sum(),
         files: entries,
@@ -831,6 +1065,35 @@ async fn download_hf_item(
         info_dict: None,
     };
     lock.write(root)?;
+    Ok(Some(lock))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_ollama_item(
+    config: &Config,
+    item: &ManifestItem,
+    root: &Path,
+    existing: Option<&Lock>,
+    options: &DownloadOptions,
+    jobs: u32,
+    reserve_bytes: u64,
+    cancelled: Arc<AtomicBool>,
+    progress: ProgressFn,
+    blob_store: bool,
+) -> Result<Option<Lock>> {
+    let lock = crate::ollama::download_bundle(
+        &config.registry,
+        item,
+        root,
+        existing,
+        options.force || options.update,
+        jobs,
+        reserve_bytes,
+        cancelled,
+        progress,
+        blob_store,
+    )
+    .await?;
     Ok(Some(lock))
 }
 
@@ -965,6 +1228,7 @@ async fn download_git(
     }
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let total_bytes = dir_size(&target).unwrap_or(0);
+    let (source_url, source_revision_url) = archive::source_links(&item.repo, "git", &commit);
     let mut lock = Lock {
         id: item.id.clone(),
         repo: item.repo.clone(),
@@ -972,6 +1236,8 @@ async fn download_git(
         commit,
         revision_requested: item.revision().to_string(),
         downloaded_at: archive::now_iso(),
+        source_url,
+        source_revision_url,
         target: item.target.clone(),
         total_bytes,
         files: Vec::new(),
@@ -1266,6 +1532,7 @@ mod tests {
             select: None,
             docs: Vec::new(),
             download_last: false,
+            variant: String::new(),
         }
     }
 
@@ -1458,6 +1725,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: archive::now_iso(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "01_modelli/old".to_string(),
             total_bytes: 4,
             files: vec![FileEntry {
@@ -1474,10 +1743,23 @@ mod tests {
         };
         lock.write(&root).unwrap();
 
-        let report = plan(&config, &SelectionOptions::default(), None).unwrap();
+        let report = plan(&config, &SelectionOptions::default(), None, None).unwrap();
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].status, PlanStatus::Planned);
         assert!(report.rows[0].detail.contains("another target"));
+    }
+
+    #[test]
+    fn plan_uses_the_requested_reserve() {
+        let root = mock_root("planreserve");
+        let config = mock_config(&root, "http://127.0.0.1:9".to_string());
+        mock_manifest(&root);
+
+        let report = plan(&config, &SelectionOptions::default(), None, Some(1800.0)).unwrap();
+        assert_eq!(report.reserve_bytes, 1_800_000_000_000);
+
+        let report = plan(&config, &SelectionOptions::default(), None, None).unwrap();
+        assert_eq!(report.reserve_bytes, 0);
     }
 
     #[test]
@@ -1644,6 +1926,7 @@ mod tests {
                 reserve_gb: 0.0,
             },
             sharing: Default::default(),
+            registry: Default::default(),
             volumes: vec![VolumeConfig {
                 id: "v".to_string(),
                 root: root.to_path_buf(),
@@ -1701,6 +1984,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: archive::now_iso(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: "03_software/repo".to_string(),
             total_bytes: 0,
             files: Vec::new(),
@@ -1796,6 +2081,47 @@ mod tests {
             state.range_seen.lock().unwrap().as_deref(),
             Some("bytes=10-")
         );
+    }
+
+    #[tokio::test]
+    async fn native_download_reports_resume_and_hash_progress() {
+        let (endpoint, _state) = start_mock(false).await;
+        let root = mock_root("resume-progress");
+        let config = mock_config(&root, endpoint);
+        mock_manifest(&root);
+        let target = root.join("01_modelli/demo/model.safetensors");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let content = b"fake-weights-for-the-native-engine-test";
+        std::fs::write(crate::hf::part_path(&target), &content[..10]).unwrap();
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let progress: ProgressFn = Arc::new(move |update: FileProgress| {
+            collected.lock().unwrap().push(update);
+        });
+        let report = download(&config, &mock_options(), progress).await.unwrap();
+        assert_eq!(report.done, 1);
+
+        let expected = content.len() as u64 + b"# demo\n".len() as u64;
+        let events = events.lock().unwrap();
+        let resume = events
+            .iter()
+            .position(|event| event.phase == "resume")
+            .expect("resume snapshot");
+        let hash = events
+            .iter()
+            .position(|event| event.phase == "hash")
+            .expect("hash progress");
+        let downloaded = events
+            .iter()
+            .position(|event| event.phase == "download" && event.bytes_done == expected)
+            .expect("download progress");
+        assert!(resume < hash && hash < downloaded);
+        assert_eq!(events[resume].bytes_done, 10);
+        assert_eq!(events[resume].bytes_total, expected);
+        assert_eq!(events[hash].bytes_done, 10);
+        assert_eq!(events[hash].bytes_total, 10);
+        assert_eq!(events[downloaded].bytes_total, expected);
     }
 
     #[tokio::test]

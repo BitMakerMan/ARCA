@@ -15,6 +15,8 @@ pub struct Config {
     #[serde(default)]
     pub sharing: SharingConfig,
     #[serde(default)]
+    pub registry: RegistryConfig,
+    #[serde(default)]
     pub volumes: Vec<VolumeConfig>,
 }
 
@@ -69,6 +71,85 @@ impl Default for SharingConfig {
             reachability: ReachabilityConfig::default(),
         }
     }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RegistryConfig {
+    /// Content-addressed objects under `00_meta/objects`. Off by default: the
+    /// release layer works without moving or linking a single file.
+    #[serde(default)]
+    pub blob_store: bool,
+    /// Non-current releases to snapshot before an update. Zero keeps only the
+    /// current release and marks an older descriptor metadata-only when its
+    /// target is reused.
+    #[serde(default)]
+    pub keep_releases: usize,
+    /// Per-artifact overrides; the global value is the fallback.
+    #[serde(default)]
+    pub retention: Vec<ArtifactRetentionConfig>,
+    /// OCI registry used for bare Ollama references. Empty selects
+    /// `https://registry.ollama.ai`; an explicit `http://` base is accepted
+    /// only for a private registry or a local test instance.
+    #[serde(default)]
+    pub ollama_registry: String,
+    /// Bearer token for private Ollama/OCI repositories.
+    #[serde(default)]
+    pub ollama_token: String,
+    /// Environment variable read when `ollama_token` is empty.
+    #[serde(default)]
+    pub ollama_token_env: String,
+    /// Permit loopback, link-local and private registry hosts. Off by default.
+    #[serde(default)]
+    pub allow_private_registry: bool,
+    /// Extra registry hosts accepted for redirects and token realms.
+    #[serde(default)]
+    pub registry_hosts: Vec<String>,
+}
+
+impl RegistryConfig {
+    pub fn ollama_registry_base(&self) -> String {
+        let value = self.ollama_registry.trim();
+        if value.is_empty() {
+            "https://registry.ollama.ai".to_string()
+        } else {
+            value.trim_end_matches('/').to_string()
+        }
+    }
+
+    pub fn ollama_token(&self) -> Option<String> {
+        let value = self.ollama_token.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+        let env_name = if self.ollama_token_env.trim().is_empty() {
+            "OLLAMA_REGISTRY_TOKEN"
+        } else {
+            self.ollama_token_env.trim()
+        };
+        std::env::var(env_name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+}
+
+impl RegistryConfig {
+    pub fn keep_for(&self, artifact: &str) -> usize {
+        self.retention
+            .iter()
+            .find(|entry| entry.artifact == artifact)
+            .map(|entry| entry.keep.unwrap_or(self.keep_releases))
+            .unwrap_or(self.keep_releases)
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtifactRetentionConfig {
+    pub artifact: String,
+    #[serde(default)]
+    pub keep: Option<usize>,
 }
 
 #[allow(dead_code)]

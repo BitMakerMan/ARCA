@@ -33,6 +33,10 @@ pub struct FileProgress {
     pub bytes_total: u64,
     pub files_done: usize,
     pub files_total: usize,
+    /// What the byte counters describe: `download` for network bytes,
+    /// `hash` while checking an existing file, `resume` for the initial
+    /// snapshot of partial files found on disk.
+    pub phase: &'static str,
 }
 
 pub type ProgressFn = Arc<dyn Fn(FileProgress) + Send + Sync>;
@@ -251,12 +255,29 @@ impl HfClient {
             let mut reader = tokio::fs::File::open(&part).await?;
             use tokio::io::AsyncReadExt as _;
             let mut buffer = vec![0u8; 1024 * 1024];
+            let mut checked = 0u64;
+            let mut last_report = 0u64;
             loop {
                 let read = reader.read(&mut buffer).await?;
                 if read == 0 {
                     break;
                 }
+                if cancelled.load(Ordering::SeqCst) {
+                    bail!("download canceled");
+                }
                 hasher.update(&buffer[..read]);
+                checked += read as u64;
+                if checked - last_report >= PROGRESS_STEP || checked == offset {
+                    last_report = checked;
+                    progress(FileProgress {
+                        path: file.path.clone(),
+                        bytes_done: checked,
+                        bytes_total: offset,
+                        files_done: 0,
+                        files_total: 0,
+                        phase: "hash",
+                    });
+                }
             }
             debug!(path = %file.path, offset, "resuming download");
         }
@@ -350,6 +371,7 @@ impl HfClient {
             bytes_total: file.size,
             files_done: 0,
             files_total: 0,
+            phase: "download",
         });
         while let Some(chunk) = response
             .chunk()
@@ -374,6 +396,7 @@ impl HfClient {
                     bytes_total: file.size,
                     files_done: 0,
                     files_total: 0,
+                    phase: "download",
                 });
             }
         }

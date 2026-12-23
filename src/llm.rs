@@ -599,6 +599,38 @@ fn value_u64(value: &Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
 }
 
+fn model_advertises_reasoning(provider: &Provider, model: &str) -> bool {
+    provider.model_catalog.iter().any(|entry| {
+        entry.id == model
+            && entry
+                .capabilities
+                .iter()
+                .any(|capability| capability.eq_ignore_ascii_case("reasoning"))
+    })
+}
+
+/// Arca only asks providers for structured JSON, so visible reasoning is never
+/// useful and can consume the whole `max_tokens` budget before any content is
+/// emitted. Ollama ignores `think: false` on its OpenAI-compatible endpoint but
+/// honours `reasoning_effort: "none"`; other compatible providers accept the
+/// same field as a no-op or a reduced-effort hint.
+fn chat_body(provider: &Provider, request: &ChatRequest) -> Value {
+    let mut body = json!({
+        "model": request.model,
+        "messages": [
+            { "role": "system", "content": request.system },
+            { "role": "user", "content": request.user }
+        ],
+        "temperature": request.temperature,
+        "max_tokens": request.max_tokens,
+        "stream": false
+    });
+    if model_advertises_reasoning(provider, &request.model) {
+        body["reasoning_effort"] = json!("none");
+    }
+    body
+}
+
 pub async fn chat(provider: &Provider, key: Option<&str>, request: &ChatRequest) -> Result<String> {
     chat_with_timeout(provider, key, request, DEFAULT_TIMEOUT_SECS).await
 }
@@ -610,16 +642,7 @@ pub async fn chat_with_timeout(
     timeout_secs: u64,
 ) -> Result<String> {
     let url = endpoint(&provider.base_url, "/chat/completions");
-    let body = json!({
-        "model": request.model,
-        "messages": [
-            { "role": "system", "content": request.system },
-            { "role": "user", "content": request.user }
-        ],
-        "temperature": request.temperature,
-        "max_tokens": request.max_tokens,
-        "stream": false
-    });
+    let body = chat_body(provider, request);
     let mut http = client_with_timeout(timeout_secs)?.post(&url).json(&body);
     if let Some(key) = key {
         http = http.bearer_auth(key);
@@ -865,5 +888,46 @@ mod discovery_tests {
         }))
         .unwrap();
         assert!(!should_probe_ollama(&remote));
+    }
+
+    fn chat_request(model: &str) -> ChatRequest {
+        ChatRequest {
+            model: model.to_string(),
+            system: "system".to_string(),
+            user: "user".to_string(),
+            max_tokens: 1024,
+            temperature: 0.2,
+        }
+    }
+
+    fn provider_with_capabilities(model: &str, capabilities: &[&str]) -> Provider {
+        serde_json::from_value(json!({
+            "id": "runner",
+            "base_url": "http://192.168.1.213:11434/v1",
+            "model_catalog": [{
+                "id": model,
+                "capabilities": capabilities
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn suppresses_reasoning_for_models_that_advertise_it() {
+        let provider = provider_with_capabilities("qwen3.5:9b", &["text", "Reasoning"]);
+        let body = chat_body(&provider, &chat_request("qwen3.5:9b"));
+        assert_eq!(body["reasoning_effort"], json!("none"));
+        assert_eq!(body["stream"], json!(false));
+        assert_eq!(body["messages"][0]["role"], json!("system"));
+    }
+
+    #[test]
+    fn leaves_plain_models_and_unknown_models_untouched() {
+        let provider = provider_with_capabilities("llama3.2:3b", &["text"]);
+        let plain = chat_body(&provider, &chat_request("llama3.2:3b"));
+        assert!(plain.get("reasoning_effort").is_none());
+
+        let unknown = chat_body(&provider, &chat_request("not-installed:1b"));
+        assert!(unknown.get("reasoning_effort").is_none());
     }
 }

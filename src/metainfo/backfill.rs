@@ -178,6 +178,8 @@ mod tests {
             commit: "abc123".to_string(),
             revision_requested: "main".to_string(),
             downloaded_at: "2026-01-01T00:00:00+01:00".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target,
             total_bytes: entries.iter().map(|file| file.size).sum(),
             files: entries,

@@ -51,6 +51,8 @@ impl ProvisionalItem {
             commit: String::new(),
             revision_requested: String::new(),
             downloaded_at: crate::archive::now_iso(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
             target: target.into(),
             total_bytes: self.total_bytes,
             files,

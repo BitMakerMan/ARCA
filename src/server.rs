@@ -330,6 +330,10 @@ struct CatalogQuery {
     complete: Option<bool>,
     #[serde(default)]
     kind: Option<String>,
+    /// UI language for published documentation metadata. Readers fall back
+    /// to English, then to any published variant.
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 async fn catalog(
@@ -337,6 +341,7 @@ async fn catalog(
     Query(query): Query<CatalogQuery>,
 ) -> impl IntoResponse {
     let index = state.index.read().await.clone();
+    let lang = query.lang.as_deref().unwrap_or("en");
     let mut items = index.items.clone();
     if let Some(complete) = query.complete {
         items.retain(|i| i.complete == complete);
@@ -344,11 +349,19 @@ async fn catalog(
     if let Some(kind) = &query.kind {
         items.retain(|i| i.kind.eq_ignore_ascii_case(kind));
     }
-    if !query.full {
-        for item in &mut items {
-            item.files.clear();
-        }
-    }
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|mut item| {
+            if !query.full {
+                item.files.clear();
+            }
+            let mut value = serde_json::to_value(&item).unwrap_or_else(|_| json!({}));
+            if let Some(docs) = crate::docs::catalog_metadata(&state.config, &item.id, lang) {
+                value["docs"] = docs;
+            }
+            value
+        })
+        .collect();
     Json(json!({
         "schema": index.schema,
         "generated_at": index.generated_at,
@@ -362,10 +375,24 @@ async fn catalog(
     }))
 }
 
-async fn item_detail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn item_detail(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<DocQuery>,
+) -> Response {
     let index = state.index.read().await.clone();
     match index.items.iter().find(|i| i.id == id) {
-        Some(item) => Json(item).into_response(),
+        Some(item) => {
+            let mut value = serde_json::to_value(item).unwrap_or_else(|_| json!({}));
+            if let Some(docs) = crate::docs::catalog_metadata(
+                &state.config,
+                &item.id,
+                query.lang.as_deref().unwrap_or("en"),
+            ) {
+                value["docs"] = docs;
+            }
+            Json(value).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "item not found", "id": id })),
@@ -997,5 +1024,89 @@ mod security_tests {
         assert!(html.contains(&format!("<style nonce=\"{nonce}\">")));
         assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
         assert!(!html.contains("{{NONCE}}"));
+    }
+
+    #[test]
+    fn downloads_workspace_is_a_first_class_view() {
+        assert!(INDEX_HTML.contains("id=\"view-downloads\""));
+        assert!(INDEX_HTML.contains("data-view=\"downloads\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"web\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"disk\""));
+        assert!(INDEX_HTML.contains("data-downloads-mode=\"queue\""));
+        assert!(INDEX_HTML.contains("id=\"downloadsTokenForm\""));
+        assert!(INDEX_HTML.contains("data-admin-tab=\"plan\""));
+        for legacy in ["download", "jobs", "import", "operations", "manifest"] {
+            let tab = format!("data-admin-tab=\"{legacy}\"");
+            assert!(
+                !INDEX_HTML.contains(&tab),
+                "legacy admin tab should be gone: {tab}"
+            );
+        }
+        assert!(INDEX_JS.contains("function loadDownloads"));
+        assert!(INDEX_JS.contains("function renderDownloads"));
+        assert!(INDEX_JS.contains("function openPlanPage"));
+        assert!(INDEX_JS.contains("function adminPlanPageHTML"));
+    }
+
+    #[test]
+    fn cockpit_and_volume_overview_are_wired() {
+        assert!(INDEX_HTML.contains("id=\"cockpit\""));
+        assert!(INDEX_HTML.contains("data-cockpit-goto=\"downloads\""));
+        assert!(INDEX_HTML.contains("data-cockpit-goto=\"volumes\""));
+        assert!(INDEX_HTML.contains("id=\"volumesSummary\""));
+        assert!(INDEX_HTML.contains("id=\"volumesUpdated\""));
+        assert!(INDEX_HTML.contains("data-volumes-refresh"));
+        assert!(INDEX_HTML.contains("data-admin-goto=\"volumes\""));
+        assert!(INDEX_JS.contains("function renderCockpit"));
+        assert!(INDEX_JS.contains("function pollCockpit"));
+        assert!(INDEX_JS.contains("function downloadBusyHTML"));
+        assert!(INDEX_JS.contains("function updateDownloadPhase"));
+        assert!(INDEX_JS.contains("function refreshVolumeDetails"));
+        assert!(INDEX_JS.contains("function publicVolumeCardHTML"));
+        assert!(INDEX_JS.contains("function cockpitProgressVisible"));
+        assert!(INDEX_JS.contains("function progressUnit"));
+        assert!(INDEX_JS.contains("function sampleCockpit"));
+        assert!(INDEX_JS.contains("function jobDisplayTitle"));
+        assert!(INDEX_JS.contains("t(\"in queue\")"));
+        assert!(INDEX_JS.contains("t(\"server unreachable\")"));
+        assert!(INDEX_JS.contains("data-proposal-open"));
+        assert!(!INDEX_HTML.contains("headerStatus"));
+        assert!(INDEX_I18N.contains("\"How volumes work\""));
+        assert!(INDEX_I18N.contains("\"Last job\""));
+        assert!(INDEX_I18N.contains("\"in queue\""));
+        assert!(INDEX_CSS.contains(".cockpit-inner"));
+        assert!(INDEX_CSS.contains(".download-busy"));
+    }
+
+    #[test]
+    fn documentation_ui_is_localized_and_uses_catalog_metadata() {
+        for key in [
+            "Highlights",
+            "Use cases",
+            "Hardware",
+            "Approved",
+            "Latest documentation job:",
+            "Documentation errors",
+            "Documentation proposals ready",
+            "Review the pending proposal",
+            "Read the full card",
+        ] {
+            assert!(
+                INDEX_I18N.contains(&format!("\"{key}\":")),
+                "missing Italian translation for docs key: {key}"
+            );
+        }
+        assert!(INDEX_JS.contains("function docsBadgeHTML"));
+        assert!(INDEX_JS.contains("function docsPanelHTML"));
+        assert!(INDEX_JS.contains("/api/catalog?lang="));
+        assert!(INDEX_JS.contains("item.docs"));
+        assert!(INDEX_JS.contains("loadCatalog().catch"));
+        assert!(INDEX_JS.contains("function itemDocs"));
+        assert!(INDEX_JS.contains("lang_requested"));
+        assert!(INDEX_JS.contains("function pollCatalog"));
+        assert!(INDEX_JS.contains("function scheduleCatalogRefresh"));
+        assert!(INDEX_JS.contains("cockpitActiveIds"));
+        assert!(INDEX_JS.contains("catalogSignature"));
+        assert!(INDEX_JS.contains("lang_fallback"));
     }
 }

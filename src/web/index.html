@@ -29,6 +29,7 @@
 
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-btn" href="#catalog" data-view="catalog">Catalog</a>
+        <a class="nav-btn" href="#downloads" data-view="downloads">Downloads<span id="downloadsBadge" class="nav-badge" hidden></span></a>
         <a class="nav-btn" href="#volumes" data-view="volumes">Volumes</a>
         <a class="nav-btn" href="#api" data-view="api">API</a>
         <a class="nav-btn nav-admin" href="#admin" data-view="admin">Admin</a>
@@ -39,10 +40,6 @@
           <button type="button" data-lang="en" aria-pressed="true" title="English">EN</button>
           <button type="button" data-lang="it" aria-pressed="false" title="Italiano">IT</button>
         </div>
-        <span class="header-status" id="headerStatus" title="Store status">
-          <span class="pulse" aria-hidden="true"></span>
-          <span id="headerStatusText">connecting…</span>
-        </span>
         <span class="header-p2p" id="headerP2P" hidden title="Peer-to-peer sharing is on">
           <span class="p2p-dot" aria-hidden="true"></span>P2P
         </span>
@@ -53,6 +50,35 @@
       </div>
     </div>
   </header>
+
+  <!-- Always-visible status dock: serving state, current job and free space. -->
+  <aside id="cockpit" class="cockpit" aria-label="Arca status">
+    <div class="cockpit-inner wrap">
+      <button class="cockpit-cell cockpit-ark" type="button" data-cockpit-goto="catalog" aria-label="Open the catalog" aria-describedby="cockpitReady cockpitServed">
+        <span id="cockpitDot" class="cockpit-dot" aria-hidden="true"></span>
+        <span class="cockpit-copy">
+          <strong id="cockpitReady">&mdash;</strong>
+          <small id="cockpitServed">&mdash;</small>
+        </span>
+      </button>
+      <button class="cockpit-cell cockpit-job" type="button" id="cockpitJob" data-cockpit-goto="downloads" aria-label="Open jobs and queue" aria-describedby="cockpitJobTitle cockpitJobDetail">
+        <span class="admin-badge off" id="cockpitJobBadge">idle</span>
+        <span class="cockpit-job-copy">
+          <span class="cockpit-job-title" id="cockpitJobTitle">No active jobs</span>
+          <span class="cockpit-job-detail" id="cockpitJobDetail" aria-live="polite"></span>
+        </span>
+        <span class="cockpit-bar" id="cockpitBar" aria-hidden="true"><span id="cockpitBarFill" data-progress="0"></span></span>
+        <span class="cockpit-pct" id="cockpitJobPct"></span>
+      </button>
+      <button class="cockpit-cell cockpit-space" type="button" data-cockpit-goto="volumes" aria-label="Open storage" aria-describedby="cockpitFree cockpitDisk">
+        <span class="cockpit-copy">
+          <strong id="cockpitFree">&mdash;</strong>
+          <small id="cockpitDisk">&mdash;</small>
+        </span>
+        <span class="cockpit-capacity" aria-hidden="true"><span id="cockpitCapacityFill" data-progress="0"></span></span>
+      </button>
+    </div>
+  </aside>
 
   <main id="main" class="wrap">
 
@@ -212,6 +238,44 @@
       </div>
     </section>
 
+    <!-- ============================ DOWNLOADS ============================ -->
+    <section id="view-downloads" class="view" aria-labelledby="downloads-title" hidden>
+      <div class="page-head admin-head">
+        <p class="eyebrow">Acquisition</p>
+        <h1 id="downloads-title">Downloads.</h1>
+        <p class="lede">Add something new, import a folder you already have, and follow every job in the same place. Nothing is written until you confirm.</p>
+      </div>
+
+      <div id="downloadsLock" class="panel admin-lock" hidden>
+        <div class="panel-head">
+          <h2>Administrator access</h2>
+          <span class="panel-note" id="downloadsLockMode">dedicated token</span>
+        </div>
+        <p class="panel-caption">Downloads change the archive, so this workspace uses the admin plane. Enter the admin token once; runners keep seeing a read-only store.</p>
+        <form id="downloadsTokenForm" class="inline-form" autocomplete="off">
+          <input id="downloadsTokenInput" class="form-input" type="password" placeholder="admin token" spellcheck="false" autocomplete="current-password">
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </form>
+        <p id="downloadsTokenError" class="form-error" hidden></p>
+        <p class="panel-caption">No token configured? Admin access may be limited to this machine. Open <a class="link-inline" href="#admin">Admin</a> for the connection details.</p>
+      </div>
+
+      <div id="downloadsBody" hidden>
+        <div class="admin-toolbar downloads-toolbar">
+          <div class="admin-tabs" id="downloadsModes" role="tablist" aria-label="Download workspace sections">
+            <button class="admin-tab is-active" type="button" data-downloads-mode="web" role="tab" aria-selected="true">Add &amp; download</button>
+            <button class="admin-tab" type="button" data-downloads-mode="disk" role="tab" aria-selected="false">Import from disk</button>
+            <button class="admin-tab" type="button" data-downloads-mode="queue" role="tab" aria-selected="false">Jobs &amp; queue</button>
+          </div>
+          <div class="admin-toolbar-actions">
+            <span id="downloadsRefreshState" class="panel-note">&mdash;</span>
+            <button class="btn btn-ghost btn-sm" type="button" id="downloadsRefresh">Refresh</button>
+          </div>
+        </div>
+        <div id="downloadsContent" class="admin-content"></div>
+      </div>
+    </section>
+
     <!-- ============================= VOLUMES ============================= -->
     <section id="view-volumes" class="view" aria-labelledby="volumes-title" hidden>
       <div class="page-head">
@@ -220,43 +284,55 @@
         <p class="lede">Every volume is independent and read-only. Arca merges them into one catalog, with no JBOD and no byte moved.</p>
       </div>
 
+      <div class="volumes-toolbar">
+        <span id="volumesUpdated" class="panel-note">&mdash;</span>
+        <div class="volumes-toolbar-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-volumes-refresh>Refresh</button>
+          <a class="btn btn-ghost btn-sm" href="#admin/volumes" data-admin-goto="volumes">Manage volumes</a>
+        </div>
+      </div>
+
+      <div id="volumesSummary"></div>
       <div id="volumesGrid" class="volumes-grid"></div>
 
-      <div class="policy-grid">
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          </span>
-          <h3>Read-only</h3>
-          <p>The server opens files for reading and never writes to volumes. No uploads, no edits, no remote mounts.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="16" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="17" r="1.6" fill="currentColor"/></svg>
-          </span>
-          <h3>No JBOD</h3>
-          <p>Volumes are not concatenated: every item lives entirely on one volume. If a disk disappears, the others stay readable.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5.2c0 4.6 3.2 7.8 7.5 9.3 4.3-1.5 7.5-4.7 7.5-9.3V6.5z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 11.8 2.4 2.4 4.6-4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </span>
-          <h3>The complete copy wins</h3>
-          <p>If the same ID appears on multiple volumes, Arca prefers the complete copy; on a tie, the first configured volume wins.</p>
-        </article>
-        <article class="policy">
-          <span class="policy-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          </span>
-          <h3>Add a volume</h3>
-          <p>Add a new <code>id</code> and <code>root</code> in <code>arca.toml</code>, then run <code>arcad.exe index</code>. No existing data needs to move.</p>
-        </article>
-      </div>
+      <details class="volumes-doc">
+        <summary>How volumes work</summary>
+        <div class="policy-grid">
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-9 0h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </span>
+            <h3>Read-only</h3>
+            <p>The server opens files for reading and never writes to volumes. No uploads, no edits, no remote mounts.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="16" cy="12" r="1.6" fill="currentColor"/><circle cx="10" cy="17" r="1.6" fill="currentColor"/></svg>
+            </span>
+            <h3>No JBOD</h3>
+            <p>Volumes are not concatenated: every item lives entirely on one volume. If a disk disappears, the others stay readable.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5v5.2c0 4.6 3.2 7.8 7.5 9.3 4.3-1.5 7.5-4.7 7.5-9.3V6.5z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 11.8 2.4 2.4 4.6-4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <h3>The complete copy wins</h3>
+            <p>If the same ID appears on multiple volumes, Arca prefers the complete copy; on a tie, the first configured volume wins.</p>
+          </article>
+          <article class="policy">
+            <span class="policy-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <h3>Add a volume</h3>
+            <p>Add a new <code>id</code> and <code>root</code> in <code>arca.toml</code>, then run <code>arcad.exe index</code>. No existing data needs to move.</p>
+          </article>
+        </div>
 
-      <div class="callout">
-        <strong>Move slowly.</strong>
-        <p>Move a volume only while downloads are stopped, update <code>arca.toml</code> and reload the index. Locks and manifests remain the source of truth.</p>
-      </div>
+        <div class="callout">
+          <strong>Move slowly.</strong>
+          <p>Move a volume only while downloads are stopped, update <code>arca.toml</code> and reload the index. Locks and manifests remain the source of truth.</p>
+        </div>
+      </details>
     </section>
 
     <!-- =============================== API =============================== -->
@@ -376,7 +452,7 @@ snapshot_download(
       <div class="page-head admin-head">
         <p class="eyebrow">Admin console</p>
         <h1 id="admin-title">Administration.</h1>
-        <p class="lede">Prepare the ark: volumes, downloads, imports, plans, jobs and documentation. Runners keep seeing a read-only store; here you decide what Arca should become.</p>
+        <p class="lede">Configure the archive: volumes, the full plan, sharing, documentation and settings. Downloads and imports have their own workspace, so this console stays about policy rather than daily work.</p>
       </div>
 
       <div id="adminNotice" class="callout admin-notice" hidden></div>
@@ -398,17 +474,11 @@ snapshot_download(
         <div class="admin-toolbar">
           <div class="admin-tabs" id="adminTabs" role="tablist" aria-label="Administration sections">
             <button class="admin-tab is-active" type="button" data-admin-tab="overview" role="tab" aria-selected="true">Overview</button>
+            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Plan</button>
             <button class="admin-tab" type="button" data-admin-tab="volumes" role="tab" aria-selected="false">Volumes</button>
-            <button class="admin-tab" type="button" data-admin-tab="download" role="tab" aria-selected="false">Add &amp; download</button>
-            <button class="admin-tab" type="button" data-admin-tab="import" role="tab" aria-selected="false">Import</button>
-            <button class="admin-tab" type="button" data-admin-tab="operations" role="tab" aria-selected="false">Plan &amp; operations</button>
-            <button class="admin-tab" type="button" data-admin-tab="jobs" role="tab" aria-selected="false">Jobs</button>
-            <span class="admin-tab-sep" aria-hidden="true"></span>
             <button class="admin-tab" type="button" data-admin-tab="sharing" role="tab" aria-selected="false">Sharing</button>
+            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Documentation</button>
             <button class="admin-tab" type="button" data-admin-tab="settings" role="tab" aria-selected="false">Settings</button>
-            <button class="admin-tab" type="button" data-admin-tab="plan" role="tab" aria-selected="false">Manifest editor</button>
-            <span class="admin-tab-sep" aria-hidden="true"></span>
-            <button class="admin-tab" type="button" data-admin-tab="docs" role="tab" aria-selected="false">Docs &amp; proposals</button>
           </div>
           <div class="admin-toolbar-actions">
             <span id="adminRefreshState" class="panel-note">—</span>

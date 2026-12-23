@@ -49,6 +49,11 @@ pub fn router() -> Router<AppState> {
         .route("/proposals/{id}/approve", post(proposal_approve))
         .route("/proposals/{id}/reject", post(proposal_reject))
         .route("/index", post(index_rebuild))
+        .route("/releases/backfill", post(releases_backfill))
+        .route("/releases/prune", post(releases_prune))
+        .route("/releases/pin", post(releases_pin))
+        .route("/objects/ingest", post(objects_ingest))
+        .route("/objects/gc", post(objects_gc))
         .route("/sources/scan", post(source_scan))
         .route("/fs/list", post(fs_list))
         .route("/fs/usage", post(fs_usage))
@@ -127,6 +132,12 @@ fn dedupe_ids(ids: &mut Vec<String>) {
     ids.retain(|id| seen.insert(id.clone()));
 }
 
+fn refresh_requested(params: &Value) -> bool {
+    ["force", "update"]
+        .iter()
+        .any(|key| params.get(key).and_then(Value::as_bool).unwrap_or(false))
+}
+
 fn text_field(value: &Value, key: &str) -> String {
     value
         .get(key)
@@ -196,7 +207,8 @@ async fn plan_preview(State(state): State<AppState>, Json(body): Json<Value>) ->
         include_optional,
     };
 
-    match engine::plan(&state.config, &options, Some(&volume.id)) {
+    let reserve_gb = state.control.read().await.engine.reserve_gb;
+    match engine::plan(&state.config, &options, Some(&volume.id), Some(reserve_gb)) {
         Ok(report) => {
             let rows: Vec<Value> = report
                 .rows
@@ -761,17 +773,14 @@ async fn job_create(State(state): State<AppState>, Json(body): Json<Value>) -> R
 
     match kind {
         "download" => {
-            let force = params
-                .get("force")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let refresh = refresh_requested(&params);
             for id in &item_ids {
                 let Some(item) = archive.items.iter().find(|item| &item.id == id) else {
                     return bad(format!("item {id} not found"));
                 };
-                if item.complete && !force {
+                if item.complete && !refresh {
                     return bad(format!(
-                        "item {id} is already complete; use force to download it again"
+                        "item {id} is already complete; use force or update to download it again"
                     ));
                 }
             }
@@ -900,11 +909,20 @@ async fn job_action(
     };
     match result {
         Ok(value) => {
-            let job = state.jobs.get(&id);
+            let job = state.jobs.get(&action_result_job_id(&id, &value));
             ok(json!({ "result": value, "job": job }))
         }
         Err(err) => bad(format!("{err:#}")),
     }
+}
+
+fn action_result_job_id(source_id: &str, value: &Value) -> String {
+    value
+        .get("job")
+        .and_then(|job| job.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(source_id)
+        .to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -972,12 +990,19 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
     }
     docs::dedupe_langs(&mut langs);
     let archive = state.index.read().await.clone();
-    if body.get("all").and_then(|v| v.as_bool()).unwrap_or(false) {
+    let all = body.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let in_flight = state.jobs.active_docs_variants(None);
+    if all {
+        let pending = docs::pending_signatures(&state.config);
         for item in archive.items.iter().filter(|item| item.complete) {
             let published = docs::published_langs(&state.config, &item.id);
-            if langs
+            // A current pending proposal already waits for review, and an
+            // active docs job already covers its variants. Queueing either
+            // again would only create duplicates.
+            let needed = docs::variants_to_generate(item, &langs, &published, &pending);
+            if needed
                 .iter()
-                .any(|lang| !published.iter().any(|value| value == lang))
+                .any(|lang| !in_flight.contains(&(item.id.clone(), lang.clone())))
             {
                 item_ids.push(item.id.clone());
             }
@@ -985,17 +1010,38 @@ async fn docs_generate(State(state): State<AppState>, Json(body): Json<Value>) -
         dedupe_ids(&mut item_ids);
     }
     if item_ids.is_empty() {
-        return bad("no items to document");
+        return bad(if all {
+            "nothing to generate: every selected language is already published, pending or in progress"
+        } else {
+            "no items to document"
+        });
     }
     for id in &item_ids {
         if !archive.items.iter().any(|item| &item.id == id) {
             return bad(format!("item {id} not found"));
         }
     }
+    if !all {
+        let busy: Vec<String> = item_ids
+            .iter()
+            .flat_map(|id| {
+                langs
+                    .iter()
+                    .filter(|lang| in_flight.contains(&(id.clone(), (*lang).clone())))
+                    .map(move |lang| format!("{id} [{lang}]"))
+            })
+            .collect();
+        if !busy.is_empty() {
+            return bad(format!(
+                "documentation already queued or running for {}",
+                busy.join(", ")
+            ));
+        }
+    }
     match state.jobs.enqueue(
         "docs",
         item_ids,
-        json!({ "manual": true, "langs": langs }),
+        json!({ "manual": true, "langs": langs, "only_missing": all }),
         Some("Manual documentation".to_string()),
     ) {
         Ok(job) => ok(json!({ "ok": true, "job": job })),
@@ -1109,6 +1155,384 @@ async fn index_rebuild(State(state): State<AppState>) -> Response {
         })),
         Err(err) => internal(format!("index not updated: {err:#}")),
     }
+}
+
+async fn releases_backfill(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let volumes: Vec<&crate::config::VolumeConfig> = state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+        .collect();
+    if volumes.is_empty() {
+        return bad("no volume configured");
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    let mut totals = json!({
+        "volumes": 0,
+        "eligible": 0,
+        "written": 0,
+        "existing": 0,
+        "repaired": 0,
+        "skipped": 0,
+        "content_bytes": 0,
+    });
+    for volume in volumes {
+        match crate::release::backfill_volume(volume, apply) {
+            Ok(report) => {
+                if let Some(object) = totals.as_object_mut() {
+                    object.insert(
+                        "volumes".to_string(),
+                        json!(object.get("volumes").and_then(Value::as_u64).unwrap_or(0) + 1),
+                    );
+                    object.insert(
+                        "eligible".to_string(),
+                        json!(
+                            object.get("eligible").and_then(Value::as_u64).unwrap_or(0)
+                                + report.eligible as u64
+                        ),
+                    );
+                    object.insert(
+                        "written".to_string(),
+                        json!(
+                            object.get("written").and_then(Value::as_u64).unwrap_or(0)
+                                + report.written as u64
+                        ),
+                    );
+                    object.insert(
+                        "existing".to_string(),
+                        json!(
+                            object.get("existing").and_then(Value::as_u64).unwrap_or(0)
+                                + report.existing as u64
+                        ),
+                    );
+                    object.insert(
+                        "repaired".to_string(),
+                        json!(
+                            object.get("repaired").and_then(Value::as_u64).unwrap_or(0)
+                                + report.repaired as u64
+                        ),
+                    );
+                    object.insert(
+                        "skipped".to_string(),
+                        json!(
+                            object.get("skipped").and_then(Value::as_u64).unwrap_or(0)
+                                + report.skipped as u64
+                        ),
+                    );
+                    object.insert(
+                        "content_bytes".to_string(),
+                        json!(
+                            object
+                                .get("content_bytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                + report.content_bytes
+                        ),
+                    );
+                }
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let wrote = reports
+        .iter()
+        .any(|report| report.written > 0 || report.repaired > 0);
+    let index = if apply && wrote {
+        match state.jobs.rebuild_index().await {
+            Ok(index) => json!({
+                "items": index.items.len(),
+                "complete": index.complete_count(),
+                "generated_at": index.generated_at,
+            }),
+            Err(err) => {
+                warnings.push(format!("index not rebuilt immediately: {err:#}"));
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
+    ok(json!({
+        "ok": true,
+        "apply": apply,
+        "totals": totals,
+        "volumes": reports,
+        "warnings": warnings,
+        "index": index,
+    }))
+}
+
+async fn releases_prune(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let artifact = body
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if artifact.is_empty() {
+        return bad("artifact is required");
+    }
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let keep = body
+        .get("keep")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or_else(|| state.config.registry.keep_for(&artifact));
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        if apply && volume.read_only {
+            if !requested.is_empty() {
+                return bad(format!("volume {} is read-only", volume.id));
+            }
+            warnings.push(format!("{}: read-only, nothing pruned", volume.id));
+            continue;
+        }
+        match crate::retention::prune(&volume.root, &volume.id, &artifact, keep, apply) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let changed = reports.iter().any(|report| report.removed > 0);
+    let index = if apply && changed {
+        match state.jobs.rebuild_index().await {
+            Ok(index) => json!({
+                "items": index.items.len(),
+                "complete": index.complete_count(),
+                "generated_at": index.generated_at,
+            }),
+            Err(err) => {
+                warnings.push(format!("index not rebuilt immediately: {err:#}"));
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
+    let kept: usize = reports.iter().map(|report| report.kept).sum();
+    let pinned: usize = reports.iter().map(|report| report.pinned).sum();
+    let candidates: usize = reports.iter().map(|report| report.candidates).sum();
+    let removed: usize = reports.iter().map(|report| report.removed).sum();
+    ok(json!({
+        "ok": true,
+        "artifact": artifact,
+        "keep": keep,
+        "available": keep.saturating_add(1),
+        "apply": apply,
+        "kept": kept,
+        "pinned": pinned,
+        "candidates": candidates,
+        "removed": removed,
+        "volumes": reports,
+        "warnings": warnings,
+        "index": index,
+    }))
+}
+
+async fn releases_pin(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let artifact = body
+        .get("artifact")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let release = body
+        .get("release")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if artifact.is_empty() || release.is_empty() {
+        return bad("artifact and release are required");
+    }
+    let volume_id = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if volume_id.is_empty() {
+        return bad("volume is required");
+    }
+    let volume = match state.config.volume(&volume_id) {
+        Some(volume) => volume,
+        None => return bad(format!("unknown volume: {volume_id}")),
+    };
+    if volume.read_only {
+        return bad(format!("volume {} is read-only", volume.id));
+    }
+    let pinned = body.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+    match crate::retention::set_pinned(&volume.root, &volume.id, &artifact, &release, pinned) {
+        Ok(descriptor) => {
+            let index = match state.jobs.rebuild_index().await {
+                Ok(index) => json!({
+                    "items": index.items.len(),
+                    "complete": index.complete_count(),
+                    "generated_at": index.generated_at,
+                }),
+                Err(err) => json!({ "warning": format!("index not rebuilt immediately: {err:#}") }),
+            };
+            ok(json!({
+                "ok": true,
+                "artifact": artifact,
+                "release": descriptor.release,
+                "pinned": descriptor.pinned,
+                "volume": volume.id,
+                "index": index,
+            }))
+        }
+        Err(err) => bad(format!("{err:#}")),
+    }
+}
+
+async fn objects_ingest(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        match crate::blob::ingest_volume(volume) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    ok(json!({
+        "ok": true,
+        "volumes": reports,
+        "warnings": warnings,
+    }))
+}
+
+async fn objects_gc(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let requested = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !requested.is_empty() && state.config.volume(&requested).is_none() {
+        return bad(format!("unknown volume: {requested}"));
+    }
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    for volume in state
+        .config
+        .volumes
+        .iter()
+        .filter(|volume| requested.is_empty() || volume.id == requested)
+    {
+        match crate::blob::gc_volume(volume, apply) {
+            Ok(report) => {
+                warnings.extend(report.warnings.iter().cloned());
+                reports.push(report);
+            }
+            Err(err) => {
+                if !requested.is_empty() {
+                    return bad(format!("{err:#}"));
+                }
+                warnings.push(format!("{}: {err:#}", volume.id));
+            }
+        }
+    }
+    let mut totals = json!({
+        "volumes": 0,
+        "objects": 0,
+        "live": 0,
+        "pinned": 0,
+        "recent": 0,
+        "unreferenced": 0,
+        "reclaimable_bytes": 0,
+        "deleted": 0,
+        "deleted_bytes": 0,
+    });
+    if let Some(object) = totals.as_object_mut() {
+        for report in &reports {
+            let add = |object: &mut serde_json::Map<String, Value>, key: &str, value: u64| {
+                object.insert(
+                    key.to_string(),
+                    json!(object.get(key).and_then(Value::as_u64).unwrap_or(0) + value),
+                );
+            };
+            add(object, "volumes", 1);
+            add(object, "objects", report.objects as u64);
+            add(object, "live", report.live as u64);
+            add(object, "pinned", report.pinned as u64);
+            add(object, "recent", report.recent as u64);
+            add(object, "unreferenced", report.unreferenced as u64);
+            add(object, "reclaimable_bytes", report.reclaimable_bytes);
+            add(object, "deleted", report.deleted as u64);
+            add(object, "deleted_bytes", report.deleted_bytes);
+        }
+    }
+    ok(json!({
+        "ok": true,
+        "apply": apply,
+        "totals": totals,
+        "volumes": reports,
+        "warnings": warnings,
+    }))
 }
 
 async fn source_scan(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -2209,6 +2633,26 @@ mod usage_tests {
         assert_eq!(scan.errors, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn job_actions_report_the_resulting_job() {
+        let value = json!({ "ok": true, "job": { "id": "job-new" } });
+        assert_eq!(action_result_job_id("job-source", &value), "job-new");
+        assert_eq!(
+            action_result_job_id("job-source", &json!({ "ok": true })),
+            "job-source"
+        );
+    }
+
+    #[test]
+    fn complete_downloads_allow_force_or_update() {
+        assert!(!refresh_requested(&json!({})));
+        assert!(!refresh_requested(
+            &json!({ "force": false, "update": false })
+        ));
+        assert!(refresh_requested(&json!({ "force": true })));
+        assert!(refresh_requested(&json!({ "update": true })));
     }
 }
 

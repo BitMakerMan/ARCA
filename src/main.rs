@@ -3,6 +3,7 @@
 mod admin;
 mod adopt;
 mod archive;
+mod blob;
 mod config;
 mod control;
 mod discovery;
@@ -15,7 +16,10 @@ mod init;
 mod jobs;
 mod llm;
 mod metainfo;
+mod ollama;
 mod planning;
+mod release;
+mod retention;
 mod scan;
 mod server;
 mod settings;
@@ -382,7 +386,7 @@ async fn run() -> Result<()> {
         Some(Command::Adopt(_)) => unreachable!(),
         Some(Command::Import(args)) => cmd_import(&cli.config, &args),
         Some(Command::Index(args)) => cmd_index(&config, args),
-        Some(Command::Plan(args)) => cmd_plan(&config, args),
+        Some(Command::Plan(args)) => cmd_plan(&config, args, None),
         Some(Command::Download(args)) => cmd_download(&config, args).await,
         Some(Command::Verify(args)) => cmd_verify(&config, args).await,
         Some(Command::Info) => cmd_info(&config, &cli.config),
@@ -484,12 +488,17 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
         return Ok(());
     }
     println!(
-        "\nImport complete: {} files, {} ({} copied, {} moved, {} already present)",
+        "\nImport complete: {} files, {} ({} copied, {} moved, {} already present{})",
         result.files,
         human_bytes(result.bytes),
         result.copied,
         result.moved,
-        result.reused
+        result.reused,
+        if result.object_sourced > 0 {
+            format!(", {} from objects", result.object_sourced)
+        } else {
+            String::new()
+        }
     );
     if !result.quarantined.is_empty() {
         println!("Quarantined files:");
@@ -575,7 +584,7 @@ fn selection_options(
     }
 }
 
-fn cmd_plan(config: &Config, args: PlanArgs) -> Result<()> {
+fn cmd_plan(config: &Config, args: PlanArgs, reserve_gb: Option<f64>) -> Result<()> {
     let options = selection_options(
         args.tier,
         args.only,
@@ -583,7 +592,9 @@ fn cmd_plan(config: &Config, args: PlanArgs) -> Result<()> {
         args.category,
         args.include_optional,
     );
-    let report = engine::plan(config, &options, args.volume.as_deref())?;
+    let control = crate::control::Control::load_optional(config)?;
+    let reserve_gb = reserve_gb.or_else(|| control.as_ref().map(|c| c.engine.reserve_gb));
+    let report = engine::plan(config, &options, args.volume.as_deref(), reserve_gb)?;
     println!(
         "Arca: {} items in the manifest, {} selected on volume {}",
         report.manifest_items,
@@ -675,6 +686,7 @@ async fn cmd_download(config: &Config, args: DownloadArgs) -> Result<()> {
                 include_optional: options.selection.include_optional,
                 volume: options.volume.clone(),
             },
+            options.reserve_gb,
         );
     }
     let volume_id = options
@@ -691,7 +703,12 @@ async fn cmd_download(config: &Config, args: DownloadArgs) -> Result<()> {
         }
     }
     if !args.yes {
-        let report = engine::plan(config, &options.selection, options.volume.as_deref())?;
+        let report = engine::plan(
+            config,
+            &options.selection,
+            options.volume.as_deref(),
+            options.reserve_gb,
+        )?;
         println!(
             "About to download {} ({} selected). Continue? [yes/no]",
             human_bytes(report.selected_bytes.saturating_sub(report.complete_bytes)),
@@ -736,6 +753,14 @@ fn cli_progress() -> ProgressFn {
             .checked_div(update.bytes_total)
             .map(|value| value as i32)
             .unwrap_or(100);
+        if update.phase == "resume" {
+            println!(
+                "  resuming: {} of {} already on disk",
+                human_bytes(update.bytes_done),
+                human_bytes(update.bytes_total)
+            );
+            return;
+        }
         let mut path = last_path.lock().unwrap_or_else(|e| e.into_inner());
         let mut previous = last_pct.lock().unwrap_or_else(|e| e.into_inner());
         if *path != update.path {
@@ -743,7 +768,11 @@ fn cli_progress() -> ProgressFn {
             *previous = -1;
         }
         if pct >= 100 || *previous < 0 || pct - *previous >= 25 {
-            if pct >= 100 {
+            if update.path.is_empty() {
+                println!("  {} transferred", human_bytes(update.bytes_done));
+            } else if update.phase == "hash" {
+                println!("  checking {} ({}%)", update.path, pct);
+            } else if pct >= 100 {
                 println!(
                     "  [file {}/{}] {} (100%)",
                     update.files_done, update.files_total, update.path
