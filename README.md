@@ -229,7 +229,7 @@ other public routes require `Authorization: Bearer <token>` or `?token=`.
 
 Complete git items also have a ZIP export: the catalog card and the detail panel
 link to `GET /zip/{id}`. Arca builds the archive from the lock's file list,
-checks each size before adding it, and caches it under `state\zips\<id>\`; the
+checks each size before adding it, and caches it under `state/zips/<id>/`; the
 endpoint is deliberately limited to `kind = "git"`. Other items are downloaded
 file by file. PDFs are served inline with `Content-Disposition: inline`, so a
 paper or manual opens in the browser's PDF viewer without a save dialog.
