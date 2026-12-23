@@ -1,5 +1,6 @@
 # Build
 /target/
+/dist/
 *.exe
 
 # Portable local instance: configuration, state, index and logs
