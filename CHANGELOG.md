@@ -22,6 +22,18 @@ versioning.
   OpenAI-compatible endpoint, so hidden reasoning could consume the whole
   `max_tokens` budget and return empty content. Plain and unknown models keep
   the previous request body.
+- **Live catalog**: catalog cards and completion status refresh automatically
+  while the catalog is visible, including when a download, import or
+  documentation job finishes. Polls are skipped when the page is hidden and the
+  DOM is not replaced when the server data is unchanged, so filters, search and
+  scroll keep working. A failed or external manifest change no longer needs a
+  manual refresh.
+- **Documentation language badge**: a card shown in the other published
+  language is labelled `fallback`, making it clear why it does not change with
+  the interface language. While the language-specific catalog is loading, cards
+  and the detail panel hide metadata written for the previous language instead
+  of showing a wrong badge for a moment. The admin caption now describes the
+  actual fallback order instead of claiming that every reader gets English.
 - **Partial documentation jobs**: a job that generates some proposals and hits
   per-item errors stays `Done` but reports both counts instead of hiding the
   errors.

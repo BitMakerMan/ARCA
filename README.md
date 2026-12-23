@@ -237,7 +237,12 @@ queue count and next job, and free space on the primary volume; each block opens
 **Catalog**, **Downloads > Jobs & queue**, or **Volumes**. If the server stops
 answering, the dock itself reports the outage and retries instead of leaving a
 stale ready count on screen. Jobs are polled every two seconds while work is
-active and every fifteen seconds when idle.
+active and every fifteen seconds when idle. The catalog refreshes itself while
+it is visible - every three seconds during active work and every ten seconds
+when idle - and immediately when a job finishes, so a new item, a completed
+download or a published translation appears without reloading the page.
+Unchanged data does not replace the DOM, so filters, search and scroll keep
+their position.
 
 ### Documentation pipeline
 
@@ -249,7 +254,10 @@ manifest, locks, or archive files. Generation is proposal-first: an "all items"
 or automatic run skips languages that are already published, waiting in a
 current pending proposal, or covered by an active documentation job. The admin
 table labels pending proposals separately from missing variants and offers
-review beside each pending language.
+review beside each pending language. Each language is approved separately; a
+public card served in the other published language is labelled `fallback`, so a
+missing translation is visible instead of silently ignoring the language
+selector.
 
 ## Adding content
 

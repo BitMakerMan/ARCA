@@ -72,10 +72,15 @@
   let adminRefreshTimer = null;
   let cockpitTimer = null;
   let cockpitJobsBlocked = false;
+  let catalogTimer = null;
+  let catalogRefreshing = false;
+  let catalogSignature = "";
+  let catalogSeq = 0;
   // Client-side sampling keeps the dock honest: a rate appears only after two
   // polls with growing byte counts for the same job.
   let cockpitSample = null;
   let cockpitSpeed = null;
+  let cockpitActiveIds = null;
   let sharingItems = {};
 
   const admin = {
@@ -290,6 +295,7 @@
     try {
       await loadCatalog();
       route();
+      scheduleCatalogRefresh(10000);
     } catch (err) {
       if (err && err.status === 401) {
         handleUnauthorized();
@@ -467,6 +473,7 @@
       route();
       cockpitJobsBlocked = false;
       startCockpit();
+      scheduleCatalogRefresh(10000);
     } catch (err) {
       if (err && err.status === 401) {
         handleUnauthorized();
@@ -504,8 +511,16 @@
      Catalog loading
      ------------------------------------------------------------------------ */
 
-  async function loadCatalog() {
+  async function loadCatalog(options) {
+    const opts = options || {};
+    const seq = ++catalogSeq;
     const data = await api("/api/catalog?lang=" + encodeURIComponent(lang));
+    if (seq !== catalogSeq) return false;
+    const signature = JSON.stringify(data);
+    if (catalogLoaded && !opts.force && signature === catalogSignature) {
+      return false;
+    }
+    catalogSignature = signature;
     state.items = Array.isArray(data.items) ? data.items : [];
     state.volumes = Array.isArray(data.volumes) ? data.volumes : [];
     state.totals = data.totals || {};
@@ -521,7 +536,39 @@
     renderCatalog();
     renderVolumes();
     renderCockpit();
-    loadSharingSummary();
+    if (!opts.silent) loadSharingSummary();
+    return true;
+  }
+
+  function scheduleCatalogRefresh(delay) {
+    if (catalogTimer) window.clearTimeout(catalogTimer);
+    catalogTimer = window.setTimeout(pollCatalog, delay);
+  }
+
+  // The catalog is the public status surface: keep it current while it is
+  // visible, without replacing the DOM when the server data did not change.
+  async function pollCatalog() {
+    catalogTimer = null;
+    if (document.hidden) {
+      scheduleCatalogRefresh(60000);
+      return;
+    }
+    if (!catalogLoaded || !health) {
+      scheduleCatalogRefresh(15000);
+      return;
+    }
+    if (state.view === "catalog" && !catalogRefreshing) {
+      catalogRefreshing = true;
+      try {
+        await loadCatalog({ silent: true });
+      } catch (err) {
+        if (err && err.status === 401) handleUnauthorized();
+      } finally {
+        catalogRefreshing = false;
+      }
+    }
+    const active = state.view === "catalog" && cockpitJobState().active.length > 0;
+    scheduleCatalogRefresh(active ? 3000 : state.view === "catalog" ? 10000 : 30000);
   }
 
   function paintHealth() {
@@ -736,7 +783,7 @@
       if (state.status === "planned" && item.complete) return false;
 
       if (q) {
-        const docs = item.docs || {};
+        const docs = itemDocs(item) || {};
         const haystack = [
           item.id,
           item.family,
@@ -849,19 +896,30 @@
       esc(label) + "</span>";
   }
 
+  // The language switch re-renders immediately, before the matching catalog
+  // response arrives. Hide metadata generated for the previous language so a
+  // card never shows a wrong or missing fallback marker for a moment.
+  function itemDocs(item) {
+    const docs = item && item.docs;
+    if (!docs || !docs.lang) return null;
+    if (docs.lang_requested && docs.lang_requested !== lang) return null;
+    return docs;
+  }
+
   function docsBadgeHTML(item) {
-    const docs = item.docs;
-    if (!docs || !docs.lang) return "";
+    const docs = itemDocs(item);
+    if (!docs) return "";
     const label = String(docs.lang).toUpperCase();
     const language = docs.lang === "it" ? t("Italian") : t("English");
-    const title = t("Documentation") + " · " + language +
-      (docs.lang_fallback ? " (" + t("fallback") + ")" : "");
+    const fallback = docs.lang_fallback ? " (" + t("fallback") + ")" : "";
+    const title = t("Documentation") + " · " + language + fallback;
     return '<span class="badge docs" title="' + esc(title) + '" data-no-i18n>' +
-      esc(t("docs") + " · " + label) + "</span>";
+      esc(t("docs") + " · " + label + fallback) + "</span>";
   }
 
   function itemTags(item) {
-    const docs = item.docs && Array.isArray(item.docs.tags) ? item.docs.tags : [];
+    const meta = itemDocs(item);
+    const docs = meta && Array.isArray(meta.tags) ? meta.tags : [];
     const own = Array.isArray(item.tags) ? item.tags : [];
     const out = [];
     docs.concat(own).forEach(function (tag) {
@@ -878,7 +936,7 @@
     const tier = item.tier || "";
     const kind = item.kind || "";
     const format = item.format || "";
-    const docs = item.docs || null;
+    const docs = itemDocs(item);
     const summary = docs && (docs.summary || docs.description)
       ? String(docs.summary || docs.description).trim()
       : "";
@@ -1408,8 +1466,10 @@
     if (currentDetailId !== id) return;
     const slot = $("#detailDocsSlot");
     const item = state.items.find(function (entry) { return entry.id === id; });
-    if (slot && item && item.docs) {
-      slot.innerHTML = docsPanelHTML(item.docs, { full: false });
+    const docs = itemDocs(item);
+    if (slot) {
+      if (docs) slot.innerHTML = docsPanelHTML(docs, { full: false });
+      else if (item && item.docs) slot.innerHTML = "";
     }
     try {
       const doc = await api("/api/docs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(lang));
@@ -1730,7 +1790,10 @@
       refreshVolumeDetails(false);
       renderVolumes();
     }
-    if (view === "catalog") loadSharingSummary();
+    if (view === "catalog") {
+      loadSharingSummary();
+      if (catalogLoaded) scheduleCatalogRefresh(0);
+    }
     if (changed && opts.scroll !== false) {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
@@ -1884,7 +1947,10 @@
 
     window.addEventListener("hashchange", route);
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) pollCockpit();
+      if (!document.hidden) {
+        pollCockpit();
+        scheduleCatalogRefresh(0);
+      }
     });
 
     document.addEventListener("click", function (event) {
@@ -3500,7 +3566,18 @@
     sampleCockpit(cockpitJobState().current);
     renderCockpit();
     updateDownloadsBadge();
-    const active = cockpitJobState().active.length > 0 ||
+    // A finished job usually changes completion state or publishes docs, so
+    // refresh the catalog now instead of waiting for the next idle poll.
+    const activeJobs = cockpitJobState().active;
+    const activeIds = activeJobs.map(function (job) { return job.id; });
+    if (cockpitActiveIds) {
+      const finished = cockpitActiveIds.some(function (id) {
+        return activeIds.indexOf(id) === -1;
+      });
+      if (finished) scheduleCatalogRefresh(0);
+    }
+    cockpitActiveIds = activeIds;
+    const active = activeJobs.length > 0 ||
       (admin.ready && (admin.jobs || []).some(isJobActive));
     scheduleCockpit(active ? 2000 : 15000);
   }
@@ -7731,6 +7808,11 @@
       dialog.close();
       showToast(result.warning || "Proposal approved");
       await refreshAdminData(true);
+      if (catalogLoaded) {
+        loadCatalog({ silent: true }).catch(function () {
+          /* the catalog poll will retry */
+        });
+      }
     } catch (err) {
       showToast((err && err.message) || "Approval failed");
     }
@@ -7833,7 +7915,7 @@
       (enabled ? "" : '<div class="callout"><strong>Docs task disabled.</strong><p>Configure provider and model in <a class="link-inline" href="#admin" data-admin-goto="settings" data-settings-page="providers">Settings &gt; AI providers</a> to generate the cards.</p></div>') +
       jobNotice +
       errorNotice +
-      '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.</p>' +
+      '<div class="admin-inline spread"><p class="panel-caption">Each language is generated from the same verified facts and approved separately. Readers fall back to the other published language when a variant is missing.</p>' +
       '<div class="docs-langs">' + langBoxes + "</div></div>" +
       '<div class="admin-inline spread"><p class="panel-caption">Generation produces a proposal; publishing happens only after approval, unless auto-publish is enabled.</p>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-doc-generate-all' + (selected.length ? "" : " disabled") + ">Generate for all complete items</button></div>" +

@@ -1101,5 +1101,12 @@ mod security_tests {
         assert!(INDEX_JS.contains("/api/catalog?lang="));
         assert!(INDEX_JS.contains("item.docs"));
         assert!(INDEX_JS.contains("loadCatalog().catch"));
+        assert!(INDEX_JS.contains("function itemDocs"));
+        assert!(INDEX_JS.contains("lang_requested"));
+        assert!(INDEX_JS.contains("function pollCatalog"));
+        assert!(INDEX_JS.contains("function scheduleCatalogRefresh"));
+        assert!(INDEX_JS.contains("cockpitActiveIds"));
+        assert!(INDEX_JS.contains("catalogSignature"));
+        assert!(INDEX_JS.contains("lang_fallback"));
     }
 }

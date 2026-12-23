@@ -490,7 +490,7 @@ window.ARCA_I18N = {
     "Generate documentation for all complete items without a card?": "Generare la documentazione per tutti gli elementi completi senza scheda?",
     "Generate documentation for all complete items in the selected languages?": "Generare la documentazione per tutti gli elementi completi nelle lingue selezionate?",
     "Generate for all complete items": "Genera per tutti gli elementi completi",
-    "Each language is generated from the same verified facts and approved separately. Readers fall back to English when a variant is missing.": "Ogni lingua viene generata dagli stessi fatti verificati e approvata separatamente. I lettori ripiegano sull'inglese quando una variante manca.",
+    "Each language is generated from the same verified facts and approved separately. Readers fall back to the other published language when a variant is missing.": "Ogni lingua viene generata dagli stessi fatti verificati e approvata separatamente. I lettori ripiegano sull'altra lingua pubblicata quando una variante manca.",
     "Pending means a proposal is ready to review; missing means no proposal exists for that language yet.": "In attesa significa che una proposta è pronta da rivedere; mancante significa che per quella lingua non esiste ancora una proposta.",
     "Review the pending proposal": "Rivedi la proposta in attesa",
     "Select at least one language": "Seleziona almeno una lingua",
