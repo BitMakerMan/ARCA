@@ -1,7 +1,18 @@
 # Arca
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
+[![Status: WIP](https://img.shields.io/badge/status-WIP-orange)](https://github.com/BitMakerMan/ARCA)
 [![Release](https://img.shields.io/badge/release-v0.6.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+
+> [!WARNING]
+> **Work in progress (WIP).** Arca is pre-1.0 and not production-ready. Its
+> formats and interfaces can still change. Keep a backup and test upgrades
+> before relying on an instance.
+>
+> **P2P sharing is experimental.** The sharing code is in the tree and is off
+> by default, but it has not passed the Trust-layer review. Do not enable it
+> until further notice; the local catalog, downloads and HTTP file serving do
+> not require it.
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -215,6 +226,19 @@ The public side is read-only. It serves the catalog, item metadata, published
 documentation, file downloads with Range support, and a Hugging Face-compatible
 subset. `GET /` and `GET /health` are always open. If `server.token` is set, all
 other public routes require `Authorization: Bearer <token>` or `?token=`.
+
+Complete git items also have a ZIP export: the catalog card and the detail panel
+link to `GET /zip/{id}`. Arca builds the archive from the lock's file list,
+checks each size before adding it, and caches it under `state\zips\<id>\`; the
+endpoint is deliberately limited to `kind = "git"`. Other items are downloaded
+file by file. PDFs are served inline with `Content-Disposition: inline`, so a
+paper or manual opens in the browser's PDF viewer without a save dialog.
+
+Catalog search matches the item id, kind, repository, role, notes, category,
+volume, target, revision, tags and the published documentation (summary,
+description, tags, highlights, use cases and hardware). Multiple words are
+combined with AND; accents are ignored. Search runs in the browser over the
+catalog response, not over file contents.
 
 ### Admin plane
 
@@ -466,12 +490,14 @@ the interface is organized by task:
   staged proposals; approve or reject each language separately. The section
   shows the latest documentation job, its progress and any provider error, so a
   failed generation is visible without opening the queue.
-- **Sharing**: turn peer-to-peer sharing on or off with the global switch, then
-  opt in per item, start, pause, resume, stop or cancel sessions, backfill piece
-  metainfo, download a fresh item from a magnet link or info hash, and inspect
-  live counters, reachability and bounded peer/endpoint detail. The header shows
-  a **P2P** chip only while the global switch is on. Configuration lives under
-  **Settings > Sharing** (common keys) and **Advanced** (raw TOML).
+- **Sharing**: **experimental, keep it off until further notice.** When enabled
+  for testing, the tab turns peer-to-peer sharing on or off with the global
+  switch, opts in per item, starts, pauses, resumes, stops or cancels sessions,
+  backfills piece metainfo, downloads a fresh item from a magnet link or info
+  hash, and shows live counters, reachability and bounded peer/endpoint detail.
+  The header shows a **P2P** chip only while the global switch is on.
+  Configuration lives under **Settings > Sharing** (common keys) and
+  **Advanced** (raw TOML).
 
 
 ## Hugging Face compatibility
@@ -573,6 +599,11 @@ installer remain on the roadmap.
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
+
+Arca is **work in progress** and pre-1.0: interfaces, storage behaviour and the
+operator surface can still change. Peer-to-peer sharing is **experimental** and
+must stay disabled until further notice; everything else described here works
+without it.
 
 The current release line is **0.6.0**. It includes the empty-start portable
 layout, manifest and lock contracts, native Hugging Face downloads, local import

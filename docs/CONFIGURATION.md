@@ -304,11 +304,12 @@ Face token, engine/provider, optional sharing, first import.
 ## [sharing]
 
 Sharing has an additive, optional `[sharing]` block. It is disabled by default
-and is not required to archive or serve models. Enabling an item and starting a
-session are separate explicit actions; no listener or discovery traffic starts
-before both. A persisted global switch in `state/sharing.json` is a third
-permission and is off by default; a schema 1 file upgrades fail-closed. Keys,
-discovery, reachability, limits and the licence gate are documented in
+and is not required to archive or serve models. **It is experimental: do not
+enable it until further notice.** Enabling an item and starting a session are
+separate explicit actions; no listener or discovery traffic starts before both.
+A persisted global switch in `state/sharing.json` is a third permission and is
+off by default; a schema 1 file upgrades fail-closed. Keys, discovery,
+reachability, limits and the licence gate are documented in
 [SHARING.md](SHARING.md#configuration). The token and volume rules above still
 apply.
 

@@ -51,6 +51,13 @@
     </div>
   </header>
 
+  <div class="wip-bar" role="note">
+    <div class="wrap wip-inner">
+      <span class="wip-tag">WIP</span>
+      <p><strong>Work in progress.</strong> Arca is pre-1.0 and not production-ready. Peer-to-peer sharing is experimental: keep it off until further notice.</p>
+    </div>
+  </div>
+
   <!-- Always-visible status dock: serving state, current job and free space. -->
   <aside id="cockpit" class="cockpit" aria-label="Arca status">
     <div class="cockpit-inner wrap">
@@ -162,8 +169,9 @@
             <label class="filter-label" for="searchInput">Search</label>
             <div class="search-box">
               <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13.2 13.2 3.3 3.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-              <input id="searchInput" type="search" placeholder="ID, repo, role, tag…" autocomplete="off" spellcheck="false">
+              <input id="searchInput" type="search" placeholder="ID, repo, description, tag…" autocomplete="off" spellcheck="false">
             </div>
+            <p class="search-hint">Searches catalog metadata and published docs, not file contents.</p>
           </div>
 
           <div class="filter-group">

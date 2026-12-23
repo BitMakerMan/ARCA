@@ -1,5 +1,10 @@
 # Sharing operations
 
+> [!WARNING]
+> **Experimental: do not use yet.** P2P sharing is in testing and has not passed
+> the Trust-layer review. Keep the global switch and all item opt-ins off until
+> further notice. The local catalog and `/files/` serving work without it.
+
 Sharing is **opt-in and disabled by default**. The runtime does not start at
 startup, does not bind a port and does not make any network access until an
 operator turns on the global switch, opts an item in and starts a session.

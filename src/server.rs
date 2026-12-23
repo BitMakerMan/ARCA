@@ -1,3 +1,4 @@
+use crate::archive::safe_relative;
 use crate::config::Config;
 use crate::control::Control;
 use crate::index::{ArchiveIndex, FileEntry, Item};
@@ -15,7 +16,9 @@ use chrono::{DateTime, Utc};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -57,6 +60,7 @@ pub fn router(state: AppState) -> Router {
             get(hf_dataset_get).post(hf_dataset_paths_info),
         )
         .route("/files/{id}/{*path}", get(serve_file))
+        .route("/zip/{id}", get(download_zip))
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .layer(
@@ -440,6 +444,179 @@ async fn serve_file(
     serve_item_path(&state, item, rel, req).await
 }
 
+fn zip_build_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// A ZIP is a convenience export for git items only: these are source trees,
+/// not multi-gigabyte weight files. The archive is generated once per release
+/// and cached under `state/zips/<item>/<revision>.zip`; a newer revision
+/// replaces the old cache entry. Every member is canonicalised and must stay
+/// inside the item target, and its size must still match the lock.
+async fn download_zip(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    let index = state.index.read().await.clone();
+    let Some(item) = index.items.iter().find(|item| item.id == id) else {
+        return error_response(StatusCode::NOT_FOUND, "item not found");
+    };
+    if !item.kind.eq_ignore_ascii_case("git") {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "ZIP download is available only for git items",
+        );
+    }
+    if !item.complete {
+        return error_response(StatusCode::CONFLICT, "item not yet complete");
+    }
+    if item.files.is_empty() {
+        return error_response(StatusCode::CONFLICT, "item has no files");
+    }
+    let Some(volume) = state.config.volume(&item.volume) else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "volume not configured");
+    };
+
+    let revision = short_hash(&item.revision);
+    let cache_dir = state.config.state_dir().join("zips").join(&item.id);
+    let zip_path = cache_dir.join(format!("{revision}.zip"));
+    let ready = std::fs::metadata(&zip_path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false);
+    if !ready {
+        let _guard = zip_build_lock().lock().await;
+        let ready_now = std::fs::metadata(&zip_path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false);
+        if !ready_now {
+            let source = volume.root.join(&item.target);
+            let files = item.files.clone();
+            let out = zip_path.clone();
+            let built =
+                tokio::task::spawn_blocking(move || build_git_zip(&source, &files, &out)).await;
+            match built {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    warn!(item = %item.id, "cannot build ZIP: {err:#}");
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, "cannot build ZIP");
+                }
+                Err(err) => {
+                    warn!(item = %item.id, "ZIP task failed: {err}");
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, "cannot build ZIP");
+                }
+            }
+        }
+    }
+
+    let file_name = format!("arcad-{}-{revision}.zip", item.id);
+    match ServeFile::new(zip_path).oneshot(req).await {
+        Ok(resp) => {
+            let (mut parts, body) = resp.into_parts();
+            if let Ok(value) =
+                HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
+            {
+                parts.headers.insert(header::CONTENT_DISPOSITION, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&item.id) {
+                parts.headers.insert("x-arca-item", value);
+            }
+            if !item.revision.is_empty() {
+                if let Ok(value) = HeaderValue::from_str(&item.revision) {
+                    parts.headers.insert("x-repo-commit", value);
+                }
+            }
+            Response::from_parts(parts, Body::new(body))
+        }
+        Err(err) => {
+            warn!(item = %item.id, "cannot send ZIP: {err}");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "error reading ZIP")
+        }
+    }
+}
+
+fn short_hash(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(value.as_bytes());
+    hex::encode(&hasher.finalize()[..8])
+}
+
+fn build_git_zip(source: &FsPath, files: &[FileEntry], out: &FsPath) -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+
+    let root = std::fs::canonicalize(source)
+        .with_context(|| format!("cannot access {}", source.display()))?;
+    if !root.is_dir() {
+        bail!("item target is not a directory");
+    }
+    let parent = out.parent().context("ZIP path has no parent")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create {}", parent.display()))?;
+    let tmp = out.with_extension("part");
+    let result = (|| -> anyhow::Result<()> {
+        let file = std::fs::File::create(&tmp)
+            .with_context(|| format!("cannot create {}", tmp.display()))?;
+        let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+        for entry in files {
+            let rel = FsPath::new(&entry.path);
+            if !safe_relative(rel) {
+                bail!("unsafe path in lock: {}", entry.path);
+            }
+            let full = root.join(rel);
+            let resolved = std::fs::canonicalize(&full)
+                .with_context(|| format!("cannot access {}", entry.path))?;
+            if !resolved.starts_with(&root) {
+                bail!("path escapes the item target: {}", entry.path);
+            }
+            let meta = std::fs::metadata(&resolved)
+                .with_context(|| format!("cannot stat {}", entry.path))?;
+            if !meta.is_file() {
+                bail!("not a regular file: {}", entry.path);
+            }
+            if meta.len() != entry.size {
+                bail!(
+                    "file changed on disk: {} (lock {}, disk {})",
+                    entry.path,
+                    entry.size,
+                    meta.len()
+                );
+            }
+            let mut input = std::fs::File::open(&resolved)
+                .with_context(|| format!("cannot open {}", entry.path))?;
+            // Only large members switch to ZIP64, keeping the archive readable
+            // by older extractors for ordinary source trees.
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .unix_permissions(0o644)
+                .large_file(meta.len() > u32::MAX as u64);
+            writer.start_file(entry.path.replace('\\', "/"), options)?;
+            std::io::copy(&mut input, &mut writer)?;
+        }
+        let mut buffered = writer.finish()?;
+        buffered.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if out.exists() {
+        std::fs::remove_file(out).with_context(|| format!("cannot replace {}", out.display()))?;
+    }
+    std::fs::rename(&tmp, out).with_context(|| format!("cannot publish {}", out.display()))?;
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != out && path.extension().and_then(|value| value.to_str()) == Some("zip") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn serve_item_path(state: &AppState, item: &Item, rel: String, req: Request) -> Response {
     let Some(entry) = item.files.iter().find(|f| f.path == rel) else {
         return error_response(StatusCode::NOT_FOUND, "file not present in item");
@@ -489,6 +666,14 @@ async fn serve_item_path(state: &AppState, item: &Item, rel: String, req: Reques
             }
             if let Ok(value) = HeaderValue::from_str(&entry.size.to_string()) {
                 parts.headers.insert("x-linked-size", value);
+            }
+            // PDFs are meant to be read in the browser. Serve them inline; the
+            // sandbox headers still keep the document away from the Arca origin.
+            if rel.to_ascii_lowercase().ends_with(".pdf") {
+                parts.headers.insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("inline"),
+                );
             }
             Response::from_parts(parts, Body::new(body))
         }
@@ -1108,5 +1293,86 @@ mod security_tests {
         assert!(INDEX_JS.contains("cockpitActiveIds"));
         assert!(INDEX_JS.contains("catalogSignature"));
         assert!(INDEX_JS.contains("lang_fallback"));
+    }
+
+    #[test]
+    fn git_zip_and_pdf_preview_are_wired() {
+        assert!(INDEX_JS.contains("function zipHref"));
+        assert!(INDEX_JS.contains("/zip/"));
+        assert!(INDEX_JS.contains("card-zip"));
+        assert!(INDEX_JS.contains("Download ZIP"));
+        assert!(INDEX_JS.contains("Open PDF in a new tab"));
+        assert!(INDEX_CSS.contains(".card-cell"));
+        assert!(INDEX_CSS.contains(".card-zip"));
+        assert!(INDEX_CSS.contains(".file-pdf"));
+        assert!(INDEX_I18N.contains("\"Download ZIP\""));
+        assert!(INDEX_I18N.contains("\"Open PDF in a new tab\""));
+    }
+
+    #[test]
+    fn search_uses_description_and_tokenized_terms() {
+        assert!(INDEX_JS.contains("function normalizeSearch"));
+        assert!(INDEX_JS.contains("terms.every"));
+        assert!(INDEX_JS.contains("docs.description"));
+        assert!(INDEX_JS.contains("docs.hardware"));
+        assert!(INDEX_HTML.contains("ID, repo, description, tag…"));
+        assert!(INDEX_HTML.contains("not file contents"));
+    }
+
+    #[test]
+    fn wip_and_p2p_warnings_are_visible() {
+        assert!(INDEX_HTML.contains("Work in progress."));
+        assert!(INDEX_HTML.contains("Peer-to-peer sharing is experimental"));
+        assert!(INDEX_JS.contains("experimentalNotice"));
+        assert!(INDEX_JS.contains("Experimental · do not use yet"));
+        assert!(INDEX_I18N.contains("\"Work in progress.\""));
+        assert!(INDEX_I18N.contains("\"Experimental · do not use yet\""));
+    }
+
+    #[test]
+    fn git_zip_contains_locked_files_and_rejects_unsafe_paths() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("arca-zip-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("README.md"), b"hello").unwrap();
+        std::fs::write(root.join("src/main.rs"), b"fn main() {}").unwrap();
+
+        let out = root.join("cache").join("test.zip");
+        let files = vec![
+            FileEntry {
+                path: "README.md".to_string(),
+                size: 5,
+                sha256: String::new(),
+            },
+            FileEntry {
+                path: "src/main.rs".to_string(),
+                size: 12,
+                sha256: String::new(),
+            },
+        ];
+        build_git_zip(&root, &files, &out).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        assert!(archive.by_name("README.md").is_ok());
+        assert!(archive.by_name("src/main.rs").is_ok());
+
+        let unsafe_path = vec![FileEntry {
+            path: "../outside.txt".to_string(),
+            size: 0,
+            sha256: String::new(),
+        }];
+        assert!(build_git_zip(&root, &unsafe_path, &root.join("cache").join("bad.zip")).is_err());
+
+        let wrong_size = vec![FileEntry {
+            path: "README.md".to_string(),
+            size: 999,
+            sha256: String::new(),
+        }];
+        assert!(build_git_zip(&root, &wrong_size, &root.join("cache").join("bad2.zip")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -60,6 +60,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 | `GET` | `/api/items/{id}` | One item, including file SHA-256 values. |
 | `GET` | `/api/docs/{id}` | Published documentation for an item; optional `?lang=en|it`. |
 | `GET` | `/files/{id}/{path}` | Download a file from a complete item. |
+| `GET` | `/zip/{id}` | ZIP export of a complete `git` item. |
 
 ### GET /health
 
@@ -190,6 +191,8 @@ Behavior and headers:
 - `X-Arca-Item` contains the item ID.
 - `X-Linked-Size` contains the file size.
 - `X-Repo-Commit` contains the locked commit when available.
+- `.pdf` files are served with `Content-Disposition: inline`, so a browser opens
+  them in its PDF viewer instead of saving them first.
 
 Resuming a download with curl:
 
@@ -197,6 +200,25 @@ Resuming a download with curl:
 curl.exe -OJ "http://127.0.0.1:8080/files/my-model/model-00001-of-00004.safetensors"
 
 curl.exe -C - -OJ "http://127.0.0.1:8080/files/my-model/model-00001-of-00004.safetensors"
+```
+
+### GET /zip/{id}
+
+Returns a ZIP archive for a complete item whose `kind` is `git`. The archive is
+generated from the lock's file list, not by walking the directory: every member
+is checked against the item target and the locked size before it is added. The
+first request builds and caches `state/zips/<id>/<revision>.zip`; later requests
+serve the cache, and a new commit replaces it. The response uses
+`Content-Disposition: attachment`; `Range` is supported by the file service.
+
+- `400` for a non-git item.
+- `409` if the item is not complete or has no file list.
+- `500` if the archive cannot be built; the server log has the reason.
+- If files changed on disk after the lock, the build fails instead of producing
+  an archive that no longer matches the recorded sizes.
+
+```powershell
+curl.exe -OJ "http://127.0.0.1:8080/zip/llama.cpp"
 ```
 
 ## Hugging Face compatibility
