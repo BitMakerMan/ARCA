@@ -5,8 +5,26 @@ versioning.
 
 ## Unreleased
 
+### Added
+
+- **Documentation in the catalog**: published documentation now enriches
+  catalog cards and the item detail panel with summary, description, tags, a
+  language badge, highlights, use cases, hardware and warnings. The catalog and
+  item endpoints accept `lang`, expose only compact metadata and keep the full
+  markdown card on `/api/docs/{id}`. Documentation fields participate in search,
+  and switching the interface language reloads the catalog.
+
 ### Fixed
 
+- **Documentation with reasoning models**: when the provider catalog marks a
+  model with the `reasoning` capability, chat requests set
+  `reasoning_effort: "none"`. Ollama ignores `think: false` on its
+  OpenAI-compatible endpoint, so hidden reasoning could consume the whole
+  `max_tokens` budget and return empty content. Plain and unknown models keep
+  the previous request body.
+- **Partial documentation jobs**: a job that generates some proposals and hits
+  per-item errors stays `Done` but reports both counts instead of hiding the
+  errors.
 - **Job follow-up**: retrying a job now returns the newly queued job in the
   action response, so clients can follow its progress instead of the finished
   source job.
