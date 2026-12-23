@@ -1,5 +1,10 @@
 # Arca release plan
 
+> [!WARNING]
+> Arca is **work in progress** and pre-1.0. Peer-to-peer sharing is
+> experimental and must stay disabled until further notice. Treat every
+> release as a public preview, not as a production promise.
+
 This document is the release contract for Arca. It defines the phases, the
 gates that must pass before publication, the evidence we keep, and the risks we
 accept in writing. It is deliberately conservative: a release is a promise to

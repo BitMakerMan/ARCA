@@ -1,5 +1,8 @@
 # Release notes
 
+> **WIP preview.** Arca 0.6.x is pre-1.0 and not production-ready. P2P sharing
+> is experimental: keep it off until further notice.
+
 ## Arca 0.6.0
 
 Arca 0.6.0 consolidates configuration in the admin console. **Settings** is now

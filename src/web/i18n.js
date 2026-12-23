@@ -19,6 +19,8 @@ window.ARCA_I18N = {
     "Enter or replace the token": "Inserisci o sostituisci il token",
     "Language": "Lingua",
     "Lingua": "Lingua",
+    "Work in progress.": "Lavori in corso.",
+    "Arca is pre-1.0 and not production-ready. Peer-to-peer sharing is experimental: keep it off until further notice.": "Arca è pre-1.0 e non è pronta per la produzione. La condivisione peer-to-peer è sperimentale: lasciala disattivata fino a nuovo avviso.",
 
     /* Hero and catalog */
     "Local store · read-only": "Archivio locale · sola lettura",
@@ -50,7 +52,8 @@ window.ARCA_I18N = {
     "Filters": "Filtri",
     "Clear": "Pulisci",
     "Search": "Cerca",
-    "ID, repo, role, tag…": "ID, repo, ruolo, tag…",
+    "ID, repo, description, tag…": "ID, repo, descrizione, tag…",
+    "Searches catalog metadata and published docs, not file contents.": "Cerca nei metadati del catalogo e nei documenti pubblicati, non nel contenuto dei file.",
     "Type": "Tipo",
     "Models": "Modelli",
     "Datasets": "Dataset",
@@ -275,6 +278,8 @@ window.ARCA_I18N = {
     "items without an archived README or licence file cannot be shared in wide mode": "gli elementi senza README o file di licenza archiviati non possono essere condivisi in modalità wide",
     "Files": "File",
     "SHA256 from lock": "SHA256 dal lock",
+    "Download ZIP": "Scarica ZIP",
+    "Open PDF in a new tab": "Apri il PDF in una nuova scheda",
     "Command": "Comando",
     "Identity": "Identità",
     "Provenance": "Provenienza",
@@ -1336,6 +1341,9 @@ window.ARCA_I18N = {
     "loading": "caricamento",
 
     /* Admin experience 0.4.0 */
+    "Experimental · do not use yet": "Sperimentale · non usare ancora",
+    "Peer-to-peer sharing is still in testing. Keep it off until further notice: local catalog and file serving do not need it.": "La condivisione peer-to-peer è ancora in fase di test. Lasciala disattivata fino a nuovo avviso: il catalogo locale e la distribuzione dei file non ne hanno bisogno.",
+    "Peer-to-peer sharing is in testing. Leave it disabled until further notice.": "La condivisione peer-to-peer è in fase di test. Lasciala disattivata fino a nuovo avviso.",
     "Peer-to-peer sharing is on": "La condivisione peer-to-peer è attiva",
     "P2P": "P2P",
     "Manifest editor": "Editor manifest",

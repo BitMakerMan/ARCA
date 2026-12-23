@@ -772,8 +772,16 @@
     });
   }
 
+  function normalizeSearch(value) {
+    return String(value == null ? "" : value)
+      .toLocaleLowerCase("en")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
   function filteredItems() {
-    const q = state.q.trim().toLocaleLowerCase("en");
+    const q = normalizeSearch(state.q.trim());
+    const terms = q.split(/\s+/).filter(function (term) { return !!term; });
     return state.items.filter(function (item) {
       if (state.kinds.size && !state.kinds.has(item.kind)) return false;
       if (state.tiers.size && !state.tiers.has(item.tier)) return false;
@@ -782,10 +790,12 @@
       if (state.status === "complete" && !item.complete) return false;
       if (state.status === "planned" && item.complete) return false;
 
-      if (q) {
+      if (terms.length) {
         const docs = itemDocs(item) || {};
-        const haystack = [
+        const haystack = normalizeSearch([
           item.id,
+          item.kind,
+          KIND_LABEL[item.kind] || "",
           item.family,
           item.repo,
           item.role,
@@ -796,19 +806,23 @@
           categoryLabel(item.category),
           item.volume,
           item.target,
+          item.revision,
+          item.revision_requested,
           (item.tags || []).join(" "),
           docs.summary,
           docs.description,
           docs.role,
           docs.category,
           docs.family,
+          docs.hardware,
           (docs.tags || []).join(" "),
           (docs.highlights || []).join(" "),
           (docs.use_cases || []).join(" "),
-        ]
-          .join(" ")
-          .toLocaleLowerCase("en");
-        if (haystack.indexOf(q) === -1) return false;
+        ].join(" "));
+        // Every word must match, so "math dataset" finds a dataset whose
+        // description mentions both, while accented and plain Italian match
+        // each other.
+        if (!terms.every(function (term) { return haystack.indexOf(term) !== -1; })) return false;
       }
       return true;
     });
@@ -941,8 +955,12 @@
       ? String(docs.summary || docs.description).trim()
       : "";
     const description = summary || item.role || "No description.";
+    const zip = ready && kind === "git"
+      ? '<a class="card-zip" href="' + esc(zipHref(item)) + '" title="' + esc(t("Download ZIP")) + '">ZIP</a>'
+      : "";
 
     return (
+      '<div class="card-cell' + (zip ? " has-zip" : "") + '">' +
       '<a class="card ' + (ready ? "is-ready" : "is-planned") + '" href="#item/' +
       encodeURIComponent(item.id) + '" data-id="' + esc(item.id) + '" aria-label="Open ' + esc(item.id) + '">' +
       '<div class="card-top">' +
@@ -970,7 +988,7 @@
       '<span class="sep">·</span>' +
       "<span>" + (ready ? fmtNum(item.file_count || 0) + " files" : "planned") + "</span>" +
       '<span class="vol">' + esc(item.volume || "—") + "</span>" +
-      "</div></a>"
+      "</div></a>" + zip + "</div>"
     );
   }
 
@@ -1361,10 +1379,12 @@
       '<div class="detail-main">' +
       '<section class="panel detail-panel">' +
       '<div class="panel-head"><h3>Files <span class="count">' + (ready ? fmtNum(files.length) : "—") + "</span></h3>" +
-      (ready && files.length
-        ? '<span class="panel-note">SHA256 from lock</span>'
+      '<span class="panel-head-actions">' +
+      (ready && files.length ? '<span class="panel-note">SHA256 from lock</span>' : "") +
+      (ready && kind === "git"
+        ? '<a class="btn btn-ghost btn-sm" href="' + esc(zipHref(item)) + '">Download ZIP</a>'
         : "") +
-      "</div>" +
+      "</span></div>" +
       (ready && files.length ? filesHTML(item, files) :
         '<div class="empty-files"><strong>' + (ready ? "Lock without a file list" : "Not complete yet") + "</strong>" +
         "<p>" + (ready ? "The lock contains no downloadable files." : "Arca will serve it once the downloader has written the lock.") + "</p></div>") +
@@ -1574,9 +1594,13 @@
         const path = String(file.path || "");
         const sha = String(file.sha256 || "");
         const shortSha = sha ? sha.slice(0, 12) + "…" : "sha n/a";
+        const isPdf = /\.pdf$/i.test(path);
         return (
           '<div class="file-row" role="listitem" data-path="' + esc(path.toLocaleLowerCase("en")) + '">' +
-          '<a class="file-path" href="' + esc(fileHref(item, path)) + '" title="Download ' + esc(path) + '">' +
+          '<a class="file-path" href="' + esc(fileHref(item, path)) + '" title="' +
+          esc(isPdf ? "Open PDF in a new tab" : "Download " + path) + '"' +
+          (isPdf ? ' target="_blank" rel="noopener"' : "") + ">" +
+          (isPdf ? '<span class="file-pdf">PDF</span> ' : "") +
           esc(path) + "</a>" +
           '<span class="file-size">' + fmtBytes(file.size) + "</span>" +
           (sha
@@ -1681,6 +1705,12 @@
       .map(function (part) { return encodeURIComponent(part); })
       .join("/");
     let href = "/files/" + encodeURIComponent(item.id) + "/" + encoded;
+    if (token) href += "?token=" + encodeURIComponent(token);
+    return href;
+  }
+
+  function zipHref(item) {
+    let href = "/zip/" + encodeURIComponent(item.id);
     if (token) href += "?token=" + encodeURIComponent(token);
     return href;
   }
@@ -5572,6 +5602,8 @@
       "</form>" +
       '<p class="panel-caption">Auto seeds complete items and downloads incomplete ones; download needs existing lock metainfo. Sharing never starts by itself.</p></section>';
 
+    const experimentalNotice = '<div class="callout admin-notice"><strong>Experimental · do not use yet</strong>' +
+      "<p>Peer-to-peer sharing is still in testing. Keep it off until further notice: local catalog and file serving do not need it.</p></div>";
     const magnetNotice = admin.sharingDownloadError
       ? '<div class="callout admin-notice"><strong>Magnet download</strong><p>' + esc(admin.sharingDownloadError) + "</p></div>"
       : admin.sharingDownloadNotice
@@ -5626,6 +5658,7 @@
       : "";
 
     return notice +
+      experimentalNotice +
       masterPanel +
       '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
       '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2>' +
@@ -6375,6 +6408,8 @@
     return '<form id="settingsSharingForm" autocomplete="off">' +
       '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-admin-goto="sharing">Live sessions</button></div>' +
+      '<div class="callout"><strong>Experimental · do not use yet</strong>' +
+      "<p>Peer-to-peer sharing is in testing. Leave it disabled until further notice.</p></div>" +
       '<div class="admin-form-grid">' +
       '<label class="checkline wide"><input type="checkbox" id="settingsSharingEnabled"' + (sharing.enabled ? " checked" : "") + "> Allow live discovery (DNS seed, DHT, PEX)</label>" +
       '<label class="field"><span>Mode</span><select class="form-input" id="settingsSharingMode">' +

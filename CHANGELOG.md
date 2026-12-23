@@ -7,6 +7,23 @@ versioning.
 
 ### Added
 
+- **Git ZIP export**: complete `kind = "git"` items expose `GET /zip/{id}` and a
+  **ZIP** action on the catalog card and detail panel. The archive is built from
+  the lock's file list, each member is checked against the locked size, and it
+  is cached under `state/zips/<id>/<revision>.zip`. Other item kinds keep
+  file-by-file downloads.
+- **Read PDFs in place**: PDF files are served with
+  `Content-Disposition: inline` and open in the browser viewer from the file
+  list, without a save dialog or a copy in the downloads folder.
+- **Search descriptions and topics**: catalog search now accepts multiple words
+  (all must match), ignores accents, and covers the item kind, revision and
+  published documentation hardware in addition to the existing summary,
+  description, tags, highlights and use cases. Search remains client-side over
+  the catalog metadata; it does not read archive file contents.
+- **WIP status**: a persistent banner and README/RELEASE warnings mark Arca as
+  work in progress. The Sharing tab and documentation mark peer-to-peer
+  sharing as experimental and ask operators to keep it off until further
+  notice; sharing remains disabled by default.
 - **Documentation in the catalog**: published documentation now enriches
   catalog cards and the item detail panel with summary, description, tags, a
   language badge, highlights, use cases, hardware and warnings. The catalog and
