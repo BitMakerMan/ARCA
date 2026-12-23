@@ -34,6 +34,10 @@ versioning.
   and the detail panel hide metadata written for the previous language instead
   of showing a wrong badge for a moment. The admin caption now describes the
   actual fallback order instead of claiming that every reader gets English.
+- **Documentation fields from small models**: optional fields returned as
+  `null` (`category`, `role`, `family`, `hardware` and list fields) are treated
+  as missing instead of invalidating the whole card. `summary` and
+  `description` stay strict, so an empty narrative is still retried.
 - **Partial documentation jobs**: a job that generates some proposals and hits
   per-item errors stays `Done` but reports both counts instead of hiding the
   errors.

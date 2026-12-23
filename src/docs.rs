@@ -320,11 +320,34 @@ async fn generate_with_provider(
 }
 
 fn parse_doc(raw: &str, facts: &Value, archive: &ArchiveIndex) -> Result<(LlmDoc, Value)> {
-    let value = llm::extract_json(raw)?;
+    let mut value = llm::extract_json(raw)?;
+    normalize_optional_nulls(&mut value);
     let mut parsed: LlmDoc =
         serde_json::from_value(value).map_err(|err| anyhow!("invalid JSON schema: {err}"))?;
     let validation = validate_doc(&mut parsed, facts, archive);
     Ok((parsed, validation))
+}
+
+/// Models sometimes emit `null` for an optional field they cannot infer,
+/// especially `hardware` on datasets. Treat that as "not provided" instead of
+/// rejecting an otherwise valid card. Summary and description stay strict so a
+/// null narrative still fails the attempt and is retried.
+fn normalize_optional_nulls(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["category", "role", "family", "hardware"] {
+        if map.get(key).is_some_and(Value::is_null) {
+            map.insert(key.to_string(), Value::String(String::new()));
+        }
+    }
+    for key in ["highlights", "use_cases", "tags", "warnings"] {
+        if map.get(key).is_some_and(Value::is_null) {
+            map.insert(key.to_string(), Value::Array(Vec::new()));
+        } else if let Some(Value::Array(items)) = map.get_mut(key) {
+            items.retain(|item| !item.is_null());
+        }
+    }
 }
 
 fn is_context_error(message: &str) -> bool {
@@ -1487,6 +1510,51 @@ mod tests {
         assert_eq!(normalize_lang("Italiano"), Some("it"));
         assert_eq!(normalize_lang("fr"), None);
         assert_eq!(normalize_lang(""), None);
+    }
+
+    fn sample_archive(item: Item) -> ArchiveIndex {
+        serde_json::from_value(json!({
+            "schema": 1,
+            "generated_at": "2026-01-01T00:00:00Z",
+            "volumes": [],
+            "items": [item]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_doc_treats_null_optional_fields_as_missing() {
+        let archive = sample_archive(sample_item());
+        let facts = json!({ "id": "demo" });
+        let raw = r#"{
+            "summary": "A demo model",
+            "description": "A demo description.",
+            "hardware": null,
+            "family": null,
+            "role": null,
+            "category": null,
+            "tags": null,
+            "highlights": ["kept", null],
+            "use_cases": null,
+            "warnings": null
+        }"#;
+        let (doc, _) = parse_doc(raw, &facts, &archive).unwrap();
+        assert_eq!(doc.hardware, "");
+        assert_eq!(doc.family, "");
+        assert_eq!(doc.role, "");
+        assert_eq!(doc.category, "");
+        assert!(doc.tags.is_empty());
+        assert_eq!(doc.highlights, vec!["kept".to_string()]);
+        assert!(doc.use_cases.is_empty());
+        assert!(doc.warnings.is_empty());
+    }
+
+    #[test]
+    fn parse_doc_still_rejects_a_null_summary() {
+        let archive = sample_archive(sample_item());
+        let facts = json!({ "id": "demo" });
+        let raw = r#"{"summary": null, "description": "A demo description."}"#;
+        assert!(parse_doc(raw, &facts, &archive).is_err());
     }
 
     #[test]
