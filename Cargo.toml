@@ -1,10 +1,10 @@
 [package]
 name = "arcad"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "The offline ark for AI models: a portable, read-only archive of models, datasets and AI software."
 license = "MIT"
-repository = "https://github.com/BitMakerMan/ARCA"
+repository = "https://github.com/arca-localhub/ARCA"
 readme = "README.md"
 keywords = ["ai", "models", "archive", "huggingface", "offline"]
 categories = ["command-line-utilities"]

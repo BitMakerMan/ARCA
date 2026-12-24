@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration as StdDuration;
 
-const RELEASES_API: &str = "https://api.github.com/repos/BitMakerMan/ARCA/releases/latest";
-const RELEASES_LATEST: &str = "https://github.com/BitMakerMan/ARCA/releases/latest";
-const RELEASE_PAGE_PREFIX: &str = "https://github.com/BitMakerMan/ARCA/releases/";
-const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/BitMakerMan/ARCA/releases/download/";
+const RELEASES_API: &str = "https://api.github.com/repos/arca-localhub/ARCA/releases/latest";
+const RELEASES_LATEST: &str = "https://github.com/arca-localhub/ARCA/releases/latest";
+const RELEASE_PAGE_PREFIX: &str = "https://github.com/arca-localhub/ARCA/releases/";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/arca-localhub/ARCA/releases/download/";
 const CACHE_SCHEMA: u32 = 1;
 const CACHE_TTL_HOURS: i64 = 24;
 
@@ -364,7 +364,7 @@ mod tests {
             etag: Some("\"abc\"".to_string()),
             version: version.to_string(),
             name: format!("Arca v{version}"),
-            html_url: format!("https://github.com/BitMakerMan/ARCA/releases/tag/v{version}"),
+            html_url: format!("https://github.com/arca-localhub/ARCA/releases/tag/v{version}"),
             published_at: Some("2026-12-24T00:00:00Z".to_string()),
             assets,
         }
@@ -453,6 +453,12 @@ mod tests {
         save_cache(&path, &tampered).unwrap();
         assert!(read_cache(&path).is_none());
 
+        let mut previous_owner = release("0.7.0", vec![]);
+        previous_owner.html_url =
+            "https://github.com/BitMakerMan/ARCA/releases/tag/v0.7.0".to_string();
+        save_cache(&path, &previous_owner).unwrap();
+        assert!(read_cache(&path).is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -470,7 +476,7 @@ mod tests {
         let release = GithubRelease {
             tag_name: "v0.7.0".to_string(),
             name: Some("Arca".to_string()),
-            html_url: "https://github.com/BitMakerMan/ARCA/releases/tag/v0.7.0".to_string(),
+            html_url: "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.0".to_string(),
             published_at: None,
             assets: vec![GithubAsset {
                 name: "arcad-0.7.0-x86_64-pc-windows-msvc.zip".to_string(),
@@ -480,6 +486,98 @@ mod tests {
         };
         let normalized = normalize_release(release, None).unwrap();
         assert!(normalized.assets.is_empty());
+    }
+
+    #[test]
+    fn accepts_the_project_release_and_assets() {
+        assert_eq!(
+            RELEASES_API,
+            "https://api.github.com/repos/arca-localhub/ARCA/releases/latest"
+        );
+        assert_eq!(
+            RELEASES_LATEST,
+            "https://github.com/arca-localhub/ARCA/releases/latest"
+        );
+
+        let release = GithubRelease {
+            tag_name: "v0.7.1".to_string(),
+            name: Some("Arca v0.7.1".to_string()),
+            html_url: "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1".to_string(),
+            published_at: None,
+            assets: vec![GithubAsset {
+                name: "arcad-0.7.1-x86_64-pc-windows-msvc.zip".to_string(),
+                browser_download_url: "https://github.com/arca-localhub/ARCA/releases/download/v0.7.1/arcad-0.7.1-x86_64-pc-windows-msvc.zip".to_string(),
+                size: 42,
+            }],
+        };
+        let normalized = normalize_release(release, None).expect("project release");
+        assert_eq!(normalized.version, "0.7.1");
+        assert_eq!(
+            normalized.html_url,
+            "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1"
+        );
+        assert_eq!(normalized.assets.len(), 1);
+        assert_eq!(
+            normalized.assets[0].url,
+            "https://github.com/arca-localhub/ARCA/releases/download/v0.7.1/arcad-0.7.1-x86_64-pc-windows-msvc.zip"
+        );
+        assert!(cache_urls_are_trusted(&normalized));
+    }
+
+    #[test]
+    fn rejects_releases_and_assets_from_other_owners() {
+        for owner in ["BitMakerMan", "someone-else", "arca-localhub-fake"] {
+            let release = GithubRelease {
+                tag_name: "v0.7.1".to_string(),
+                name: None,
+                html_url: format!("https://github.com/{owner}/ARCA/releases/tag/v0.7.1"),
+                published_at: None,
+                assets: vec![],
+            };
+            assert!(
+                normalize_release(release, None).is_err(),
+                "release from {owner} must be rejected"
+            );
+        }
+
+        let lookalike = GithubRelease {
+            tag_name: "v0.7.1".to_string(),
+            name: None,
+            html_url: "https://github.com/arca-localhub/ARCA-fork/releases/tag/v0.7.1".to_string(),
+            published_at: None,
+            assets: vec![],
+        };
+        assert!(normalize_release(lookalike, None).is_err());
+
+        let mixed_assets = GithubRelease {
+            tag_name: "v0.7.1".to_string(),
+            name: None,
+            html_url: "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1".to_string(),
+            published_at: None,
+            assets: vec![
+                GithubAsset {
+                    name: "old-owner.zip".to_string(),
+                    browser_download_url: "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.1/old-owner.zip".to_string(),
+                    size: 1,
+                },
+                GithubAsset {
+                    name: "other-owner.zip".to_string(),
+                    browser_download_url: "https://github.com/someone-else/ARCA/releases/download/v0.7.1/other-owner.zip".to_string(),
+                    size: 1,
+                },
+            ],
+        };
+        let normalized = normalize_release(mixed_assets, None).unwrap();
+        assert!(normalized.assets.is_empty());
+
+        let mut cached = release("0.7.1", vec![asset("payload.zip", 1)]);
+        assert!(cache_urls_are_trusted(&cached));
+        cached.html_url = "https://github.com/BitMakerMan/ARCA/releases/tag/v0.7.1".to_string();
+        assert!(!cache_urls_are_trusted(&cached));
+        cached.html_url = "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1".to_string();
+        cached.assets[0].url =
+            "https://github.com/someone-else/ARCA/releases/download/v0.7.1/payload.zip".to_string();
+        assert!(!cache_urls_are_trusted(&cached));
     }
 
     #[test]

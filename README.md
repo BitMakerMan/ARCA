@@ -1,8 +1,8 @@
 # Arca
 
-[![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
-[![Status: WIP](https://img.shields.io/badge/status-WIP-orange)](https://github.com/BitMakerMan/ARCA)
-[![Release](https://img.shields.io/badge/release-v0.7.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![CI](https://github.com/arca-localhub/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/arca-localhub/ARCA/actions/workflows/ci.yml)
+[![Status: WIP](https://img.shields.io/badge/status-WIP-orange)](https://github.com/arca-localhub/ARCA)
+[![Release](https://img.shields.io/badge/release-v0.7.1-blue)](https://github.com/arca-localhub/ARCA/releases/latest)
 
 > [!WARNING]
 > **Work in progress (WIP).** Arca is pre-1.0 and not production-ready. Its
@@ -16,7 +16,7 @@
 
 **An offline archive for AI models, datasets, and git repositories.**
 
-Project site: [bitmakerman.github.io/ARCA](https://bitmakerman.github.io/ARCA/).
+Project site: [arca-localhub.github.io/ARCA](https://arca-localhub.github.io/ARCA/).
 
 Arca is a single Rust binary that runs a local HTTP archive. It starts empty:
 you decide what to plan, download, clone, or import. Completed content is
@@ -76,7 +76,7 @@ runner 3 ─┘              ├── catalog and files from locks
 ### Windows: double-click
 
 Download `arcad-<version>-x86_64-pc-windows-msvc.zip` from the
-[latest release](https://github.com/BitMakerMan/ARCA/releases/latest), verify it
+[latest release](https://github.com/arca-localhub/ARCA/releases/latest), verify it
 against the published `.sha256` file, and extract `arcad.exe`. The executable is
 self-contained.
 
@@ -128,8 +128,8 @@ later mount would hide.
 ```console
 # Replace X.Y.Z with the version on the Releases page.
 VERSION=vX.Y.Z
-curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
-curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
+curl -fSLO "https://github.com/arca-localhub/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
+curl -fSLO "https://github.com/arca-localhub/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
 sha256sum -c "arca-install-${VERSION#v}.tar.gz.sha256"
 tar -xzf "arca-install-${VERSION#v}.tar.gz"
 cd "arca-install-${VERSION#v}"
@@ -637,7 +637,7 @@ installer remain on the roadmap.
 | [docs/RUNNER.md](docs/RUNNER.md) | Pull an archived Ollama bundle into a local store |
 | [docs/OCI.md](docs/OCI.md) | Read-only OCI `/v2` endpoint for stock Ollama clients |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.7.0, 0.6.0 and 0.5.0, operator surface and known limitations |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.7.1, 0.7.0, 0.6.0 and 0.5.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -651,7 +651,7 @@ operator surface can still change. Peer-to-peer sharing is **experimental** and
 must stay disabled until further notice; everything else described here works
 without it.
 
-The current release line is **0.7.0**. It includes the empty-start portable
+The current release line is **0.7.1**. It includes the empty-start portable
 layout, manifest and lock contracts, native Hugging Face downloads, local import
 and archive adoption, bulk import from a read-only source scan, multi-volume
 serving, the Hugging Face-compatible API, the read-only public server with inline
@@ -665,7 +665,9 @@ writes a complete bundle into the local Ollama store and resumes an interrupted
 blob, and the read-only OCI `/v2` endpoint serves the current release to a stock
 Ollama client. It also adds the manual update check, applies the archived-file
 sandbox CSP on every file route, and uses the singular Italian status for one
-completed item. The **0.6.0** line consolidates configuration in **Settings**:
+completed item. The **0.7.1** maintenance release changes only the repository
+addresses and the update-check target; it adds no features. The **0.6.0** line
+consolidates configuration in **Settings**:
 access and security, Hugging Face access, download engine, AI providers,
 sharing, documentation and a visible Advanced section. Tokens are write-only and
 report their source, the Hugging Face token and endpoint apply without a
