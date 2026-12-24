@@ -68,11 +68,11 @@ Commands:
 ```powershell
 cargo run --quiet -- runner pull arca://qwen2.5-coder:1.5b `
   --server http://127.0.0.1:8080 `
-  --models-dir C:\Users\anton\AppData\Local\Temp\arca-runner-pull
+  --models-dir $env:TEMP\arca-runner-pull
 
 cargo run --quiet -- runner pull arca://qwen2.5-coder:1.5b `
   --server http://127.0.0.1:8080 `
-  --models-dir C:\Users\anton\AppData\Local\Temp\arca-runner-pull --verify
+  --models-dir $env:TEMP\arca-runner-pull --verify
 ```
 
 Results:
