@@ -48,6 +48,62 @@ verified its checksum and ran the packaged binary. The physical Raspberry Pi,
 10 TB disk, power-loss, restore, 72-hour soak, external audit and signing gates
 remain open.
 
+## Runner pull (2026-12-24)
+
+Live test of `arcad runner pull` against a real Arca server and a real Ollama
+client. The Arca instance was the production v0.6.0 process on
+`127.0.0.1:8080`; it was only read, not restarted or modified.
+
+- **Code:** branch `feat/runner-pull`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Ollama 0.40.25
+- **Item:** `qwen2.5-coder`, release
+  `sha256:d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668`,
+  5 blobs and a 986,048,576-byte model layer
+- **Isolation:** models directory
+  `%TEMP%\arca-runner-pull`; Ollama on `127.0.0.1:11435`, separate from the
+  default store and port
+
+Commands:
+
+```powershell
+cargo run --quiet -- runner pull arca://qwen2.5-coder:1.5b `
+  --server http://127.0.0.1:8080 `
+  --models-dir C:\Users\anton\AppData\Local\Temp\arca-runner-pull
+
+cargo run --quiet -- runner pull arca://qwen2.5-coder:1.5b `
+  --server http://127.0.0.1:8080 `
+  --models-dir C:\Users\anton\AppData\Local\Temp\arca-runner-pull --verify
+```
+
+Results:
+
+- The first run downloaded 986.1 MB and wrote the five blobs followed by the
+  manifest. Every blob hash and size matched the lock; the manifest SHA-256
+  matched the item revision
+  (`d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668`).
+- A second run with `--verify` re-hashed the existing blobs and reported
+  `reused` for all five plus the manifest, downloading nothing.
+- **Interrupted download:** the 986,048,576-byte model blob was removed and its
+  first 104,857,600 bytes were left in `<blob>.part`. The next run sent
+  `Range: bytes=104857600-`, appended 881,190,976 bytes, reported the blob as
+  `resumed`, removed the part and produced a file with SHA-256
+  `29d8c98fa6b098e200069bfb88b9508dc3e85586d20cba59f8dda9a808165104`. The other
+  four blobs and the manifest were reused, and the manifest was not rewritten.
+- A dry run against the same item reported `planned` for every blob and
+  created no directory.
+- With `OLLAMA_MODELS` pointed at the test store and `OLLAMA_HOST` on port
+  11435, `ollama list` showed `arca/qwen2.5-coder:1.5b` (986 MB) and
+  `ollama show` reported architecture `qwen2`, 1.5B parameters and the
+  Apache-2.0 licence.
+- `POST /api/generate` with a fixed prompt returned `ARCA OK`; Ollama loaded
+  the model from the pulled blob and reported the same name.
+
+Not covered: historical releases (the public API exposes only the current
+release), `ollama pull` against an OCI `/v2` endpoint (not implemented),
+per-runner tokens and a Linux runner. A server that ignores `Range`, a corrupted
+part and a complete part committed without a request are covered by unit tests,
+not by a live run.
+
 ## End-to-end QA run 0.6.x — 2026-12-21
 
 Real end-to-end run on the 0.6.0 line, on the release binary, with isolated

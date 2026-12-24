@@ -21,6 +21,7 @@ pub mod ollama;
 pub mod planning;
 pub mod release;
 pub mod retention;
+pub mod runner;
 pub mod scan;
 pub mod server;
 pub mod settings;
