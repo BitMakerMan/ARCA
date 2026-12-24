@@ -1306,6 +1306,18 @@ mod security_tests {
     }
 
     #[test]
+    fn single_item_status_is_singular_in_italian() {
+        assert_eq!(
+            INDEX_JS
+                .matches("(ready ? \"Completed\" : \"planned\")")
+                .count(),
+            2
+        );
+        assert!(INDEX_I18N.contains("\"Completed\": \"Completato\""));
+        assert!(INDEX_I18N.contains("\"Complete\": \"Completi\""));
+    }
+
+    #[test]
     fn git_zip_and_pdf_preview_are_wired() {
         assert!(INDEX_JS.contains("function zipHref"));
         assert!(INDEX_JS.contains("/zip/"));

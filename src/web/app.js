@@ -969,7 +969,7 @@
       encodeURIComponent(item.id) + '" data-id="' + esc(item.id) + '" aria-label="Open ' + esc(item.id) + '">' +
       '<div class="card-top">' +
       '<span class="state ' + (ready ? "ready" : "planned") + '"><i aria-hidden="true"></i>' +
-      (ready ? "complete" : "planned") + "</span>" +
+      (ready ? "Completed" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
       (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +
@@ -1298,7 +1298,7 @@
 
     const badges =
       '<span class="state ' + (ready ? "ready" : "planned") + '"><i aria-hidden="true"></i>' +
-      (ready ? "complete" : "planned") + "</span>" +
+      (ready ? "Completed" : "planned") + "</span>" +
       (tier ? '<span class="badge tier-' + esc(tier) + '">' + esc(tier) + "</span>" : "") +
       '<span class="badge kind">' + esc(KIND_LABEL[kind] || kind || "item") + "</span>" +
       (/^ollama:\/\//i.test(item.repo || "") ? '<span class="badge">Ollama</span>' : "") +

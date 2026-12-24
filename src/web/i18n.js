@@ -1083,6 +1083,7 @@ window.ARCA_I18N = {
     "files": "file",
     "volumes": "volumi",
     "complete": "completo",
+    "Completed": "Completato",
     "planned": "pianificato",
     "ready": "pronti",
     "served": "serviti",
