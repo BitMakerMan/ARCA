@@ -181,10 +181,18 @@ pub struct LiveDiscovery {
 
 impl LiveDiscovery {
     pub fn from_config(sharing: &SharingConfig) -> Result<Option<Self>> {
+        Self::from_config_with_stats(sharing, DiscoveryStats::default())
+    }
+
+    /// Build live discovery using the process-wide stats handle owned by the
+    /// sharing manager, so per-session lookups accumulate into one snapshot.
+    pub fn from_config_with_stats(
+        sharing: &SharingConfig,
+        stats: DiscoveryStats,
+    ) -> Result<Option<Self>> {
         if !sharing.enabled {
             return Ok(None);
         }
-        let stats = DiscoveryStats::default();
         let seed = HickorySeedResolver::from_config(&sharing.discovery.dns_seed)?;
         let pipeline = DiscoveryPipeline::new(
             seed,
@@ -1074,6 +1082,110 @@ mod tests {
             .await;
         assert_eq!(announce_stats.snapshot().announce_allowed, 1);
         assert_eq!(announce_stats.snapshot().announce_refused, 0);
+    }
+
+    struct RecordingDht {
+        seen: Arc<Mutex<Vec<AnnounceInput>>>,
+    }
+
+    #[async_trait]
+    impl DhtSource for RecordingDht {
+        async fn discover(
+            &self,
+            _sharing: &SharingConfig,
+            _seed_endpoints: &[Endpoint],
+            _swarm_key: &[u8; 20],
+            announce: AnnounceInput,
+        ) -> Result<DhtLookupResult> {
+            self.seen.lock().unwrap().push(announce);
+            Ok(DhtLookupResult {
+                endpoints: Vec::new(),
+                announced: announce.announce_port().is_some(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn announce_fixture_passes_input_only_when_every_gate_allows() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stats = DiscoveryStats::default();
+        let pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(log(), Ipv4Addr::new(203, 0, 113, 79)),
+            RecordingDht { seen: seen.clone() },
+            FakePex {
+                events: log(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(stats.clone());
+        let allowed = AnnounceInput {
+            shared: true,
+            verified: true,
+            mode_allows: true,
+            local_port: 6881,
+        };
+        pipeline
+            .converge_at(
+                &sharing_with(false, true),
+                &[20u8; 20],
+                allowed,
+                Instant::now(),
+            )
+            .await;
+        assert_eq!(seen.lock().unwrap().last().copied(), Some(allowed));
+        assert_eq!(stats.snapshot().announce_allowed, 1);
+        assert_eq!(stats.snapshot().announce_refused, 0);
+
+        let refused_seen = Arc::new(Mutex::new(Vec::new()));
+        let refused_stats = DiscoveryStats::default();
+        let refused_pipeline = DiscoveryPipeline::new(
+            FakeSeed::new(log(), Ipv4Addr::new(203, 0, 113, 80)),
+            RecordingDht {
+                seen: refused_seen.clone(),
+            },
+            FakePex {
+                events: log(),
+                endpoints: Vec::new(),
+            },
+        )
+        .with_stats(refused_stats.clone());
+        let refused_cases = [
+            AnnounceInput::lookup(),
+            AnnounceInput {
+                shared: false,
+                ..allowed
+            },
+            AnnounceInput {
+                verified: false,
+                ..allowed
+            },
+            AnnounceInput {
+                mode_allows: false,
+                ..allowed
+            },
+            AnnounceInput {
+                local_port: 0,
+                ..allowed
+            },
+        ];
+        for input in refused_cases {
+            refused_pipeline
+                .converge_at(
+                    &sharing_with(false, true),
+                    &[21u8; 20],
+                    input,
+                    Instant::now(),
+                )
+                .await;
+        }
+        let recorded = refused_seen.lock().unwrap();
+        assert_eq!(recorded.len(), refused_cases.len());
+        assert!(recorded.iter().all(|input| input.announce_port().is_none()));
+        assert_eq!(refused_stats.snapshot().announce_allowed, 0);
+        assert_eq!(
+            refused_stats.snapshot().announce_refused,
+            refused_cases.len() as u64
+        );
     }
 
     #[tokio::test]

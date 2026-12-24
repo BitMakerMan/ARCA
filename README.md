@@ -10,9 +10,12 @@
 > before relying on an instance.
 >
 > **P2P sharing is experimental.** The sharing code is in the tree and is off
-> by default, but it has not passed the Trust-layer review. Do not enable it
-> until further notice; the local catalog, downloads and HTTP file serving do
-> not require it.
+> by default. The Trust layer (content roots, RSA-4096-signed locks, `.arcalink`,
+> trust policy, verification before use and quarantine) and the explicit
+> `lan_trusted` trusted static/private LAN pilot are implemented, but `strict`
+> and wide/untrusted-peer support remain closed pending the named gates in
+> [`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md). The
+> local catalog, downloads and HTTP file serving do not require sharing.
 
 **An offline archive for AI models, datasets, and git repositories.**
 
@@ -587,7 +590,11 @@ The compatible routes and their exact behavior are documented in
 - **Runner and admin tokens are separate.** If both are enabled, admin requests
   need both credentials. See [docs/API.md](docs/API.md).
 - **Arca serves plain HTTP.** There is no built-in TLS. Do not expose it to the
-  Internet without a TLS-terminating reverse proxy and authentication.
+  Internet without a TLS-terminating reverse proxy and authentication. The HTTP
+  server defaults to loopback (`127.0.0.1:8080`); any non-loopback sharing or
+  wide exposure requires the reverse-proxy/firewall contract in
+  [docs/SHARING.md](docs/SHARING.md#exposure-and-reverse-proxyfirewall-contract),
+  with the admin plane kept off untrusted networks.
 - **Licenses still apply.** Model licenses, dataset terms, and gated-repository
   rules remain in force on a LAN. Arca does not bypass gating. Sharing blocks
   items marked non-redistributable, blocks gated/conditional/undeclared items
@@ -600,9 +607,34 @@ The compatible routes and their exact behavior are documented in
 - **The LLM cannot write the archive.** It produces proposals; code validates
   them and a human approves them.
 - **Sharing is opt-in and off by default.** Enabling it is a per-item operator
-  action; no listener or discovery traffic starts otherwise. Sharing with
-  untrusted peers is not supported until the Trust layer in
-  [RELEASE.md](RELEASE.md) is complete.
+  action; no listener or discovery traffic starts otherwise. The launch gate
+  stays closed under the default `trust.mode = "local_only"` (wide mode and
+  public DNS-seed/DHT discovery are rejected; static/private peers are the
+  pilot path). The trust layer enforces RSA-4096 RSA-PSS/SHA-256 publisher
+  signatures, content roots, trust policy, verification before use, quarantine
+  and key lifecycle; per-item trust status (`unsigned`, `unverified`,
+  `verified`, `revoked`, `retired`, `tampered`, `quarantined`) is surfaced in
+  the CLI, item API, admin trust view and UI. The staged gate decision opens
+  `lan_trusted` for explicit trusted static/private LAN pilots; `strict` and
+  wide/untrusted-peer support remain closed pending the named gates (including
+  a production seed/operator service) in
+  [`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md).
+  Sharing has process-wide connection/rate bounds, counts-only discovery
+  metrics on the admin plane, and session-gated DHT announce (seed sessions
+  only, trusted/verified items, explicit `wide` + `strict`, effective listener
+  port, bounded cooldown); the seed operator readiness contract is documented
+  without shipping a seed server. See [RELEASE.md](RELEASE.md) for the full
+  phase status and residual release conditions.
+- **What is signed, and what is not.** Publisher signatures cover the canonical
+  lock payload (item id, repo, commit, requested revision, total bytes, content
+  root, file list/hashes and `signed_at`) in the separate
+  `00_meta/trust/items/<id>.json` sidecar, and the `.arcalink` descriptor
+  envelope. The item target path and publisher display name are intentionally
+  excluded; the manifest, `arca.toml`, SHA-256 hashes alone, archive bytes and
+  release binaries are not publisher-signed. Release assets carry SHA-256
+  checksums but no maintainer signature. A signature proves provenance from a
+  trusted key, not that content is safe to load or legally redistributable; no
+  external security audit is claimed.
 
 ## Build from source
 
@@ -730,11 +762,15 @@ Not implemented yet:
 5. A Windows service installer and Docker images. The Windows path is
    portable-only; the Linux/Raspberry Pi systemd packaging is included in this
    release. See [packaging/windows/README.md](packaging/windows/README.md).
-7. The Trust layer: content roots, Ed25519-signed locks, a `.arcalink`
-   descriptor, trust policy, verification before use and quarantine.
+7. The Trust layer: content roots, RSA-4096 RSA-PSS/SHA-256 signed locks, a
+   `.arcalink` descriptor, trust policy, verification before use, quarantine and
+   key lifecycle. Implemented and gated by the trust-layer release gate; see
+   [`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md).
 8. A supported public sharing plane. The sharing runtime exists and is opt-in,
-   per-item and disabled by default, but it is not release-supported for
-   untrusted peers until the Trust layer is complete.
+   per-item and disabled by default; only the explicit `lan_trusted` trusted
+   static/private LAN pilot is opened by the staged gate, and strict/wide
+   untrusted-peer support remains closed pending the named gates in the release
+   report.
 
 New items continue to come from Hugging Face, local imports, and adopted
 archives. Sharing is an additional source, never the only one.

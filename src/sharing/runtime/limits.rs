@@ -8,6 +8,8 @@ pub struct RuntimeLimits {
     pub max_sessions: usize,
     pub max_connections: usize,
     pub upload_slots: usize,
+    pub global_max_connections: usize,
+    pub global_connection_rate_per_sec: u64,
     pub download_rate_bytes: Option<u64>,
     pub upload_rate_bytes: Option<u64>,
     pub disk_budget_bytes: Option<u64>,
@@ -21,6 +23,8 @@ impl Default for RuntimeLimits {
             max_sessions: 4,
             max_connections: 64,
             upload_slots: 8,
+            global_max_connections: 128,
+            global_connection_rate_per_sec: 64,
             download_rate_bytes: None,
             upload_rate_bytes: None,
             disk_budget_bytes: None,
@@ -41,6 +45,14 @@ impl RuntimeLimits {
 
     pub fn upload_slots(&self) -> usize {
         self.upload_slots.max(1)
+    }
+
+    pub fn global_max_connections(&self) -> usize {
+        self.global_max_connections.max(1)
+    }
+
+    pub fn global_connection_rate_per_sec(&self) -> u64 {
+        self.global_connection_rate_per_sec.max(1)
     }
 
     pub fn tick_interval(&self) -> Duration {

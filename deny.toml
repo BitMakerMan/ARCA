@@ -12,15 +12,31 @@ targets = []
 [advisories]
 version = 2
 yanked = "deny"
+# Trie of RustSec findings from trust-layer Session 005 (cargo-audit 0.23.0,
+# advisory-db 1691 advisories, 2026-12-24). RUSTSEC-2023-0071 (rsa Marvin
+# Attack) was fixed by upgrading rsa 0.9.10 -> 0.10.0; the two entries below
+# remain as time-boxed accepted risks.
 ignore = [
-    # librqbit-utp 0.7.0 uses `SharedRb<Heap<u8>>`; the advisory only bites when
-    # a consumed element's Drop panics, and u8's Drop cannot panic. The real fix
-    # is librqbit-utp with ringbuf >= 0.5.2: verified locally to compile with
-    # ringbuf 0.5.3, so remove this ignore once a fixed release is available.
-    { id = "RUSTSEC-2026-0293", reason = "ringbuf is used with u8 elements, whose Drop cannot panic; fixed upstream by the ringbuf 0.5 bump" },
-    # Pre-existing direct dependency of arcad and librqbit-dht, unrelated to the
-    # sharing stack. No safe upgrade exists today; track a move to jiff/time.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained advisory predates the sharing stack; migration tracked separately" },
+    # Owner role: security review. librqbit-utp 0.7.0 (latest) depends on
+    # ringbuf ^0.4.7 and uses SharedRb<Heap<u8>>; the advisory only triggers
+    # when a consumed element's Drop panics, and u8's Drop cannot panic.
+    # Evidence: cargo-audit RUSTSEC-2026-0293 (2026-12-24), cargo tree -i
+    # ringbuf showing ringbuf 0.4.8 -> librqbit-utp 0.7.0; no fixed
+    # librqbit-utp release is available. Recheck before expiry.
+    {
+        id = "RUSTSEC-2026-0293",
+        reason = "owner=security-review; evidence=cargo-audit 2026-12-24 + cargo tree -i ringbuf; ringbuf 0.4.8 via librqbit-utp 0.7.0 uses u8 elements whose Drop cannot panic; no fixed librqbit-utp release",
+        expiry = "2027-03-24",
+    },
+    # Owner role: security review. Pre-existing direct dependency of arcad and
+    # librqbit-dht, unrelated to the sharing stack. Unmaintained warning with
+    # no fixed release; migration to jiff/time is tracked separately.
+    # Evidence: cargo-audit RUSTSEC-2026-0543 (2026-12-24).
+    {
+        id = "RUSTSEC-2026-0543",
+        reason = "owner=security-review; evidence=cargo-audit 2026-12-24; chrono 0.4.46 unmaintained with no fixed upgrade; pre-existing dependency unrelated to sharing stack; migrate to jiff/time",
+        expiry = "2027-03-24",
+    },
 ]
 
 [licenses]

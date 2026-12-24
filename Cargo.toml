@@ -13,12 +13,13 @@ categories = ["command-line-utilities"]
 anyhow = "1"
 async-trait = "0.1.92"
 axum = "0.8"
+base64 = "0.22"
 bencode = { package = "librqbit-bencode", version = "9.1" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
 futures = "0.3"
-getrandom = "0.4"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 globset = "0.4"
 hickory-resolver = "0.26"
 librqbit-dht = "9.1"
@@ -26,6 +27,7 @@ librqbit-utp = "0.7"
 urtorrent-mse = "=0.14.4"
 urtorrent-profile = "=0.14.4"
 percent-encoding = "2"
+rsa = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
@@ -43,6 +45,9 @@ serde_bencode = "0.2.5"
 semver = "1"
 hex = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.dev.package.rsa]
+opt-level = 3
 
 [profile.release]
 strip = true

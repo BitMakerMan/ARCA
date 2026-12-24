@@ -47,6 +47,7 @@ user; see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 | `plan` | Show the selected items, completion state, free space, reserve, and budget. |
 | `download` | Download Hugging Face items or Ollama bundles, or clone git items. |
 | `verify` | Check lock files for presence and size; optionally re-hash them. |
+| `trust` | Generate/export/manage publisher keys (add, list, revoke, retire), sign/re-sign items, verify trust status, inspect sidecars and `.arcalink` descriptors, recover quarantine. |
 | `info` | Show configuration, volumes, admin state, and index totals. |
 | `share` | Opt items into sharing, run foreground sessions, backfill metainfo and download from an info hash. |
 
@@ -444,17 +445,19 @@ inspect a link before adding the item.
 ## verify
 
 ```text
-arcad.exe verify [--id <ID,...>] [--volume <ID>] [--hash]
+arcad.exe verify [--id <ID,...>] [--volume <ID>] [--hash] [--trust-public-key <PATH>]
 ```
 
 Checks items against their locks. By default it verifies that every locked file
-exists and has the expected size. With `--hash`, it also recomputes SHA-256.
+exists and has the expected size. With `--hash`, it also recomputes SHA-256 and
+prints an additional trust status line for each item.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--id <ID,...>` | all | Verify only these IDs. The option can be repeated; commas are accepted. |
 | `--volume <ID>` | first volume | Volume to verify. |
 | `--hash` | off | Recompute SHA-256. This rereads every byte and is slow on large items. |
+| `--trust-public-key <PATH>` | none | Public key (SPKI DER) used for the additive trust status in `--hash` output. |
 
 Behavior:
 
@@ -462,7 +465,13 @@ Behavior:
 - Manual items without locks are skipped.
 - Git items are checked for a `.git` directory; their files are not hashed.
 - The summary reports files, bytes, and errors. Any error gives a non-zero exit
-  status.
+  status. The additive trust status line does not change integrity errors or
+  the exit status.
+- With `--hash`, the trust line reports `unsigned`, `signed`, `verified`,
+  `mismatch`, or `invalid`. `signed` means the sidecar payload matches the lock
+  and files but no public key was supplied to verify the signature;
+  `verified` requires `--trust-public-key`. The line also shows the publisher
+  key id when known and a live `checked ...` timestamp that is not persisted.
 
 Run `--hash` with downloads stopped. Size-only verification is fast and catches
 truncated or missing files; hashing detects silent corruption.
@@ -474,7 +483,201 @@ truncated or missing files; hashing detects silent corruption.
 
 .\arcad.exe --config .\config\arca.toml verify `
   --id my-model --volume archivio --hash
+
+.\arcad.exe --config .\config\arca.toml verify --id my-model --hash `
+  --trust-public-key .\keys\publisher.spki
 ```
+
+---
+
+## trust
+
+```text
+arcad.exe trust key generate --output <PRIVATE_KEY> [--public-output <SPKI>] [--force]
+arcad.exe trust key export-public --key <PRIVATE_KEY> --output <SPKI>
+arcad.exe trust key list [--keys-file <PATH>]
+arcad.exe trust key add --public-key <SPKI> --scopes <SCOPES> [--name <LABEL>] [--not-after <RFC3339>] [--keys-file <PATH>]
+arcad.exe trust key revoke <KEY_ID> --reason <REASON> [--effective <RFC3339>] [--keys-file <PATH>]
+arcad.exe trust key retire <KEY_ID> [--effective <RFC3339>] [--keys-file <PATH>]
+arcad.exe trust sign <ID> --key <PRIVATE_KEY> [--volume <ID>] [--name <LABEL>] [--signed-at <RFC3339>]
+arcad.exe trust verify <ID> [--public-key <SPKI>] [--volume <ID>]
+arcad.exe trust inspect <ID> [--volume <ID>]
+arcad.exe trust arcalink create <ID> --key <PRIVATE_KEY> --output <FILE> [--volume <ID>] [--name <LABEL>] [--signed-at <RFC3339>]
+arcad.exe trust arcalink verify <FILE> --public-key <SPKI> [--id <ID>] [--volume <ID>]
+arcad.exe trust arcalink inspect <FILE>
+arcad.exe trust quarantine list
+arcad.exe trust recover <ID> [--restore]
+```
+
+Publisher keys are RSA-4096 keys; signatures use RSA-PSS/SHA-256. The key id is
+`rsa4096:<hex SHA-256 of the SPKI DER public key>`. Private keys are PKCS#8 PEM
+files written with mode `0600` on Unix by `key generate`. Never place a private
+key in an archive, config backup, log or repository. `trust key generate` /
+`export-public` and `trust arcalink inspect/verify` without `--id` do not need a
+configuration file; `trust key list/add/revoke/retire` use the configured keys
+file or an explicit `--keys-file`.
+
+`trust key list/add/revoke/retire` manage `config/trust-keys.toml` (or the
+`--keys-file` path). Writes are atomic and public-only: the file is validated
+before and after mutation, existing records are preserved, malformed or
+private-key-containing content is rejected without rewriting the file, and no
+private key is ever written. `--keys-file` also lets an operator inspect or
+repair a keys file when the main configuration cannot load because the policy
+file is corrupt. Lifecycle changes are appended to `state/trust-audit.jsonl`
+(`key_add`, `key_revoke`, `key_retire`); signing and re-signing append `sign` /
+`resign`. With a valid configuration the audit goes to the configured state
+directory; with only `--keys-file` it uses `<config-dir>/state`.
+
+Keys are listed with lifecycle state `active`, `scheduled_retirement`, `retired`,
+`scheduled_revocation`, or `revoked`. Multiple active keys are all accepted;
+`Overlap: yes` marks keys that currently overlap so items can be re-signed
+before the old key retires. A key with `not_after <= now` or an active
+revocation fails closed with structured reasons `retired_key` / `revoked_key`;
+future `not_after` / revocation timestamps keep the key usable until effective.
+
+`trust sign` loads the configuration and volume, verifies every item file and
+the content root against the lock, and writes the sidecar atomically to
+`00_meta/trust/items/<id>.json` on a writable volume. It never modifies the
+lock, manifest or item files, and read-only volumes refuse the write. The
+signed payload binds item id, repo, commit, requested revision, total bytes,
+content root, timestamp and file list/hashes; the target path is excluded so
+moving or restoring an item does not invalidate the signature. The optional
+publisher `--name` is informational and is not signed.
+
+| Subcommand | Behavior |
+|---|---|
+| `key generate` | Create an RSA-4096 key pair. Prints the key id and private/public paths. Public output defaults to `<output>.spki`. |
+| `key export-public` | Derive and write the SPKI DER public key from a private key. |
+| `key list` | List trusted keys and revocation-only records with lifecycle state, overlap flag, scopes, retirement time and revocation metadata. Never prints private material. |
+| `key add` | Validate an SPKI DER public key (RSA-4096), derive its key id, and add a public-only `[[keys]]` record atomically. `--scopes` accepts `seeding`, `runner`, `import`. |
+| `key revoke <KEY_ID>` | Add a `[[revoked]]` record with required `--reason` and optional `--effective` RFC3339 time (default now). |
+| `key retire <KEY_ID>` | Set the key's `not_after` retirement timestamp (default now); the key must already be in the keys file. |
+| `sign` | Verify a complete item and write its signed lock sidecar. Re-running it with a new key re-signs the sidecar atomically (audited as `resign`); the lock and item files are never changed. |
+| `verify` | Print sidecar, policy and unified per-item trust status lines for an item; verifies files/content root. A signed sidecar requires `--public-key` to reach `verified` on the sidecar line, while policy evaluation uses the configured keys file/mode. Policy denials such as `revoked_key`, `retired_key`, `quarantined` or strict-mode `unknown_key` fail closed with a structured reason even if the supplied key matches. |
+| `inspect` (alias `status`) | Show sidecar metadata, format validation, key lifecycle state and the unified per-item trust status without printing any private material. This is a metadata/policy check without re-hashing the item files; use `verify` or admin re-verify for full disk content-root verification. |
+| `arcalink create` (alias `produce`) | Build and atomically write a signed `.arcalink` JSON descriptor for a complete verified item. |
+| `arcalink verify` | Verify a local `.arcalink` signature and structure; with `--id`, also match the local item files/content root. |
+| `arcalink inspect` | Show local `.arcalink` metadata and structural validation. |
+| `quarantine list` | List persisted trust quarantine/blocked items from `state/trust-state.json`. |
+| `recover <ID>` | Explicitly clear a quarantine block (audited); `--restore` also moves the `<target>.trust-bad-*` directory back when recorded. |
+
+An `.arcalink` descriptor is portable provenance metadata. It never grants
+redistribution permission, never contains content bytes, and is ingested only
+as a local file/CLI/JSON object; Arca does not fetch descriptors over the
+network. Unknown fields in a descriptor are ignored; malformed fields,
+mismatched content root/file lists, wrong keys and bad signatures fail closed.
+Sidecar payloads contain no target path, private key material or machine-local
+paths.
+
+Trust policy is configured in `[trust]` and the versioned `trust-keys.toml`
+file (see [CONFIGURATION.md](CONFIGURATION.md#trust)). With the default
+`mode = "local_only"`, legacy unsigned local/static flows and serving remain
+compatible. `lan_trusted` and `strict` require a trusted signature at seeding
+start, completed swarm download publication, import/update, runner install and
+public serving; unsigned/untrusted items are hidden on public routes in those
+modes while admin endpoints still see them. Quarantined/revoked items are
+blocked in every mode and public routes return `404`. Failed verification is
+recorded in `state/trust-audit.jsonl` and `state/trust-state.json`; recovery is
+only explicit (`trust recover` or admin `POST /api/admin/trust/recover`).
+`require_for_sharing` and `require_for_runner` default to `false` so a
+configuration without `[trust]` keeps working; setting either to `true` requires
+the corresponding signature even in `local_only`.
+
+Per-item trust status (`trust verify`/`inspect`, `verify --hash`, admin
+`GET /api/admin/trust` and `/api/items/{id}`) reports the unified states
+`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered` and
+`quarantined`, plus publisher key id and content root when known. `checked_at`
+is computed live for that evaluation and is not persisted; the persisted
+timestamps are the signed sidecar `signed_at` and the quarantine `blocked_at`.
+Hash integrity alone is never reported as `verified`. Admin controls
+`POST /api/admin/trust/verify` (full disk content-root check) and
+`POST /api/admin/trust/sign` (verifies files/content root and writes only the
+sidecar, never lock/manifest) mirror the CLI and append audit events; they
+never return private keys or tokens. `arcad info` prints the trust mode, key
+count, blocked count and keys-file path. The staged gate decision and accepted
+risks are recorded in
+[`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md).
+
+```powershell
+.\arcad.exe trust key generate --output .\keys\publisher.pkey
+.\arcad.exe trust sign demo --key .\keys\publisher.pkey --name "Lab publisher"
+.\arcad.exe --config .\config\arca.toml trust verify demo --public-key .\keys\publisher.pkey.spki
+.\arcad.exe --config .\config\arca.toml trust inspect demo
+.\arcad.exe --config .\config\arca.toml trust arcalink create demo `
+  --key .\keys\publisher.pkey --output .\demo.arcalink
+.\arcad.exe trust arcalink verify .\demo.arcalink `
+  --public-key .\keys\publisher.pkey.spki --id demo `
+  --config .\config\arca.toml
+```
+
+### Key lifecycle, rotation and recovery runbook
+
+The trust boundary is RSA-4096 key material and file permissions; there is no
+OS keyring, HSM or passphrase vault, and an `.arcalink` or signed sidecar
+contains only public provenance. This is not an external security audit.
+
+- **Rotation with overlap.** Generate the new key (`trust key generate`), add
+  its public key with `trust key add --public-key new.spki --scopes ...`, then
+  re-sign each item with `trust sign <id> --key new.pkey` while the old key is
+  still active. Both keys verify during the overlap window. Once every item is
+  re-signed and verified, retire the old key with
+  `trust key retire <old-key-id> --effective <RFC3339>`. Old-key signatures
+  fail closed with `retired_key` once effective.
+- **Re-sign flow.** If an item is blocked/quarantined, inspect it with
+  `trust quarantine list`, restore the directory explicitly with
+  `trust recover <id> --restore`, re-sign with the new private key, then run
+  `trust verify <id> --public-key new.spki`. `trust sign` overwrites only the
+  sidecar and is audited as `resign`; it never rewrites the lock or manifest.
+- **Lost key.** Private keys cannot be recovered. Generate a new key, add it
+  to the keys file, re-sign items that must remain trusted, and retire or
+  revoke the lost key id explicitly. Items signed by the old key remain
+  verifiable only while the old key is still trusted; there is no key-recovery
+  backdoor.
+- **Compromised key.** Revoke immediately with
+  `trust key revoke <key-id> --reason compromised [--effective <RFC3339>]`
+  (a past/absent `--effective` fails closed now; a future time schedules it).
+  Revoked signatures fail new verification with `revoked_key`, are surfaced in
+  `trust verify`/`trust inspect` and admin trust status, and are blocked or
+  quarantined at enforcement boundaries. Add a replacement key, re-sign,
+  restore only explicitly recovered items, and record the incident.
+- **Quarantine recovery.** `trust quarantine list` shows blocked items,
+  destinations and audit reasons; `trust recover <id> --restore` clears the
+  block and moves the `<target>.trust-bad-*` directory back when recorded (or
+  use admin `POST /api/admin/trust/recover`). Recovery is explicit and audited;
+  Arca never silently re-baselines or deletes the source.
+- **Backups.** Back up private keys separately with mode `0600` (Unix) or
+  equivalent OS ACLs on Windows (see CONFIGURATION.md). Never put private keys
+  in archive files, `.arcalink`, config backups, logs, metrics or git.
+  `state/trust-state.json` and `state/trust-audit.jsonl` can be backed up with
+  the configuration; losing them loses trust decisions, not archive content.
+
+```powershell
+# Overlap: add new public key, re-sign, then retire old key
+.\arcad.exe --config .\config\arca.toml trust key add `
+  --public-key .\keys\publisher-2027.spki --scopes seeding,runner,import `
+  --name "Publisher 2027" --not-after 2028-01-01T00:00:00Z
+.\arcad.exe --config .\config\arca.toml trust sign demo --key .\keys\publisher-2027.pkey
+.\arcad.exe --config .\config\arca.toml trust verify demo --public-key .\keys\publisher-2027.spki
+.\arcad.exe --config .\config\arca.toml trust key retire `
+  rsa4096:<old-key-sha256> --effective 2027-01-01T00:00:00Z
+# Compromise: revoke now (default effective), list state, recover explicitly
+.\arcad.exe --config .\config\arca.toml trust key revoke `
+  rsa4096:<compromised-key-sha256> --reason compromised
+.\arcad.exe --config .\config\arca.toml trust key list
+.\arcad.exe --config .\config\arca.toml trust quarantine list
+.\arcad.exe --config .\config\arca.toml trust recover demo --restore
+```
+
+### Runner trust behavior
+
+`arcad runner pull` loads the configuration file when one exists at the global
+`--config` path and applies its `[trust]` policy to the item's signed lock
+sidecar before writing the Ollama store. With no configuration the legacy
+`local_only` behavior is used. `lan_trusted`/`strict` refuse unsigned or
+invalid items before blob installation; the JSON/text report records the trust
+state, reason and publisher key id. Quarantined items blocked in the configured
+state directory are refused too. Verification is local and offline: the runner
+does not fetch `.arcalink` descriptors over the network.
 
 ---
 
@@ -486,7 +689,9 @@ arcad.exe info
 
 Prints the Arca version, configuration path, bind address, whether the runner
 and admin tokens are active, the state directory, each volume's path and
-status, and index totals. It does not write to the archive.
+status, index totals, and additive trust summary lines (mode, trusted key
+count, persisted trust-block count and keys-file path). It does not write to the
+archive.
 
 ```powershell
 .\arcad.exe --config .\config\arca.toml info

@@ -26,6 +26,8 @@ mod scan;
 mod server;
 mod settings;
 mod sharing;
+#[allow(dead_code, unused_imports)]
+mod trust;
 mod update;
 mod volumes;
 
@@ -89,6 +91,8 @@ enum Command {
     Share(ShareArgs),
     /// Pull an archived Ollama bundle into a local Ollama store
     Runner(RunnerArgs),
+    /// Manage publisher keys, signed locks and .arcalink descriptors
+    Trust(TrustArgs),
 }
 
 #[derive(Args)]
@@ -349,6 +353,252 @@ struct VerifyArgs {
     /// Manifest volume (default: the first configured)
     #[arg(long)]
     volume: Option<String>,
+    /// Public key (SPKI DER) used for the additive trust status
+    #[arg(long)]
+    trust_public_key: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustArgs {
+    #[command(subcommand)]
+    command: TrustCommand,
+}
+
+#[derive(Subcommand)]
+enum TrustCommand {
+    /// Generate or export publisher keys
+    Key(TrustKeyArgs),
+    /// Sign a complete verified item and write its trust sidecar
+    Sign(TrustSignArgs),
+    /// Verify the trust status of an item
+    Verify(TrustVerifyArgs),
+    /// Inspect an item's trust sidecar
+    #[command(alias = "status")]
+    Inspect(TrustInspectArgs),
+    /// Produce, verify or inspect .arcalink descriptors
+    Arcalink(TrustArcalinkArgs),
+    /// List persisted trust quarantine blocks
+    Quarantine(TrustQuarantineArgs),
+    /// Explicitly clear a trust quarantine block (optionally restoring files)
+    Recover(TrustRecoverArgs),
+}
+
+#[derive(Args)]
+struct TrustQuarantineArgs {
+    #[command(subcommand)]
+    command: TrustQuarantineCommand,
+}
+
+#[derive(Subcommand)]
+enum TrustQuarantineCommand {
+    /// List quarantined/blocked items and their audit state
+    List,
+}
+
+#[derive(Args)]
+struct TrustRecoverArgs {
+    /// Item id to recover
+    id: String,
+    /// Move the quarantined directory back to its original target
+    #[arg(long)]
+    restore: bool,
+}
+
+#[derive(Args)]
+struct TrustKeyArgs {
+    #[command(subcommand)]
+    command: TrustKeyCommand,
+}
+
+#[derive(Subcommand)]
+enum TrustKeyCommand {
+    /// Generate an RSA-4096 publisher key pair
+    Generate(TrustKeyGenerateArgs),
+    /// Export the SPKI DER public key from a private key
+    #[command(name = "export-public", alias = "export")]
+    ExportPublic(TrustKeyExportArgs),
+    /// List trusted keys, overlap, retirement and revocation state
+    List(TrustKeyListArgs),
+    /// Add a public key to the trust keys policy file
+    Add(TrustKeyAddArgs),
+    /// Add a revocation record for a publisher key
+    Revoke(TrustKeyRevokeArgs),
+    /// Schedule or record retirement of a trusted key
+    Retire(TrustKeyRetireArgs),
+}
+
+#[derive(Args)]
+struct TrustKeyListArgs {
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyAddArgs {
+    /// Publisher public key file (SPKI DER)
+    #[arg(long)]
+    public_key: PathBuf,
+    /// Comma-separated scopes: seeding, runner, import
+    #[arg(long, value_delimiter = ',', required = true)]
+    scopes: Vec<String>,
+    /// Informational publisher label
+    #[arg(long)]
+    name: Option<String>,
+    /// Optional retirement timestamp (RFC3339); the key is retired from this time
+    #[arg(long)]
+    not_after: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyRevokeArgs {
+    /// Publisher key id (rsa4096:<sha256-spki-hex>)
+    key_id: String,
+    /// Reason for the revocation (required)
+    #[arg(long)]
+    reason: String,
+    /// RFC3339 effective timestamp (default: now)
+    #[arg(long)]
+    effective: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyRetireArgs {
+    /// Publisher key id (rsa4096:<sha256-spki-hex>)
+    key_id: String,
+    /// RFC3339 retirement timestamp (default: now)
+    #[arg(long, alias = "not-after")]
+    effective: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyGenerateArgs {
+    /// Private key output path (PKCS#8 PEM, mode 0600 on Unix)
+    #[arg(long)]
+    output: PathBuf,
+    /// Public key output path (SPKI DER); default: <output>.spki
+    #[arg(long)]
+    public_output: Option<PathBuf>,
+    /// Overwrite an existing private key file
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct TrustKeyExportArgs {
+    /// Private key file (PKCS#8 PEM)
+    #[arg(long)]
+    key: PathBuf,
+    /// Public key output path (SPKI DER)
+    #[arg(long)]
+    output: PathBuf,
+}
+
+#[derive(Args)]
+struct TrustSignArgs {
+    /// Item id
+    id: String,
+    /// Publisher private key file (PKCS#8 PEM)
+    #[arg(long)]
+    key: PathBuf,
+    /// Volume ID (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+    /// Informational publisher label (not signed)
+    #[arg(long, alias = "publisher-name")]
+    name: Option<String>,
+    /// Override the signed timestamp (RFC3339)
+    #[arg(long)]
+    signed_at: Option<String>,
+}
+
+#[derive(Args)]
+struct TrustVerifyArgs {
+    /// Item id
+    id: String,
+    /// Publisher public key file (SPKI DER)
+    #[arg(long)]
+    public_key: Option<PathBuf>,
+    /// Volume ID (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+}
+
+#[derive(Args)]
+struct TrustInspectArgs {
+    /// Item id
+    id: String,
+    /// Volume ID (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+}
+
+#[derive(Args)]
+struct TrustArcalinkArgs {
+    #[command(subcommand)]
+    command: TrustArcalinkCommand,
+}
+
+#[derive(Subcommand)]
+enum TrustArcalinkCommand {
+    /// Produce a signed .arcalink descriptor for a complete verified item
+    #[command(alias = "produce")]
+    Create(TrustArcalinkCreateArgs),
+    /// Verify a local .arcalink descriptor
+    Verify(TrustArcalinkVerifyArgs),
+    /// Inspect a local .arcalink descriptor
+    Inspect(TrustArcalinkInspectArgs),
+}
+
+#[derive(Args)]
+struct TrustArcalinkCreateArgs {
+    /// Item id
+    id: String,
+    /// Publisher private key file (PKCS#8 PEM)
+    #[arg(long)]
+    key: PathBuf,
+    /// Output .arcalink JSON path
+    #[arg(long)]
+    output: PathBuf,
+    /// Volume ID (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+    /// Informational publisher label (not signed)
+    #[arg(long, alias = "publisher-name")]
+    name: Option<String>,
+    /// Override the signed timestamp (RFC3339)
+    #[arg(long)]
+    signed_at: Option<String>,
+}
+
+#[derive(Args)]
+struct TrustArcalinkVerifyArgs {
+    /// Local .arcalink JSON file
+    file: PathBuf,
+    /// Publisher public key file (SPKI DER)
+    #[arg(long)]
+    public_key: PathBuf,
+    /// Also match this local item id and its files
+    #[arg(long)]
+    id: Option<String>,
+    /// Volume ID used with --id (default: the first configured)
+    #[arg(long)]
+    volume: Option<String>,
+}
+
+#[derive(Args)]
+struct TrustArcalinkInspectArgs {
+    /// Local .arcalink JSON file
+    file: PathBuf,
 }
 
 #[cfg(windows)]
@@ -397,11 +647,17 @@ async fn run() -> Result<()> {
             .unwrap_or_else(|| PathBuf::from("."));
         cli.config = base.join("config").join("arca.toml");
     }
+    if matches!(cli.command, Some(Command::Trust(_))) {
+        let Some(Command::Trust(args)) = cli.command.take() else {
+            unreachable!()
+        };
+        return cmd_trust(&cli, &args);
+    }
     match &cli.command {
         Some(Command::Init(args)) => return cmd_init(&cli, args),
         Some(Command::Adopt(args)) => return cmd_adopt(&cli.config, args),
         Some(Command::Import(args)) => return cmd_import(&cli.config, args),
-        Some(Command::Runner(args)) => return cmd_runner(args).await,
+        Some(Command::Runner(args)) => return cmd_runner(args, &cli.config).await,
         _ => {}
     }
     if !cli.config.exists() {
@@ -440,6 +696,7 @@ async fn run() -> Result<()> {
         Some(Command::Info) => cmd_info(&config, &cli.config),
         Some(Command::Share(args)) => cmd_share(&config, args).await,
         Some(Command::Runner(_)) => unreachable!(),
+        Some(Command::Trust(_)) => unreachable!(),
         Some(Command::Serve(args)) => cmd_serve(config, &cli.config, args, false).await,
     }
 }
@@ -572,7 +829,15 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_runner(args: &RunnerArgs) -> Result<()> {
+async fn cmd_runner(args: &RunnerArgs, config_path: &Path) -> Result<()> {
+    let trust = if config_path.exists() {
+        let config = Config::load(config_path)?;
+        let policy = trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        Some((policy, config.state_dir().to_path_buf()))
+    } else {
+        None
+    };
     match &args.command {
         RunnerCommand::Pull(pull) => {
             let report = runner::pull(&runner::PullOptions {
@@ -584,6 +849,8 @@ async fn cmd_runner(args: &RunnerArgs) -> Result<()> {
                 token: pull.token.clone(),
                 verify: pull.verify,
                 dry_run: pull.dry_run,
+                trust_policy: trust.as_ref().map(|(policy, _)| policy.clone()),
+                trust_state_dir: trust.as_ref().map(|(_, state_dir)| state_dir.clone()),
             })
             .await?;
             if pull.json {
@@ -926,6 +1193,21 @@ fn cmd_info(config: &Config, config_path: &Path) -> Result<()> {
         index.complete_count(),
         human_bytes(index.total_bytes_complete())
     );
+    match trust::TrustPolicy::from_config(config) {
+        Ok(policy) => {
+            let blocked = trust::TrustStore::load(config.state_dir())
+                .map(|store| store.len())
+                .unwrap_or(0);
+            println!(
+                "Trust: mode={} keys={} blocked={} keys_file={}",
+                policy.mode().as_str(),
+                policy.keys().len(),
+                blocked,
+                policy.keys_file().display()
+            );
+        }
+        Err(error) => println!("Trust: invalid ({error})"),
+    }
     Ok(())
 }
 
@@ -1278,8 +1560,591 @@ fn print_sharing_status(status: &crate::sharing::manager::SharingStatus) {
     );
 }
 
+fn load_trust_config(cli: &Cli) -> Result<Config> {
+    if !cli.config.exists() {
+        let result = init::init(&init::InitOptions {
+            config_path: cli.config.clone(),
+            data_dir: cli.data_dir.clone(),
+            name: "Arca".to_string(),
+            force: false,
+        })?;
+        print_init(&result);
+        println!("First start complete: Arca is empty and ready.");
+    }
+    Config::load(&cli.config)
+}
+
+fn trust_volume_and_lock(
+    config: &Config,
+    volume: Option<&str>,
+    id: &str,
+) -> Result<(String, PathBuf, crate::archive::Lock)> {
+    let (volume_id, root) = engine::volume_root(config, volume)?;
+    let lock = crate::archive::Lock::load(&root, id)?
+        .ok_or_else(|| anyhow::anyhow!("item {id} has no lock (not complete)"))?;
+    Ok((volume_id, root, lock))
+}
+
+fn load_trust_public_key(path: &Path) -> Result<trust::PublicKey> {
+    trust::PublicKey::load_spki_der_file(path).map_err(Into::into)
+}
+
+fn print_trust_status(status: &trust::TrustStatus) {
+    println!("Item: {}", status.item_id);
+    println!("Trust: {}", status.state);
+    if let Some(key_id) = &status.key_id {
+        println!("Key id: {key_id}");
+    }
+    if let Some(content_root) = &status.content_root {
+        println!("Content root: {content_root}");
+    }
+    if let Some(signed_at) = &status.signed_at {
+        println!("Signed at: {signed_at}");
+    }
+    if let Some(detail) = &status.detail {
+        println!("Detail: {detail}");
+    }
+}
+
+fn print_item_trust_status(status: &trust::ItemTrustStatus) {
+    println!(
+        "Item trust state: {} (verified: {}, allowed: {}, blocked: {})",
+        status.state, status.verified, status.allowed, status.blocked
+    );
+    println!(
+        "Policy: {} (mode: {}, scope: {})",
+        status.reason.as_str(),
+        status.mode.as_str(),
+        status.scope.as_str()
+    );
+    if let Some(key_id) = &status.key_id {
+        println!("Publisher key id: {key_id}");
+    }
+    if let Some(content_root) = &status.content_root {
+        println!("Content root: {content_root}");
+    }
+    if let Some(signed_at) = &status.signed_at {
+        println!("Signed at: {signed_at}");
+    }
+    println!(
+        "Checked at: {} (source: {})",
+        status.checked_at, status.checked_at_source
+    );
+    if let Some(blocked_at) = &status.blocked_at {
+        println!("Blocked at: {blocked_at}");
+    }
+    if let Some(detail) = &status.detail {
+        println!("Policy detail: {detail}");
+    }
+}
+
+fn trust_checked_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn evaluate_item_status(
+    config: &Config,
+    root: &Path,
+    lock: &crate::archive::Lock,
+    verify_disk: bool,
+) -> Result<trust::ItemTrustStatus> {
+    Ok(trust::evaluate_item_status_for_config(
+        config,
+        Some(root),
+        Some(lock),
+        None,
+        &lock.id,
+        trust::TrustScope::Serving,
+        verify_disk,
+    ))
+}
+
+fn cmd_trust(cli: &Cli, args: &TrustArgs) -> Result<()> {
+    match &args.command {
+        TrustCommand::Key(args) => cmd_trust_key(cli, args),
+        TrustCommand::Sign(args) => cmd_trust_sign(cli, args),
+        TrustCommand::Verify(args) => cmd_trust_verify(cli, args),
+        TrustCommand::Inspect(args) => cmd_trust_inspect(cli, args),
+        TrustCommand::Arcalink(args) => cmd_trust_arcalink(cli, &args.command),
+        TrustCommand::Quarantine(args) => cmd_trust_quarantine(cli, &args.command),
+        TrustCommand::Recover(args) => cmd_trust_recover(cli, args),
+    }
+}
+
+fn cmd_trust_quarantine(cli: &Cli, command: &TrustQuarantineCommand) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    match command {
+        TrustQuarantineCommand::List => {
+            let store = trust::TrustStore::load(config.state_dir())?;
+            if store.is_empty() {
+                println!("No quarantined or blocked items.");
+                return Ok(());
+            }
+            for entry in store.entries() {
+                println!("Item: {}", entry.item_id);
+                println!("  Reason: {}", entry.reason);
+                if let Some(key_id) = &entry.key_id {
+                    println!("  Key id: {key_id}");
+                }
+                if let Some(root) = &entry.content_root {
+                    println!("  Content root: {root}");
+                }
+                println!("  Blocked at: {}", entry.recorded_at);
+                if let Some(destination) = &entry.destination {
+                    println!("  Quarantine path: {destination}");
+                } else if let Some(target) = &entry.target {
+                    println!("  Target left in place: {target}");
+                }
+                if let Some(detail) = &entry.detail {
+                    println!("  Detail: {detail}");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_trust_recover(cli: &Cli, args: &TrustRecoverArgs) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    match trust::recover_item(config.state_dir(), &args.id, args.restore)? {
+        Some(entry) => {
+            println!("Recovered item: {}", entry.item_id);
+            if args.restore {
+                println!("Restore requested from: {:?}", entry.destination);
+            }
+            Ok(())
+        }
+        None => bail!("item {} is not blocked by trust quarantine", args.id),
+    }
+}
+
+fn cmd_trust_key(cli: &Cli, args: &TrustKeyArgs) -> Result<()> {
+    match &args.command {
+        TrustKeyCommand::Generate(args) => {
+            if args.output.exists() && !args.force {
+                bail!(
+                    "private key already exists: {} (use --force to overwrite)",
+                    args.output.display()
+                );
+            }
+            let public_path = args.public_output.clone().unwrap_or_else(|| {
+                let mut value = args.output.as_os_str().to_os_string();
+                value.push(".spki");
+                PathBuf::from(value)
+            });
+            if public_path == args.output {
+                bail!("public key path must differ from the private key path");
+            }
+            let key = trust::SigningKey::generate()?;
+            key.write_private_key_file(&args.output)?;
+            if let Some(parent) = public_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            key.public_key().write_spki_der_file(&public_path)?;
+            println!("Key id: {}", key.key_id());
+            println!(
+                "Private key: {} (PKCS#8 PEM, mode 0600 on Unix)",
+                args.output.display()
+            );
+            println!("Public key (SPKI DER): {}", public_path.display());
+            println!("Keep the private key outside every archive, backup, log and repository.");
+            Ok(())
+        }
+        TrustKeyCommand::ExportPublic(args) => {
+            let key = trust::SigningKey::load_pkcs8_pem_file(&args.key)?;
+            if let Some(parent) = args.output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            key.public_key().write_spki_der_file(&args.output)?;
+            println!("Key id: {}", key.key_id());
+            println!("Public key (SPKI DER): {}", args.output.display());
+            Ok(())
+        }
+        TrustKeyCommand::List(args) => cmd_trust_key_list(cli, args),
+        TrustKeyCommand::Add(args) => cmd_trust_key_add(cli, args),
+        TrustKeyCommand::Revoke(args) => cmd_trust_key_revoke(cli, args),
+        TrustKeyCommand::Retire(args) => cmd_trust_key_retire(cli, args),
+    }
+}
+
+fn trust_key_management_paths(cli: &Cli, keys_file: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    match Config::load(&cli.config) {
+        Ok(config) => Ok((
+            keys_file
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| config.trust.keys_file.clone()),
+            config.state_dir().to_path_buf(),
+        )),
+        Err(error) => match keys_file {
+            Some(path) => {
+                let state_dir = cli
+                    .config
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("state");
+                Ok((path.to_path_buf(), state_dir))
+            }
+            None => Err(error.context(
+                "cannot load configuration to resolve trust key paths; pass --keys-file to manage a keys file directly",
+            )),
+        },
+    }
+}
+
+fn print_key_lifecycle_entry(entry: &trust::KeyLifecycleEntry) {
+    println!("Key: {}", entry.key_id);
+    println!("  State: {}", entry.state.as_str());
+    println!("  Active: {}", if entry.active { "yes" } else { "no" });
+    println!("  Overlap: {}", if entry.overlap { "yes" } else { "no" });
+    if let Some(name) = &entry.name {
+        println!("  Name: {name}");
+    }
+    if !entry.scopes.is_empty() {
+        println!("  Scopes: {}", entry.scopes.join(", "));
+    }
+    if let Some(not_after) = &entry.not_after {
+        println!("  Retires at: {not_after}");
+    }
+    if let Some(effective) = &entry.revocation_effective {
+        println!("  Revoked effective: {effective}");
+    }
+    if let Some(reason) = &entry.revocation_reason {
+        println!("  Revocation reason: {reason}");
+    }
+}
+
+fn cmd_trust_key_list(cli: &Cli, args: &TrustKeyListArgs) -> Result<()> {
+    let (keys_file, _) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entries = trust::list_keys(&keys_file, chrono::Utc::now())
+        .map_err(|error| anyhow::anyhow!("cannot read trust keys file: {error}"))?;
+    if entries.is_empty() {
+        println!("No trusted keys in {}.", keys_file.display());
+        return Ok(());
+    }
+    println!("Trust keys file: {}", keys_file.display());
+    for entry in &entries {
+        print_key_lifecycle_entry(entry);
+    }
+    Ok(())
+}
+
+fn cmd_trust_key_add(cli: &Cli, args: &TrustKeyAddArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let public_key = trust::PublicKey::load_spki_der_file(&args.public_key)
+        .map_err(|error| anyhow::anyhow!("cannot load public key: {error}"))?;
+    let mut scopes = Vec::new();
+    for raw in &args.scopes {
+        let scope = trust::TrustScope::parse_policy_scope(raw).ok_or_else(|| {
+            anyhow::anyhow!("invalid scope {raw:?} (allowed: seeding, runner, import)")
+        })?;
+        scopes.push(scope);
+    }
+    let entry = trust::add_key(
+        &keys_file,
+        &public_key,
+        args.name.as_deref(),
+        &scopes,
+        args.not_after.as_deref(),
+    )
+    .map_err(|error| anyhow::anyhow!("cannot add public key: {error}"))?;
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_add",
+        None,
+        Some(&entry.key_id),
+        "key_added",
+        None,
+        Some(&format!(
+            "scopes={:?} not_after={:?} name={:?}",
+            entry.scopes, entry.not_after, entry.name
+        )),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
+}
+
+fn cmd_trust_key_revoke(cli: &Cli, args: &TrustKeyRevokeArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entry = trust::revoke_key(
+        &keys_file,
+        &args.key_id,
+        args.effective.as_deref(),
+        &args.reason,
+    )
+    .map_err(|error| anyhow::anyhow!("cannot revoke key: {error}"))?;
+    let detail = entry
+        .revocation_effective
+        .as_deref()
+        .map(|effective| format!("effective {effective}"));
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_revoke",
+        None,
+        Some(&entry.key_id),
+        &args.reason,
+        None,
+        detail.as_deref(),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
+}
+
+fn cmd_trust_key_retire(cli: &Cli, args: &TrustKeyRetireArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entry = trust::retire_key(&keys_file, &args.key_id, args.effective.as_deref())
+        .map_err(|error| anyhow::anyhow!("cannot retire key: {error}"))?;
+    let detail = entry
+        .not_after
+        .as_deref()
+        .map(|when| format!("retired at {when}"));
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_retire",
+        None,
+        Some(&entry.key_id),
+        "retired",
+        None,
+        detail.as_deref(),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
+}
+
+fn cmd_trust_sign(cli: &Cli, args: &TrustSignArgs) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    let (volume_id, root, lock) = trust_volume_and_lock(&config, args.volume.as_deref(), &args.id)?;
+    let writable = config
+        .volume(&volume_id)
+        .map(|volume| !volume.read_only)
+        .unwrap_or(false);
+    if !writable {
+        bail!("volume {volume_id} is read-only: refusing to write a trust sidecar");
+    }
+    let key = trust::SigningKey::load_pkcs8_pem_file(&args.key)?;
+    let signed_at = args.signed_at.clone().unwrap_or_else(trust::signed_at_now);
+    let replacing = trust::read_lock_sidecar(&root, &lock.id)
+        .ok()
+        .flatten()
+        .is_some();
+    let (sidecar, path) = trust::sign_item(
+        &root,
+        writable,
+        &lock,
+        &key,
+        args.name.as_deref(),
+        &signed_at,
+    )?;
+    trust::append_lifecycle_audit(
+        config.state_dir(),
+        if replacing { "resign" } else { "sign" },
+        Some(&sidecar.item_id),
+        Some(&sidecar.publisher.key_id),
+        "signed",
+        Some(&sidecar.content_root),
+        Some(if replacing {
+            "re-signed item with a new signature"
+        } else {
+            "signed item"
+        }),
+    )?;
+    println!("Item: {}", sidecar.item_id);
+    println!("Key id: {}", sidecar.publisher.key_id);
+    println!("Content root: {}", sidecar.content_root);
+    println!("Sidecar: {}", path.display());
+    Ok(())
+}
+
+fn cmd_trust_verify(cli: &Cli, args: &TrustVerifyArgs) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    let (_, root, lock) = trust_volume_and_lock(&config, args.volume.as_deref(), &args.id)?;
+    let public_key = args
+        .public_key
+        .as_deref()
+        .map(load_trust_public_key)
+        .transpose()?;
+    let status = trust::lock_trust_status(&root, &lock, public_key.as_ref())?;
+    print_trust_status(&status);
+    let item_status = evaluate_item_status(&config, &root, &lock, true)?;
+    print_item_trust_status(&item_status);
+    if item_status.blocked || (item_status.mode.requires_signatures() && !item_status.allowed) {
+        bail!(
+            "trust policy denied item {}: {}{}",
+            lock.id,
+            item_status.reason.as_str(),
+            item_status
+                .detail
+                .as_deref()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default()
+        );
+    }
+    match status.state {
+        trust::TrustState::Unsigned | trust::TrustState::Verified => Ok(()),
+        trust::TrustState::Signed => {
+            bail!("signed sidecar was not cryptographically verified: pass --public-key")
+        }
+        trust::TrustState::Mismatch | trust::TrustState::Invalid => bail!(
+            "trust verification failed: {}",
+            status
+                .detail
+                .as_deref()
+                .unwrap_or("trust status is not verified")
+        ),
+    }
+}
+
+fn cmd_trust_inspect(cli: &Cli, args: &TrustInspectArgs) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    let (_, root, lock) = trust_volume_and_lock(&config, args.volume.as_deref(), &args.id)?;
+    let path = trust::lock_sidecar_path(&root, &lock.id)?;
+    println!("Item: {}", lock.id);
+    println!("Sidecar: {}", path.display());
+    match trust::read_lock_sidecar(&root, &lock.id)? {
+        None => {
+            println!("Trust: unsigned");
+            println!("Sidecar present: no");
+        }
+        Some(sidecar) => {
+            println!("Trust: signed");
+            println!("Sidecar present: yes");
+            println!("Schema: {}", sidecar.schema);
+            println!("Algorithm: {}", sidecar.algorithm);
+            println!("Publisher key id: {}", sidecar.publisher.key_id);
+            if let Some(name) = &sidecar.publisher.name {
+                println!("Publisher name: {name}");
+            }
+            println!("Content root: {}", sidecar.content_root);
+            println!("Signed at: {}", sidecar.payload.signed_at);
+            println!("Repo: {}", sidecar.payload.repo);
+            println!("Commit: {}", sidecar.payload.commit);
+            println!("Revision requested: {}", sidecar.payload.revision_requested);
+            println!("Total bytes: {}", sidecar.payload.total_bytes);
+            println!("Files: {}", sidecar.payload.files.len());
+            match trust::sidecar::validate_lock_sidecar_format(&sidecar) {
+                Ok(_) => println!("Format: ok"),
+                Err(error) => println!("Format: invalid ({error})"),
+            }
+            if let Ok(policy) = trust::TrustPolicy::from_config(&config) {
+                if let Some(state) = policy
+                    .keys()
+                    .key_state(&sidecar.publisher.key_id, chrono::Utc::now())
+                {
+                    println!("Key state: {}", state.as_str());
+                } else {
+                    println!("Key state: unknown");
+                }
+            }
+        }
+    }
+    let item_status = evaluate_item_status(&config, &root, &lock, false)?;
+    print_item_trust_status(&item_status);
+    Ok(())
+}
+
+fn cmd_trust_arcalink(cli: &Cli, command: &TrustArcalinkCommand) -> Result<()> {
+    match command {
+        TrustArcalinkCommand::Create(args) => {
+            let config = load_trust_config(cli)?;
+            let (_, root, lock) = trust_volume_and_lock(&config, args.volume.as_deref(), &args.id)?;
+            let manifest = crate::archive::Manifest::load(&root)?;
+            let item = manifest.items.iter().find(|item| item.id == args.id);
+            let key = trust::SigningKey::load_pkcs8_pem_file(&args.key)?;
+            let signed_at = args.signed_at.clone().unwrap_or_else(trust::signed_at_now);
+            let link = trust::build_arcalink_for_item(
+                &root,
+                &lock,
+                item,
+                &key,
+                args.name.as_deref(),
+                &signed_at,
+            )?;
+            trust::write_arcalink_file(&args.output, &link)?;
+            println!("ArcLink: {}", args.output.display());
+            println!("Item: {}", link.item_id);
+            println!("Key id: {}", link.publisher.key_id);
+            println!("Content root: {}", link.content_root);
+            println!("Files: {}", link.files.len());
+            println!("License: {}", link.license);
+            println!("Gated: {}", link.gated);
+            println!("Redistributable: {}", link.redistributable);
+            println!("Note: an .arcalink is provenance metadata, not redistribution permission.");
+            Ok(())
+        }
+        TrustArcalinkCommand::Verify(args) => {
+            let link = trust::read_arcalink_file(&args.file)?;
+            let public_key = load_trust_public_key(&args.public_key)?;
+            if let Some(id) = &args.id {
+                let config = load_trust_config(cli)?;
+                let (_, root, lock) = trust_volume_and_lock(&config, args.volume.as_deref(), id)?;
+                let content_root =
+                    trust::verify_arcalink_for_item(&root, &lock, &public_key, &link)?;
+                println!("ArcLink: verified");
+                println!("Item: {}", link.item_id);
+                println!("Local match: yes");
+                println!("Key id: {}", link.publisher.key_id);
+                println!("Content root: {content_root}");
+            } else {
+                let content_root = trust::verify_arcalink(&link, &public_key)?;
+                println!("ArcLink: verified");
+                println!("Item: {}", link.item_id);
+                println!("Key id: {}", link.publisher.key_id);
+                println!("Content root: {content_root}");
+            }
+            println!("License: {}", link.license);
+            println!("Gated: {}", link.gated);
+            println!("Redistributable: {}", link.redistributable);
+            println!("Note: an .arcalink is provenance metadata, not redistribution permission.");
+            Ok(())
+        }
+        TrustArcalinkCommand::Inspect(args) => {
+            let link = trust::read_arcalink_file(&args.file)?;
+            println!("ArcLink: {}", args.file.display());
+            println!("Kind: {}", link.kind);
+            println!("Schema: {}", link.schema);
+            println!("Item: {}", link.item_id);
+            println!("Content root: {}", link.content_root);
+            println!("Publisher key id: {}", link.publisher.key_id);
+            if let Some(name) = &link.publisher.name {
+                println!("Publisher name: {name}");
+            }
+            println!("Source repo: {}", link.source.repo);
+            println!("Source revision: {}", link.source.revision);
+            println!("Source URL: {}", link.source.url);
+            println!("License: {}", link.license);
+            println!("Gated: {}", link.gated);
+            println!("Redistributable: {}", link.redistributable);
+            println!("Signed at: {}", link.signed_at);
+            println!("Algorithm: {}", link.algorithm);
+            println!("Files: {}", link.files.len());
+            match trust::arcalink::validate_arcalink(&link) {
+                Ok(_) => println!("Structure: ok"),
+                Err(error) => println!("Structure: invalid ({error})"),
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn cmd_verify(config: &Config, args: VerifyArgs) -> Result<()> {
     let report = engine::verify(config, &args.id, args.hash, args.volume.as_deref()).await?;
+    let trust_root = if args.hash {
+        Some(engine::volume_root(config, args.volume.as_deref())?.1)
+    } else {
+        None
+    };
+    let trust_key = args
+        .trust_public_key
+        .as_deref()
+        .map(load_trust_public_key)
+        .transpose()?;
     for item in &report.items {
         println!(
             "[{}] {}: {} file, {}{}",
@@ -1295,6 +2160,29 @@ async fn cmd_verify(config: &Config, args: VerifyArgs) -> Result<()> {
         );
         for error in &item.errors {
             println!("  {error}");
+        }
+        if let Some(root) = &trust_root {
+            match crate::archive::Lock::load(root, &item.id) {
+                Ok(Some(lock)) => match trust::lock_trust_status(root, &lock, trust_key.as_ref()) {
+                    Ok(status) => {
+                        let mut line = format!("  trust: {}", status.state);
+                        if let Some(key_id) = &status.key_id {
+                            line.push_str(&format!(" (key {key_id})"));
+                        }
+                        if let Some(detail) = &status.detail {
+                            line.push_str(&format!(" ({detail})"));
+                        }
+                        line.push_str(&format!(
+                            " [checked {} live, not persisted]",
+                            trust_checked_now()
+                        ));
+                        println!("{line}");
+                    }
+                    Err(error) => println!("  trust: invalid ({error})"),
+                },
+                Ok(None) => println!("  trust: unsigned"),
+                Err(error) => println!("  trust: invalid ({error})"),
+            }
         }
     }
     println!(
@@ -1565,5 +2453,235 @@ async fn shutdown_requested() {
         if let Err(err) = tokio::signal::ctrl_c().await {
             warn!("cannot register Ctrl+C: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod trust_cli_tests {
+    use super::*;
+
+    #[test]
+    fn parses_trust_commands_and_aliases() {
+        assert!(matches!(
+            Cli::try_parse_from(["arcad", "trust", "key", "generate", "--output", "key.pem"]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Generate(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "export-public",
+                "--key",
+                "key.pem",
+                "--output",
+                "key.spki"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::ExportPublic(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "sign",
+                "demo",
+                "--key",
+                "key.pem",
+                "--name",
+                "Publisher"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Sign(_)
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "verify",
+                "demo",
+                "--public-key",
+                "key.spki"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Verify(_)
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["arcad", "trust", "status", "demo"]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Inspect(_)
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "arcalink",
+                "produce",
+                "demo",
+                "--key",
+                "key.pem",
+                "--output",
+                "demo.arcalink"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Arcalink(TrustArcalinkArgs {
+                        command: TrustArcalinkCommand::Create(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "verify",
+                "--hash",
+                "--trust-public-key",
+                "key.spki"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Verify(VerifyArgs {
+                    hash: true,
+                    trust_public_key: Some(_),
+                    ..
+                })),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_trust_key_lifecycle_commands() {
+        assert!(matches!(
+            Cli::try_parse_from(["arcad", "trust", "key", "list"]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::List(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "add",
+                "--public-key",
+                "publisher.spki",
+                "--scopes",
+                "seeding,runner,import",
+                "--name",
+                "Publisher",
+                "--not-after",
+                "2027-01-01T00:00:00Z"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Add(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "revoke",
+                "rsa4096:demo",
+                "--reason",
+                "compromised"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Revoke(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "retire",
+                "rsa4096:demo",
+                "--effective",
+                "2027-01-01T00:00:00Z"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Retire(_)
+                    })
+                })),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn export_public_extracts_spki_without_creating_config() {
+        let root = trust::test_support::temp_root("cli-export");
+        let private = root.join("publisher.pkey");
+        let public = root.join("publisher.spki");
+        trust::test_support::test_key()
+            .write_private_key_file(&private)
+            .unwrap();
+        let config = root.join("arca.toml");
+        let cli = Cli {
+            config: config.clone(),
+            data_dir: None,
+            command: None,
+        };
+        cmd_trust(
+            &cli,
+            &TrustArgs {
+                command: TrustCommand::Key(TrustKeyArgs {
+                    command: TrustKeyCommand::ExportPublic(TrustKeyExportArgs {
+                        key: private,
+                        output: public.clone(),
+                    }),
+                }),
+            },
+        )
+        .unwrap();
+        let exported = trust::PublicKey::load_spki_der_file(&public).unwrap();
+        assert_eq!(exported.key_id(), trust::test_support::test_key().key_id());
+        assert!(!config.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

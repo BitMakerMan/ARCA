@@ -287,6 +287,22 @@ impl Listeners {
         self.utp.as_ref().map(utp::UtpTransport::local_addr)
     }
 
+    /// Effective peer-listening port taken from the actual bound sockets,
+    /// never from the configured string. With both transports on the same
+    /// port this is that port; if an ephemeral `:0` gave them different ports,
+    /// TCP is preferred and uTP is the fallback. Port 0 is never announced.
+    pub fn effective_port(&self) -> Option<u16> {
+        let tcp = self
+            .tcp_addr()
+            .map(|addr| addr.port())
+            .filter(|port| *port != 0);
+        let utp = self
+            .utp_addr()
+            .map(|addr| addr.port())
+            .filter(|port| *port != 0);
+        tcp.or(utp)
+    }
+
     pub async fn accept(
         &self,
         expected: &[[u8; 20]],
@@ -720,5 +736,23 @@ mod tests {
         let server = server.await.unwrap();
         assert_eq!(client.peer_id(), hash(9));
         assert_eq!(server.peer_id(), hash(2));
+    }
+    #[tokio::test]
+    async fn effective_port_uses_the_resolved_bound_port() {
+        let cfg = config(Protocol::Tcp, EncryptionMode::Disable);
+        let listeners = Listeners::bind(&cfg, Some("127.0.0.1:0".parse().unwrap()), None)
+            .await
+            .unwrap();
+        let bound = listeners.tcp_addr().unwrap().port();
+        assert_ne!(bound, 0);
+        assert_eq!(listeners.effective_port(), Some(bound));
+
+        let utp_cfg = config(Protocol::Utp, EncryptionMode::Disable);
+        let utp_listeners = Listeners::bind(&utp_cfg, None, Some("127.0.0.1:0".parse().unwrap()))
+            .await
+            .unwrap();
+        let bound_utp = utp_listeners.utp_addr().unwrap().port();
+        assert_ne!(bound_utp, 0);
+        assert_eq!(utp_listeners.effective_port(), Some(bound_utp));
     }
 }

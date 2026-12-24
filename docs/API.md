@@ -160,7 +160,32 @@ curl.exe "http://127.0.0.1:8080/api/catalog?kind=dataset&full=true"
 
 Returns a single item object in the same shape as a catalog item, including its
 `files` array with SHA-256 values. `?lang=en|it` selects the compact `docs`
-variant. Returns `404` if the ID is not indexed.
+variant. Returns `404` if the ID is not indexed or, in `lan_trusted`/`strict`
+mode, if trust policy hides the item from public routes (D34).
+
+The response also carries an additive `trust` object (present for visible items
+in every mode; older clients can ignore it):
+
+| Field | Description |
+|---|---|
+| `state` | One of `unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`, `quarantined`. `verified` requires a valid signature from a trusted, active publisher key; hash integrity alone is never reported as verified. |
+| `verified`, `trusted` | Booleans; true only for a trusted signature matching the lock and content root. |
+| `allowed`, `blocked` | Whether the current policy mode allows use and whether the item is blocked/quarantine-recommended. |
+| `reason` | Structured policy reason (`trusted`, `unsigned`, `unknown_key`, `revoked_key`, `retired_key`, `signature_mismatch`, `content_mismatch`, `malformed_descriptor`, `quarantined`, `freshness_stale`, `revision_mismatch`, `scope_mismatch`). |
+| `mode`, `scope` | Effective trust mode and evaluation scope (`serving` for the public item endpoint). |
+| `key_id` | Publisher key id, when a sidecar or block record carries one. |
+| `content_root` | Signed content root, when known. |
+| `signed_at` | Persisted timestamp from the signed sidecar payload. |
+| `sidecar_present` | Whether a sidecar file exists on disk. |
+| `checked_at`, `checked_at_source` | Time this response evaluated the item and `live`; it is computed per request and is **not** a persisted last-verified record. |
+| `blocked_at` | Persisted quarantine/block timestamp when the item is blocked in `state/trust-state.json`. |
+| `detail` | Optional human-readable detail for denials/mismatches. |
+| `sidecar` | Present, unchanged, when a lock sidecar exists (used by `arcad runner pull`). |
+
+The endpoint evaluates sidecar/signature/key policy without re-hashing every
+file on each public request. Full on-disk content-root verification is done by
+`arcad trust verify`, `arcad verify --hash`, signing, explicit admin re-verify
+and the trust enforcement boundaries.
 
 ```powershell
 curl.exe http://127.0.0.1:8080/api/items/my-model
@@ -350,6 +375,13 @@ described above. They are not reachable through the public read-only surface.
 | `POST` | `/fs/usage` | Metadata-only recursive size for an import source or browser folder. |
 | `POST` | `/import/preview` | Enqueue an import preview job (`dry_run`). |
 | `POST` | `/import/apply` | Enqueue an import job; requires `confirm=true`. |
+| `GET` | `/trust` | Additive trust policy/state view: mode, keys file path, key lifecycle/overlap/retirement/revocation summaries, blocked records, per-item trust status for **all** indexed items (including items hidden from public routes), state counts, and the live `checked_at` timestamp. No private keys or tokens. |
+| `POST` | `/trust/verify` | Explicitly re-verify an item (`{"id":"demo","verify_disk":true}`; `verify_disk` defaults true) and append a `verify` audit event. Returns the unified per-item trust status; never modifies the item, lock or manifest. |
+| `POST` | `/trust/sign` | Sign or re-sign a complete item from a server-local private key path (`{"id":"demo","key_path":"/path/key.pkey","name":"optional","signed_at":"optional RFC3339","volume":"optional"}`). Verifies every file/content root, writes only `00_meta/trust/items/<id>.json`, appends `sign`/`resign` audit, and returns public sidecar metadata; the private key is never returned. Refuses read-only volumes. |
+| `POST` | `/trust/recover` | Explicitly clear a persisted trust block (`{"id":"demo","restore":false}`); `restore: true` also moves a recorded `<target>.trust-bad-*` directory back. Audited. |
+| `POST` | `/trust/keys/add` | Add a public-only `[[keys]]` record from base64 SPKI DER (`public_key`, `scopes`, optional `name`/`not_after`); audited. |
+| `POST` | `/trust/keys/revoke` | Add a revocation record (`key_id`, `reason`, optional `effective`); audited and fail-closed at verification. |
+| `POST` | `/trust/keys/retire` | Set a key retirement timestamp (`key_id`, optional `effective`); audited. |
 | `GET` | `/sharing/status` | Sharing opt-ins, the global master switch (`master_enabled`), the configured discovery flag (`config_enabled`), active-session count, live sessions, counters, and reachability. Finished paused sessions report `paused: true` from the persisted state. |
 | `POST` | `/sharing/master` | Turn the global sharing switch on or off; body `{"enabled":false}`. Turning it off stops live sessions with a bounded wait and preserves opt-ins. |
 | `GET` | `/sharing/settings` | Raw `[sharing]` TOML block, the full-file `sha256`, and the configuration path. |
@@ -695,6 +727,37 @@ canonical form.
 `PATCH /volumes/{id}` changes only `read_only`, with the same hash guard, backup
 and restart requirement. Neither route reloads the running process; stop and
 start `arcad` to mount the new or changed volume.
+
+### Trust administration
+
+`GET /api/admin/trust` is the admin trust view. It returns policy mode/keys
+file, key lifecycle entries (`active`, `scheduled_retirement`, `retired`,
+`scheduled_revocation`, `revoked`, plus overlap), `blocked` quarantine records,
+`counts` (`total`, `unsigned`, `unverified`, `verified`, `revoked`, `retired`,
+`tampered`, `quarantined`), and `items`: a per-item object in the same shape as
+the public `trust` object (without the raw `sidecar` payload) for every indexed
+item and every persisted blocked item. The admin endpoint is not filtered by
+`lan_trusted`/`strict` public visibility. It never returns private key material
+or tokens.
+
+All trust responses expose `checked_at` with `checked_at_source: "live"`: it is
+the time the response evaluated policy for the item, not a persisted
+last-verification time. Persisted timestamps remain `signed_at` (inside the
+signed sidecar) and `blocked_at` (the quarantine record). Verified state
+requires a trusted publisher signature; hashes alone are never labelled
+verified.
+
+Mutations validate input, write atomically where applicable, and append audited
+events to `state/trust-audit.jsonl`. Destructive admin UI actions (key
+revoke/retire and quarantine recovery) require confirmation in the console;
+API clients are expected to confirm explicitly. Signing and re-verification
+never rewrite a lock or manifest.
+
+```powershell
+curl.exe -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" http://127.0.0.1:8080/api/admin/trust
+curl.exe -H "X-Arca-Admin: $env:ARCA_ADMIN_TOKEN" -H "Content-Type: application/json" `
+  -d '{"id":"demo","verify_disk":true}' http://127.0.0.1:8080/api/admin/trust/verify
+```
 
 ### Sharing controls
 

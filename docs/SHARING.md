@@ -1,9 +1,14 @@
 # Sharing operations
 
 > [!WARNING]
-> **Experimental: do not use yet.** P2P sharing is in testing and has not passed
-> the Trust-layer review. Keep the global switch and all item opt-ins off until
-> further notice. The local catalog and `/files/` serving work without it.
+> **Experimental: off by default.** P2P sharing is still experimental and not
+> release-supported for untrusted peers. The trust layer and the explicit
+> `lan_trusted` trusted static/private LAN pilot are implemented, but `strict`
+> and wide/untrusted-peer support remain closed pending the named gates in
+> [`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md).
+> Keep the global switch and item opt-ins off unless you are deliberately
+> running a trusted pilot. The local catalog and `/files/` serving work without
+> it.
 
 Sharing is **opt-in and disabled by default**. The runtime does not start at
 startup, does not bind a port and does not make any network access until an
@@ -24,6 +29,8 @@ peers = ["192.0.2.10:6881"]    # optional static peers (manual/bootstrap)
 max_sessions = 4
 max_connections = 64
 upload_slots = 8
+global_max_connections = 128       # process-wide cap across all sharing sessions
+global_connection_rate_per_sec = 64 # new sharing connection attempts/accepts per second
 # download_rate_bytes = 1048576
 # upload_rate_bytes = 1048576
 
@@ -32,6 +39,7 @@ enabled = false                # set a host if you enable the DNS seed
 
 [sharing.discovery.dht]
 enabled = false
+# announce_interval_secs = 900   # 60..86400; min interval between DHT announces
 
 [sharing.discovery.pex]
 enabled = false
@@ -57,6 +65,164 @@ opt-ins.
 
 Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
 `[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
+
+
+## Trust policy and the launch gate
+
+Sharing is still experimental and gated. The additive `[trust]` configuration
+and `config/trust-keys.toml` policy (see
+[CONFIGURATION.md](CONFIGURATION.md#trust)) now enforce publisher trust at the
+sharing boundaries:
+
+- **`local_only` (default).** Legacy local and explicit static/private LAN pilot
+  flows continue to work with unsigned items. `sharing.mode = "wide"` and public
+  DNS-seed/DHT discovery are rejected when sharing is enabled; configure static
+  `peers` only or opt into an explicit trust mode. `require_for_sharing` and
+  `require_for_runner` default to `false` for compatibility; setting either to
+  `true` requires a trusted signature for that boundary even in `local_only`.
+- **`lan_trusted` / `strict`.** Trusted signatures are required before seeding
+  start, completed swarm download publication, import/update, runner install and
+  public serving. Unsigned or untrusted items are removed from the public
+  catalog and return `404` on public routes; admin endpoints still see them.
+- **Quarantined / revoked items are blocked in every mode.** Failed verification
+  is moved on the same volume to `<target>.trust-bad-<stamp>` with an audit
+  event in `state/trust-audit.jsonl`, and the block persists in
+  `state/trust-state.json` across restarts. On read-only/full volumes or when
+  the rename fails, the item is still audited and blocked while files stay in
+  place; Arca never deletes the source or silently re-baselines a lock or
+  manifest. Recovery is explicit only (`arcad trust recover <id> [--restore]`
+  or admin `POST /api/admin/trust/recover`).
+- **Launch gate.** The default state stays closed: `sharing.enabled = false`,
+  `trust.mode = "local_only"`, the global switch in `state/sharing.json` off, and
+  no listener, discovery query or sharing network access at startup.
+  Configuration validation rejects `sharing.mode = "wide"` unless
+  `trust.mode = "strict"` and rejects public DNS-seed/DHT discovery while
+  `local_only`; explicit static/private `sharing.peers` remain the pilot path.
+  The runtime start paths (`share start` and metadata downloads) repeat the
+  guard, and live discovery endpoints are skipped while the gate is closed.
+  Opening discovery or wider modes requires explicit config/state opt-in
+  (`sharing.enabled`, an explicit `lan_trusted`/`strict` trust mode and the
+  persisted master switch); nothing auto-starts. The staged D39 gate decision
+  is recorded in
+  [`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md):
+  `lan_trusted` opens for the explicit trusted static/private LAN pilot after
+  S004 trust/tamper and S005 dependency/exposure evidence; `strict`/wide
+  public/untrusted-peer release support remains **closed** pending the named
+  external/operational gates there (no production seed/operator service, no
+  external audit, Windows CI unobserved, git hardening outside this program,
+  and time-boxed dependency exceptions). The explicit `wide` + `strict`
+  configuration path stays gated and tested for controlled pilots but is not
+  advertised as release-supported. Defaults never change: sharing stays off
+  and experimental. This configuration enforcement is not a claim that those
+  final gates have passed.
+
+### DHT announce and seed operator readiness
+
+The live provider now uses a session-aware announce input and can announce to
+the DHT only when every gate allows it:
+
+- the session is a **seed** session (download-only sessions, metadata lookups
+  and startup never announce);
+- the item has an allowed, **verified** trust decision (unsigned, untrusted,
+  unverified, quarantined, revoked and trust-denied items never announce);
+- the configuration is explicit **`sharing.mode = "wide"`** with
+  **`trust.mode = "strict"`** (`mode = "lan"` never announces to the public DHT,
+  and the launch gate still rejects wide without strict);
+- the **effective listener port** comes from the actual bound listener, and an
+  empty listener, `None` listener or port `0` never announces.
+
+Announce frequency is bounded by additive
+`sharing.discovery.dht.announce_interval_secs` (default `900`, clamped
+`60..=86400`; set on a seed session). The cooldown is consumed before the
+network result, so failures and denials do not hot-loop on the 60 s discovery
+refresh. Announce decisions are counted in `announce_allowed`/`announce_refused`
+and logged only with static outcome/reason labels; no peer addresses, item ids,
+swarm keys, hashes or secrets are logged.
+
+The seed side is a contract, not an implementation in this tree. A production
+seed server, crawler, liveness automation and hosting runbook remain a separate
+future spec (`specs/peer-discovery` D20), and no seed-server or crawler code is
+added here. Operators who run a seed must provide authoritative DNS with
+`A`/`AAAA`/TXT `v1`, low-TTL refresh rotation, liveness removal, a clear
+global-vs-private scope, and no swarm-key/credential/token/extra leakage. The
+private LAN/closed-community seed is the pilot path; wide mode is an explicit
+opt-in with the exposure contract below. A seed is only a bootstrap hint:
+failures fall back to static `sharing.peers`, then `dht.bootstrap`, then an
+empty peer set, and PEX runs only after the first extension-capable connection.
+See [DISCOVERY.md](DISCOVERY.md#seed-operator-readiness-contract) for the full
+operator readiness contract and client configuration examples.
+
+Policy outcomes use structured reasons (`unsigned`, `unknown_key`,
+`revoked_key`, `retired_key`, `signature_mismatch`, `content_mismatch`,
+`malformed_descriptor`, `quarantined`, `freshness_stale`, `revision_mismatch`,
+`scope_mismatch`, `trusted`). Hash integrity alone is never reported as
+verified.
+
+### Key rotation, revocation and recovery
+
+Trusted keys live in `config/trust-keys.toml` (`schema = 1`); multiple active
+keys overlap during rotation. Add the new public key with
+`arcad trust key add --public-key new.spki --scopes seeding,runner,import`,
+re-sign items with `arcad trust sign <id> --key new.pkey` while both keys are
+active, verify both during the overlap window, then schedule retirement with
+`arcad trust key retire <old-key-id> --effective <RFC3339>` (or the optional
+`not_after` field on the key record). Retired signatures fail closed with
+`retired_key`; revoked signatures fail closed with `revoked_key`.
+
+`arcad trust key revoke <key-id> --reason compromised [--effective <RFC3339>]`
+adds a revocation record. Revoked/retired signatures fail new verification in
+every mode, are surfaced in `trust verify`, `trust inspect` and admin trust
+status with structured reasons, and are blocked/quarantined at sharing
+boundaries. The runbook in [CLI.md](CLI.md#trust) covers rotation overlap,
+re-sign, lost key, compromised key and quarantine restore; the same key
+lifecycle state and mutations are available through admin
+`GET /api/admin/trust` and `POST /api/admin/trust/keys/{add,revoke,retire}`.
+Lifecycle, sign/re-sign and recovery actions are appended to
+`state/trust-audit.jsonl`. Private keys are never written to the keys file,
+archive, `.arcalink`, logs, metrics or config backups; backups are the
+operator's responsibility with restrictive permissions. The boundary is
+RSA-4096 key material and its file permissions (mode `0600` on Unix when
+generated by Arca, explicit OS ACL on Windows), not an external audit.
+
+### Trust status and admin controls
+
+Operators can inspect per-item trust without reading logs or sidecars:
+
+- `arcad trust verify`/`trust inspect` (alias `status`), `arcad verify --hash`
+  (with a trust line), `arcad info` (trust summary), public
+  `GET /api/items/{id}`, admin `GET /api/admin/trust`, and the admin console
+  (Overview trust summary, Sharing tab trust panels, and the item detail Trust
+  status panel) report the unified states `unsigned`, `unverified`, `verified`,
+  `revoked`, `retired`, `tampered`, and `quarantined`, with publisher key id,
+  content root and reason when known. `verified` requires a trusted publisher
+  signature; hash integrity alone is never labelled verified. The admin trust
+  view lists all indexed and blocked items, including items hidden from public
+  routes in stricter modes.
+- `checked_at`/`checked_at_source: "live"` is computed per response and is not
+  persisted. `signed_at` (sidecar payload) and `blocked_at` (quarantine state)
+  are the persisted timestamps. The public item endpoint and admin list evaluate
+  policy without re-hashing every file on each request; `trust verify`,
+  `verify --hash`, admin re-verify and enforcement boundaries perform full
+  on-disk content-root verification.
+- Admin commands mirror the CLI and are audited in
+  `state/trust-audit.jsonl`: key list/lifecycle/revocation/retirement
+  (`GET /api/admin/trust`, `POST /api/admin/trust/keys/{add,revoke,retire}`),
+  full re-verify (`POST /api/admin/trust/verify`), sign/re-sign
+  (`POST /api/admin/trust/sign`, which verifies files/content root and writes
+  only the sidecar, never the lock or manifest), and explicit quarantine
+  inspect/recovery (`POST /api/admin/trust/recover`, optionally restoring a
+  quarantined directory). Key revoke/retire and recovery require confirmation
+  in the web console. Responses never include private keys or tokens; the
+  private key path used by admin sign is server-local and never returned.
+- The web UI additions are additive: trust badges/warnings on item detail and
+  trust summary/controls in the admin console. They do not change the Sharing
+  experimental/off posture or enable any sharing mode by default.
+- **What is signed:** the lock sidecar payload (item id, repo, commit, requested
+  revision, total bytes, content root, file list/hashes and `signed_at`) and the
+  `.arcalink` envelope. Target path, publisher display name, manifests,
+  `arca.toml`, hashes alone, archive bytes and release binaries are not signed
+  by publisher keys. Signatures prove provenance, not safety or legal
+  redistribution permission; no external audit is claimed.
 
 ## Global switch
 
@@ -263,6 +429,14 @@ The admin **Sharing** tab shows live peer and endpoint detail for each session
 The runtime enforces, per session and process:
 
 - max sessions, connections and upload slots from `[sharing]`;
+- **process-wide global connection controls** shared across every session and
+  metadata download: `global_max_connections` (default `128`, clamped
+  `1..=4096`) caps concurrent active peer connections in the process, and
+  `global_connection_rate_per_sec` (default `64`, clamped `1..=65536`) caps new
+  connection attempts and accepted inbound connections per second. Connections
+  above either bound are rejected/closed at the gate; slots are released on
+  disconnect or session stop. Per-session `max_connections` still applies, so
+  the effective bound is the tighter of the per-session and global limits;
 - optional download/upload byte rates (per-block pacing, not bursty batches);
 - optional disk budget and free-space checks before a download;
 - bounded peer I/O tasks, outbound channels, request pipeline and pending
@@ -271,6 +445,10 @@ The runtime enforces, per session and process:
   pause/stop or peer I/O;
 - peer timeouts, 3-strike/10-minute bans, hash mismatch penalties and
   disconnect-storm handling.
+
+These in-process limits bound the sharing runtime but are not a substitute for
+the exposure contract below. The HTTP public/admin planes remain trusted-LAN
+surfaces without a process-wide HTTP request limiter.
 
 One live session can own the `sharing.listen` address at a time. Starting a
 second item while a session is active fails with a bind error; stop the active
@@ -288,8 +466,13 @@ endpoint `/api/admin/sharing/status` returns the same counts plus
 `master_enabled`, `config_enabled`, `sessions_active`, and, for each live
 session, up to 32 peer details (address, state, quality, verified blocks,
 timeouts and choking flags) and up to 32 known endpoints (address and source) for
-the admin console. `enabled` mirrors `master_enabled` for older clients. Those lists are admin-only and bounded; normal logs never
-include peer lists, addresses or file contents.
+the admin console. It also includes counts-only `discovery` totals (shared
+across live discovery instances), `global_limits` connection counters/limits and
+an `exposure` summary (`listen_loopback`,
+`reverse_proxy_or_firewall_required`, `wide`, `reachability_enabled`).
+`enabled` mirrors `master_enabled` for older clients. Those detail lists are
+admin-only and bounded; normal logs never include peer lists, addresses or file
+contents.
 
 The CLI status process reads the persisted opt-ins and its own (usually empty)
 runtime; when the HTTP server is running, use `/api/admin/sharing/status` for
@@ -302,7 +485,7 @@ live status when it stops.
 `Content-Type: application/openmetrics-text; version=1.0.0; charset=utf-8`.
 The body has one `# HELP`/`# TYPE` pair per signal and ends with `# EOF`.
 
-The export is a fixed set of **12 count-only signals**:
+The export is a fixed set of **26 count-only signals**:
 
 | Signal | Type | Labels |
 |---|---|---|
@@ -318,6 +501,20 @@ The export is a fixed set of **12 count-only signals**:
 | `arca_sharing_metadata_fetches_total` | counter | `outcome` = `started`, `succeeded`, `failed` |
 | `arca_sharing_reachability_outcomes_total` | counter | `outcome` = `mapped`, `direct`, `unreachable`, `skipped`, `gateway_missing` |
 | `arca_sharing_mapping_outcomes_total` | counter | `outcome` = `add_ok`, `add_fail`, `renew_ok`, `renew_fail`, `delete_ok`, `delete_fail`, `conflict` |
+| `arca_sharing_discovery_lookups_total` | counter | none |
+| `arca_sharing_discovery_endpoints_total` | counter | `source` = `dns_seed`, `dht`, `pex` |
+| `arca_sharing_discovery_failures_total` | counter | `source` = `dns_seed`, `dht` |
+| `arca_sharing_discovery_pex_dropped_total` | counter | none |
+| `arca_sharing_discovery_dht_fallbacks_total` | counter | none |
+| `arca_sharing_discovery_stage_timeouts_total` | counter | none |
+| `arca_sharing_discovery_caps_hit_total` | counter | none |
+| `arca_sharing_discovery_announces_total` | counter | `outcome` = `allowed`, `refused` |
+| `arca_sharing_discovery_duration_microseconds_total` | counter | none |
+| `arca_sharing_global_connections` | gauge | none |
+| `arca_sharing_global_connections_max` | gauge | none |
+| `arca_sharing_global_connection_rate_limit` | gauge | none |
+| `arca_sharing_global_connection_attempts_total` | counter | none |
+| `arca_sharing_global_connection_rejections_total` | counter | `reason` = `concurrency`, `rate` |
 
 Label values come only from fixed whitelists. A session state outside the
 whitelist is exported as `other`; the renderer never echoes an arbitrary state
@@ -331,6 +528,34 @@ source: it retains item and session ids, optional external reachability endpoint
 addresses, and (since 0.3.0) bounded peer and endpoint detail lists. It never
 includes file contents or secrets, but it does expose peer addresses, so treat
 it as sensitive and keep it off public proxies.
+
+## Exposure and reverse-proxy/firewall contract
+
+Arca remains **plain HTTP and trusted-LAN by default**. The HTTP server defaults
+to `127.0.0.1:8080`, the admin plane is loopback-only or token-protected, and
+sharing starts only after the config, persisted master switch and item/session
+opt-ins. The default sharing listener (`0.0.0.0:6881`) is non-loopback and
+firewall-gated: nothing binds it until a session starts.
+
+Any non-loopback or wide exposure requires this contract:
+
+1. Keep the admin plane on loopback or behind an admin token; never expose
+   `/api/admin/*` (including status JSON and metrics) to untrusted networks
+   without a firewall/authenticating proxy.
+2. Terminate TLS and authenticate at a reverse proxy or network firewall. Arca
+   has no TLS or proxy code and does not speak HTTPS itself; do not publish
+   plain HTTP to the Internet.
+3. Firewall the sharing listener port to the intended LAN/peer set. In-process
+   global connection and rate limits are defense in depth, not a substitute for
+   firewall or proxy controls.
+4. Keep discovery/reachability off unless explicitly needed; `wide` and public
+   DHT/seed discovery stay behind the launch gate and trust policy.
+5. Treat the admin status JSON as sensitive because it contains bounded peer
+   and endpoint addresses; the OpenMetrics export remains counts-only.
+
+The configuration exposes `exposure.listen_loopback` and
+`exposure.reverse_proxy_or_firewall_required` in status JSON so operators can
+verify when the contract applies.
 
 ## Safe retry
 

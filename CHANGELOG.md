@@ -27,6 +27,74 @@ versioning.
 
 The 0.7.0 release, its tag and its assets are unchanged.
 
+## Unreleased — trust-layer hardening (Sessions 001–007)
+
+### Security
+
+- **Launch gate hardened and tested**: default `sharing.enabled = false` and
+  `trust.mode = "local_only"`, inert startup, and config + runtime rejection of
+  wide/public DNS-seed/DHT discovery while the gate is closed; explicit
+  static/private LAN peers remain the pilot path. Negative tests cover inert
+  startup and blocked start/metadata paths.
+- **Global sharing bounds**: additive `sharing.global_max_connections` (default
+  `128`) and `sharing.global_connection_rate_per_sec` (default `64`) cap
+  concurrent connections and connection attempts/accepts across all sessions
+  and metadata downloads in the process; per-session limits stay intact.
+- **Exposure posture**: plain-HTTP/trusted-LAN remains the default; the
+  mandatory reverse-proxy/firewall contract for any non-loopback or wide
+  exposure is documented in `docs/SHARING.md` and `SECURITY.md`, with an
+  `exposure` summary in admin sharing status.
+- **Dependency advisory triage** (`cargo-audit 0.23.0`, RustSec advisory database
+  1691 advisories, 2026-12-24): RUSTSEC-2023-0071 in `rsa 0.9.10` is fixed by
+  upgrading to `rsa 0.10.0`; `RUSTSEC-2026-0293` (`ringbuf 0.4.8` via
+  `librqbit-utp 0.7.0`) and the unmaintained `chrono 0.4.46` warning remain
+  time-boxed accepted risks in `deny.toml` with owner/evidence/expiry
+  `2027-03-24`. `cargo deny --locked check` passes.
+
+### Added
+
+- **Per-item trust status and admin controls**: additive unified states
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) with publisher key id, content root and live `checked_at`
+  timestamp (not persisted; `signed_at`/`blocked_at` are persisted). Exposed in
+  `trust verify`/`inspect`, `verify --hash`, `arcad info`, `GET /api/items/{id}`,
+  `GET /api/admin/trust` (admin sees all items and counts), and the web UI
+  (item detail trust panel plus admin Overview/Sharing trust summaries and
+  controls, EN/IT). Added audited admin `POST /api/admin/trust/verify` and
+  `POST /api/admin/trust/sign` (sign verifies files/content root and writes only
+  the sidecar, never lock/manifest; private keys are never returned). Sharing
+  remains experimental/off by default; hash integrity is never labelled
+  verified. Release-gate evidence and the staged D39 decision are recorded in
+  `specs/trust-layer/release-gate.md`: `lan_trusted` static/private LAN pilot
+  opened; strict/wide release support stays closed pending named gates.
+- **RSA-4096 release-plan wording and docs sweep**: `RELEASE.md` Phase 2 now
+  names RSA-4096 RSA-PSS/SHA-256 (D5/D25) instead of Ed25519 and honestly tracks
+  remaining release conditions; updated `README.md`, `SECURITY.md`,
+  `docs/{SHARING,DISCOVERY,CONFIGURATION,CLI,API}.md` and release notes for the
+  implemented trust layer, timestamps, controls, residual risks and no
+  external-audit claim.
+- **Session-gated DHT announce**: live discovery now passes a session-aware
+  announce input instead of lookup-only mode. Only seed sessions with an
+  allowed verified trust decision, explicit `sharing.mode = "wide"` plus
+  `trust.mode = "strict"`, and an effective bound listener port announce;
+  download-only sessions, startup, metadata lookups, `lan`, missing/zero ports
+  and unsigned/untrusted/unverified/quarantined/trust-denied items never
+  announce. Additive `sharing.discovery.dht.announce_interval_secs` (default
+  `900`, clamped `60..=86400`) bounds announce frequency; decisions are counted
+  and debug-logged with static reason labels only.
+- **Seed operator readiness contract**: documented the authoritative-DNS
+  `A`/`AAAA`/TXT `v1`, TTL/rotation, liveness, global/private scope, privacy,
+  client configuration, failure fallback and PEX ordering contract for seed
+  operators in `docs/DISCOVERY.md`/`docs/SHARING.md`. No seed server, crawler
+  or hosting implementation was added; production seed work remains a separate
+  future spec.
+- **Counts-only discovery observability**: admin sharing status JSON now exposes
+  the shared cumulative `discovery` snapshot and `global_limits`;
+  `GET /api/admin/sharing/metrics` grew from 12 to 26 fixed, whitelisted
+  count-only signals covering discovery lookups/endpoints/failures/timeouts/
+  fallbacks/caps/PEX/announce/duration and global connection bounds. No peer
+  addresses, item ids, hashes or secrets; 100-series cap retained.
+
 ## 0.7.0 - 2026-12-24
 
 ### Added

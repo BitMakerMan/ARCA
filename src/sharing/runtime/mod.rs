@@ -1,16 +1,23 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod driver;
+pub mod global;
 pub mod limits;
 pub mod orchestrator;
 pub mod policy;
 pub mod provider;
 pub mod stats;
 
+pub use global::{
+    GlobalConnectionGate, GlobalConnectionPermit, GlobalLimitStatsSnapshot, GlobalRejection,
+};
 pub use limits::RuntimeLimits;
 pub use orchestrator::{SessionHandle, SessionOutcome, SharingRuntime};
 pub use policy::{PolicyDecision, PolicyDenial, ShareMode, SharingPolicy};
-pub use provider::{CombinedEndpoints, EndpointSource, LiveEndpoints, StaticEndpoints};
+pub use provider::{
+    AnnounceDecision, AnnounceRefusal, CombinedEndpoints, EndpointSource, LiveEndpoints,
+    SessionAnnounce, StaticEndpoints,
+};
 pub use stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 
 use crate::archive::Lock;
@@ -28,6 +35,7 @@ pub struct SessionRequest {
     pub root: PathBuf,
     pub lock: Lock,
     pub state_dir: PathBuf,
+    pub trust: Option<crate::trust::TrustContext>,
     pub connector: Connector,
     pub listener: Option<Listeners>,
     pub local_peer_id: [u8; 20],
@@ -39,6 +47,7 @@ pub struct SessionRequest {
 pub struct ProvisionalSessionRequest {
     pub root: PathBuf,
     pub state_dir: PathBuf,
+    pub trust: Option<crate::trust::TrustContext>,
     pub connector: Connector,
     pub listener: Option<Listeners>,
     pub local_peer_id: [u8; 20],

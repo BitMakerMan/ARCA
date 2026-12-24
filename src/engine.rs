@@ -647,7 +647,7 @@ pub async fn download(
                 report.skipped += 1;
                 continue;
             }
-            "git" => download_git(item, &root, options, cancelled.clone()).await,
+            "git" => download_git(config, item, &root, options, cancelled.clone()).await,
             _ if item.is_ollama() => {
                 download_ollama_item(
                     config,
@@ -665,6 +665,7 @@ pub async fn download(
             }
             _ => {
                 download_hf_item(
+                    config,
                     &client,
                     &manifest,
                     item,
@@ -776,6 +777,7 @@ pub async fn download(
 
 #[allow(clippy::too_many_arguments)]
 async fn download_hf_item(
+    config: &Config,
     client: &HfClient,
     manifest: &Manifest,
     item: &ManifestItem,
@@ -1064,6 +1066,16 @@ async fn download_hf_item(
         piece_protocol: None,
         info_dict: None,
     };
+    crate::trust::enforce_lock(
+        config,
+        root,
+        None,
+        false,
+        &lock,
+        Some(item),
+        crate::trust::TrustScope::Import,
+        false,
+    )?;
     lock.write(root)?;
     Ok(Some(lock))
 }
@@ -1092,6 +1104,7 @@ async fn download_ollama_item(
         cancelled,
         progress,
         blob_store,
+        Some(config),
     )
     .await?;
     Ok(Some(lock))
@@ -1165,6 +1178,7 @@ fn retryable_download_error(message: &str) -> bool {
 }
 
 async fn download_git(
+    config: &Config,
     item: &ManifestItem,
     root: &Path,
     options: &DownloadOptions,
@@ -1248,6 +1262,16 @@ async fn download_git(
         piece_protocol: None,
         info_dict: None,
     };
+    crate::trust::enforce_lock(
+        config,
+        root,
+        None,
+        false,
+        &lock,
+        Some(item),
+        crate::trust::TrustScope::Import,
+        false,
+    )?;
     lock.write(root)?;
     Ok(Some(lock))
 }
@@ -1927,6 +1951,7 @@ mod tests {
             },
             sharing: Default::default(),
             registry: Default::default(),
+            trust: Default::default(),
             volumes: vec![VolumeConfig {
                 id: "v".to_string(),
                 root: root.to_path_buf(),
@@ -2058,6 +2083,34 @@ mod tests {
             .unwrap();
         assert_eq!(again.done, 0);
         assert_eq!(again.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn strict_download_refuses_unsigned_content_before_writing_the_lock() {
+        let (endpoint, _state) = start_mock(false).await;
+        let root = mock_root("download-trust-strict");
+        let mut config = mock_config(&root, endpoint);
+        config.admin.state_dir = root.join("state");
+        config.trust.mode = "strict".to_string();
+        config.trust.keys_file = root.join("trust-keys.toml");
+        crate::trust::test_support::write_keys_file(
+            &config.trust.keys_file,
+            &["seeding", "runner", "import"],
+        );
+        mock_manifest(&root);
+        let report = download(&config, &mock_options(), no_progress())
+            .await
+            .unwrap();
+        assert_eq!(report.done, 0);
+        assert_eq!(report.failed, 1);
+        let message = format!("{:?}", report.errors);
+        assert!(message.contains("trust policy denied import"), "{message}");
+        assert!(message.contains("unsigned"), "{message}");
+        assert!(Lock::load(&root, "demo").unwrap().is_none());
+        assert!(crate::trust::audit_events(config.state_dir())
+            .unwrap()
+            .iter()
+            .any(|event| event.action == "denied"));
     }
 
     #[tokio::test]

@@ -102,6 +102,15 @@ blob_store = false
 # ollama_registry = "https://registry.ollama.ai"
 # ollama_token_env = "OLLAMA_REGISTRY_TOKEN"
 
+[trust]
+mode = "local_only"            # local_only | lan_trusted | strict
+keys_file = "trust-keys.toml"  # relative to the configuration directory
+quarantine = true
+require_for_sharing = false
+require_for_runner = false
+# max_signature_age_secs = 0   # 0/absent = no default cutoff
+# require_current_revision = false
+
 [[volumes]]
 id = "archivio"
 root = 'C:\Arca\archivio'
@@ -309,12 +318,198 @@ Face token, engine/provider, optional sharing, first import.
 Sharing has an additive, optional `[sharing]` block. It is disabled by default
 and is not required to archive or serve models. **It is experimental: do not
 enable it until further notice.** Enabling an item and starting a session are
-separate explicit actions; no listener or discovery traffic starts before both.
-A persisted global switch in `state/sharing.json` is a third permission and is
-off by default; a schema 1 file upgrades fail-closed. Keys, discovery,
-reachability, limits and the licence gate are documented in
+separate explicit actions; no listener or discovery traffic starts before both,
+and startup stays inert. A persisted global switch in `state/sharing.json` is a
+third permission and is off by default; a schema 1 file upgrades fail-closed.
+Keys, discovery, reachability, limits and the licence gate are documented in
 [SHARING.md](SHARING.md#configuration). The token and volume rules above still
 apply.
+
+Process-wide sharing bounds are additive keys with validated clamps:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `global_max_connections` | integer | `128` | Cap on concurrent peer connections across all sharing sessions and metadata downloads in the process; clamped `1..=4096`. |
+| `global_connection_rate_per_sec` | integer | `64` | Cap on new sharing connection attempts and accepted inbound connections per second across all sessions; clamped `1..=65536`. Per-session `max_connections`, `upload_slots` and byte-rate limits remain. |
+
+Any non-loopback or wide exposure requires the mandatory
+reverse-proxy/firewall contract in
+[SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract); Arca
+remains plain-HTTP and trusted-LAN by default.
+
+
+## [trust]
+
+Trust policy is additive. Configuration files without a `[trust]` section load
+unchanged with `mode = "local_only"` and safe defaults (`quarantine = true`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `mode` | string | `local_only` | `local_only`, `lan_trusted`, or `strict` (case-normalized). `local_only` keeps legacy local/static pilot flows working with unsigned items; `lan_trusted` and `strict` require trusted signatures at consumer boundaries. |
+| `keys_file` | path | `trust-keys.toml` | Trusted/revoked publisher records. Relative paths resolve from the configuration directory like `state_dir` and volume `root`; in the portable layout (`config/arca.toml`) the default is `config/trust-keys.toml`. |
+| `quarantine` | bool | `true` | On failed verification, atomically rename the item target in place to `<target>.trust-bad-<stamp>` and audit; when disabled, block and audit without moving. |
+| `require_for_sharing` | bool | `false` | In `local_only`, also require a trusted signature for seeding. `lan_trusted`/`strict` always require it. The default stays `false` so old configurations keep legacy local/static sharing behavior. |
+| `require_for_runner` | bool | `false` | In `local_only`, also require a trusted signature for `runner pull` installs. `lan_trusted`/`strict` always require it. |
+| `max_signature_age_secs` | integer | unset | Optional signature freshness cutoff. Absent or `0` means no default age cutoff. |
+| `require_current_revision` | boolean | `false` | Also require the signed revision to match the current manifest revision. |
+
+### Trust keys file
+
+`trust-keys.toml` is a separate versioned policy file (`schema = 1`) containing
+only public material:
+
+```toml
+schema = 1
+
+[[keys]]
+key_id = "rsa4096:<sha256-spki-hex>"
+public_key = "<base64 SPKI DER public key>"
+name = "publisher label"          # optional
+scopes = ["seeding", "runner", "import"]
+not_after = "2027-01-01T00:00:00Z" # optional RFC3339 retirement time
+
+[[revoked]]
+key_id = "rsa4096:<sha256-spki-hex>"
+effective = "2026-12-24T00:00:00Z"
+reason = "compromised"
+```
+
+Each `public_key` is standard base64 SPKI DER and must parse as RSA-4096. The
+loader derives `rsa4096:<hex SHA-256(SPKI DER)>` and rejects the file when it
+does not equal `key_id`; malformed base64/key material, unsupported schema,
+unknown scopes or fields, duplicate entries, invalid `not_after`/`effective`
+timestamps and private key material all fail closed. `scopes` lists the purposes
+the key is trusted for (`serving` public visibility accepts any non-empty
+trusted scope; `seeding`, `runner` and `import` are checked explicitly at their
+boundaries).
+
+Multiple `[[keys]]` records are supported and all active keys are accepted.
+That is how rotation overlap works: add the new key, re-sign items, then retire
+the old one. A key with `not_after <= now` is retired and fails new
+verification with structured reason `retired_key`; a `not_after` in the future
+is reported as `scheduled_retirement` and remains usable until effective.
+Revocation records behave similarly: `effective <= now` means `revoked` and
+fails closed with `revoked_key`; a future `effective` is
+`scheduled_revocation` and remains usable until then. Retired/revoked keys are
+listed with structured state by `arcad trust key list` and admin
+`GET /api/admin/trust`; active keys report overlap when more than one key is
+currently active. Missing or corrupt keys files fail policy loading when the
+mode requires signatures; a corrupt existing file also fails validation.
+
+Use `arcad trust key add/list/revoke/retire` or the additive admin endpoints
+`POST /api/admin/trust/keys/{add,revoke,retire}` to manage the file. Mutations
+validate the existing content first, preserve existing records, reject invalid
+or private-key content without rewriting it, and replace the file atomically
+using public material only; lifecycle actions and sign/re-sign operations are
+appended to `state/trust-audit.jsonl`. `--keys-file` lets `trust key` operate on
+a keys file directly when the configuration cannot load because the keys file
+is corrupt. Never put private keys in this file or any config backup.
+
+Streaming verification uses a fixed 64 KiB read buffer per file, so large items
+are verified without loading whole files into memory. A persisted cross-process
+checkpoint format is not implemented: SHA-256 midstate is not serialized and a
+forged checkpoint could bypass verification. Verification is bounded-memory,
+idempotent and restartable at item level; the content root and file list still
+bind the result.
+
+### Per-item trust status and admin controls
+
+Operators can see trust state per item in `trust verify`/`trust inspect` (alias
+`status`), `verify --hash`, the public `GET /api/items/{id}` response,
+`GET /api/admin/trust`, and the admin console (Overview and Sharing trust
+panels plus item detail). The unified states are `unsigned`, `unverified`,
+`verified`, `revoked`, `retired`, `tampered`, and `quarantined`, with publisher
+key id, content root, structured reason and mode/scope when known. `verified`
+means a valid signature from a trusted, active publisher key matched the lock
+and content root; hash integrity alone is never labelled verified.
+
+Timestamps are explicit:
+
+- `checked_at`/`checked_at_source: "live"` is computed when the status is
+  evaluated and is not persisted; it means "this response checked the item at
+  this time".
+- `signed_at` is the persisted timestamp inside the signed sidecar payload.
+- `blocked_at` is the persisted timestamp of the quarantine/block record in
+  `state/trust-state.json`.
+
+The admin trust view lists **all** indexed items plus persisted blocked items,
+including items hidden from public routes in `lan_trusted`/`strict`; it never
+returns private keys or tokens. Public `/api/items/{id}` keeps D34 visibility
+(visible in `local_only`; hidden `404` in stricter modes when unsigned/untrusted).
+Admin actions are audited in `state/trust-audit.jsonl`:
+`POST /api/admin/trust/verify` (full disk content-root re-check, optional
+`verify_disk`, default true), `POST /api/admin/trust/sign` (server-local private
+key path; verifies files/content root and writes only the sidecar, never the
+lock or manifest), `POST /api/admin/trust/recover`, and
+`POST /api/admin/trust/keys/{add,revoke,retire}`. Key revoke/retire and
+quarantine recovery use confirmation in the web console. The admin API never
+returns private key material or tokens.
+
+### Policy enforcement
+
+Policy evaluation returns structured reasons (`trusted`, `unsigned`,
+`unknown_key`, `revoked_key`, `retired_key`, `signature_mismatch`,
+`content_mismatch`, `malformed_descriptor`, `quarantined`, `freshness_stale`,
+`revision_mismatch`, `scope_mismatch`). Integrity hashes alone are never
+labelled verified.
+
+Enforcement points:
+
+- seeding start (`share start` / admin start) and metadata/direct sharing
+  boundaries;
+- completed swarm download publication before the lock is written;
+- `arcad runner pull` install (verification before writing the Ollama store; the
+  report records trust state and publisher key id);
+- import/update paths (signed source-archive sidecars can be preserved; a
+  changed file list without a new valid signature fails closed);
+- public serving and catalog visibility.
+
+Quarantined/revoked items are blocked in every mode. In `lan_trusted` and
+`strict`, unsigned or untrusted items are removed from the public catalog and
+return `404` on public routes (`/api/catalog`, `/api/items/{id}`, `/files/...`,
+`/zip/...`, Hugging Face-compatible resolve/tree/refs routes and OCI routes);
+admin endpoints still see the full archive. In `local_only`, legacy unsigned
+items remain readable and servable locally.
+
+Failed verification is quarantined with a same-volume atomic rename to
+`<target>.trust-bad-<stamp>` (collision suffix `-1`, `-2`, ...) and an
+append-only event in `state/trust-audit.jsonl` recording item id, reason, key id,
+content root, timestamp and destination. If the volume is read-only or the
+rename fails, the audit event is still recorded, the item remains blocked in
+`state/trust-state.json`, and files are left in place: Arca never deletes the
+source or re-baselines the lock/manifest. Quarantine state persists across
+restarts; recovery requires an explicit `arcad trust recover <id>` (or the admin
+`POST /api/admin/trust/recover`) action, optionally with `--restore`.
+
+### Launch gate
+
+Defaults keep the gate closed: `sharing.enabled = false`,
+`trust.mode = "local_only"`, the persisted master switch off, and no sharing
+listener or discovery traffic at startup. While the trust gate is closed,
+configuration validation rejects `sharing.mode = "wide"` and public DNS-seed/DHT
+discovery when sharing is enabled; static/private `sharing.peers` remain the
+supported pilot path. `sharing.mode = "wide"` requires explicit
+`trust.mode = "strict"`. The runtime start paths (`share start` and metadata
+downloads) repeat the guard, and live discovery endpoints are skipped while the
+gate is closed. Explicit config/state opt-in (`sharing.enabled`, an explicit
+`lan_trusted`/`strict` trust mode and the persisted switch) is required to open
+discovery; nothing auto-starts. DHT announce is wired only for seed sessions
+with an allowed verified trust decision, explicit `sharing.mode = "wide"` plus
+`trust.mode = "strict"`, and an effective bound listener port; `mode = "lan"`
+never announces, and `sharing.discovery.dht.announce_interval_secs` (default
+`900`, clamped `60..=86400`) bounds announce frequency. The seed operator
+readiness contract is documented in
+[DISCOVERY.md](DISCOVERY.md#seed-operator-readiness-contract); a production seed
+server/crawler remains a separate future spec. The staged D39 gate decision is
+recorded in
+[`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md):
+`lan_trusted` is open for the explicit trusted static/private LAN pilot after
+S004+S005 evidence; `strict`/wide public/untrusted-peer release support remains
+closed pending the named external/operational gates in that report, while the
+explicit `wide` + `strict` configuration path stays gated and tested and is not
+advertised as release-supported. Defaults never change (`sharing.enabled =
+false`, `trust.mode = "local_only"`), and sharing stays experimental. Existing
+explicit static-LAN tests continue to use static peers only.
 
 ## [[volumes]]
 
@@ -587,6 +782,8 @@ state/
   jobs.json          persistent job queue
   curation.json      approved curation overlay
   sharing.json       sharing schema 2: global switch, opt-ins, pause and licence acknowledgements
+  trust-state.json   persistent trust quarantine/blocked items (schema 1)
+  trust-audit.jsonl  append-only trust quarantine/denial audit events
   server.lock        single-instance lock
   logs/              job logs
   zips/
@@ -767,6 +964,47 @@ or run `arcad init` to regenerate a configuration.
 If a volume root is unavailable, it contributes no items to the index. Reconnect
 the disk or restore the root, then restart or rebuild the index. Do not create a
 new empty volume at the same path while locks still refer to the old content.
+
+## Trust artifacts and publisher keys
+
+Trust metadata is additive and does not change manifest schema 1 or lock schema
+1. **Signed vs not:** publisher signatures cover the canonical lock payload in
+the sidecar (item id, repo, commit, requested revision, total bytes, content
+root, file list/hashes and `signed_at`) and the `.arcalink` envelope; target
+path, publisher display name, manifests, `arca.toml`, SHA-256 hashes alone,
+archive bytes and release binaries are not signed by publisher keys. Release
+assets have checksums but no maintainer signature. Signatures prove provenance,
+not safety or legal redistribution permission; no external security audit is
+claimed. The trust CLI described in [CLI.md](CLI.md#trust) uses:
+
+- `00_meta/trust/items/<item-id>.json` on the item's volume root: the signed
+  lock sidecar. It is written atomically only on writable volumes; read-only
+  volumes refuse signing. It stores the content root, publisher key id and
+  signed payload fields (id, repo, commit, requested revision, total bytes,
+  content root, timestamp and file list/hashes), excluding the item target.
+- a local `.arcalink` JSON file chosen explicitly by the operator: portable
+  provenance metadata signed with the `arca.arcalink.v1` domain. It carries the
+  source, licence, gated/redistributable labels and file list; it never
+  contains content bytes or grants redistribution permission.
+- publisher key files stored outside the archive: a PKCS#8 PEM private key
+  (mode `0600` on Unix when created by `arcad trust key generate`) and an SPKI
+  DER public key derived from it. The key id is
+  `rsa4096:<hex SHA-256 of the SPKI DER public key>`.
+
+Private keys are never stored in the archive, `00_meta`, the manifest, locks,
+`.arcalink`, logs, metrics or config backups. On Unix, `trust key generate`
+creates the private key with mode `0600`; on Windows restrict it with an
+operator-managed ACL giving access only to the Arca service account. Back them
+up separately with the same restrictive permissions and explicit warning:
+private key backups are sensitive material and must never enter an archive,
+`.arcalink` or repository. Losing a private key requires generating a new key,
+adding it to the keys file and re-signing (see [CLI.md](CLI.md#trust)); there is
+no recovery backdoor. Trust policy modes, trusted/revoked/retired key records,
+enforcement boundaries and quarantine are configured by the additive `[trust]`
+section and `config/trust-keys.toml` described above. `verify --hash` still
+reports unsigned/signed/verified/mismatch/invalid status without changing its
+integrity behavior. The trust boundary is RSA-4096 key material and its file
+permissions; this is not an external security audit.
 
 ## Security notes
 

@@ -51,6 +51,66 @@ experimental and must stay off. Release assets are checksummed but unsigned and
 have not been externally audited. The physical Raspberry Pi, 10 TB disk,
 power-loss, restore and 72-hour soak gates remain open.
 
+## Unreleased — trust-layer hardening (Sessions 001–007)
+
+> In-progress work on the trust layer. The staged D39 gate decision opens
+> `lan_trusted` for explicit trusted static/private LAN pilots; strict/wide
+> untrusted-peer release support remains closed pending the named gates in
+> `specs/trust-layer/release-gate.md`. P2P sharing remains experimental and off
+> by default; no external security audit is claimed.
+
+- **Launch gate and inert startup**: sharing stays disabled by default with
+  `trust.mode = "local_only"`; wide mode and public DNS-seed/DHT discovery are
+  rejected in configuration and runtime start paths, while static/private LAN
+  peers remain the pilot path.
+- **Global sharing bounds**: additive `global_max_connections` (default 128) and
+  `global_connection_rate_per_sec` (default 64) cap concurrent connections and
+  new connection attempts/accepts across all sessions and metadata downloads;
+  per-session bounds remain.
+- **Exposure contract**: Arca remains plain-HTTP/trusted-LAN by default. Any
+  non-loopback or wide exposure requires a TLS-terminating/authenticating
+  reverse proxy or firewall and must keep `/api/admin/*` off untrusted networks.
+  See `docs/SHARING.md`.
+- **Discovery observability**: counts-only discovery counters (lookups, seed/
+  DHT/PEX endpoints, failures, fallbacks, timeouts, caps, PEX drops, announce
+  outcomes, duration) are exposed in admin status JSON and as 14 additional
+  fixed OpenMetrics signals (26 total) with the existing whitelist and
+  100-series cap; no addresses, item ids, hashes or secrets.
+- **Session-gated DHT announce**: live DHT announce is wired only for seed
+  sessions with a trusted/verified item, explicit `sharing.mode = "wide"` plus
+  `trust.mode = "strict"`, a real bound listener port and an additive
+  `sharing.discovery.dht.announce_interval_secs` cooldown (default `900`,
+  clamped `60..=86400`). `lan`, download-only sessions, startup, metadata
+  lookups, missing/zero ports and unsigned/untrusted/unverified/quarantined/
+  trust-denied items never announce; logs/counters carry static labels only.
+- **Seed operator readiness**: `docs/DISCOVERY.md` and `docs/SHARING.md`
+  document the seed contract/runbook (authoritative DNS `A`/`AAAA`/TXT `v1`,
+  TTL/refresh rotation, liveness removal, global/private scope, no
+  keys/tokens/secret leakage, private LAN pilot vs wide mode, fallback to
+  static peers/`dht.bootstrap`/empty set, PEX only after the first connection).
+  No production seed server or crawler is implemented; that remains a separate
+  future spec.
+- **Dependency advisory triage**: `cargo-audit 0.23.0` scanned `Cargo.lock` on
+  2026-12-24 (RustSec DB 1691 advisories). `rsa 0.9.10`'s RUSTSEC-2023-0071 was
+  fixed by upgrading to `rsa 0.10.0`; `ringbuf 0.4.8` (RUSTSEC-2026-0293 via
+  `librqbit-utp 0.7.0`, `u8` elements whose `Drop` cannot panic) and the
+  unmaintained `chrono 0.4.46` warning are recorded as time-boxed accepted risks
+  in `deny.toml` with expiry `2027-03-24`. `cargo deny --locked check` passes.
+
+- **Trust status, admin controls and docs**: additive per-item trust status
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) with publisher key id, content root and live `checked_at`
+  (not persisted) is exposed in the CLI, item API, admin trust view and web UI
+  (EN/IT). Added audited admin re-verify (`POST /api/admin/trust/verify`) and
+  sign (`POST /api/admin/trust/sign`; verifies files/content root, writes only
+  the sidecar, never lock/manifest, never returns the private key). `RELEASE.md`
+  Phase 2 wording now names RSA-4096 RSA-PSS/SHA-256 (D5/D25) and records the
+  remaining external release conditions. Evidence and accepted risks are in
+  `specs/trust-layer/release-gate.md`; `lan_trusted` is opened for the explicit
+  trusted static/private LAN pilot, while strict/wide support remains gated and
+  not release-supported (no production seed server, external audit, Windows CI
+  observation or git hardening review in this program).
+
 ## Arca 0.7.0
 
 Arca 0.7.0 connects the archive to Ollama. A complete Ollama bundle can be

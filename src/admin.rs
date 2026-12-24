@@ -64,6 +64,13 @@ pub fn router() -> Router<AppState> {
         .route("/volumes/{id}", patch(volume_update))
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
+        .route("/trust", get(trust_status))
+        .route("/trust/verify", post(trust_verify_item))
+        .route("/trust/sign", post(trust_sign_item))
+        .route("/trust/recover", post(trust_recover))
+        .route("/trust/keys/add", post(trust_key_add))
+        .route("/trust/keys/revoke", post(trust_key_revoke))
+        .route("/trust/keys/retire", post(trust_key_retire))
         .route("/sharing/status", get(sharing_status))
         .route(
             "/sharing/settings",
@@ -294,6 +301,12 @@ async fn plan_preview(State(state): State<AppState>, Json(body): Json<Value>) ->
 async fn status(State(state): State<AppState>) -> Response {
     let archive = state.index.read().await.clone();
     let control = state.control.read().await.clone();
+    let trust_blocked = crate::trust::TrustStore::load(state.config.state_dir())
+        .map(|store| store.len())
+        .unwrap_or(0);
+    let trust_mode = crate::trust::TrustMode::parse(&state.config.trust.mode)
+        .map(|mode| mode.as_str().to_string())
+        .unwrap_or_else(|_| state.config.trust.mode.clone());
     let jobs = state.jobs.summary();
     let proposals = docs::list_proposals(&state.config);
     let pending = proposals
@@ -331,9 +344,513 @@ async fn status(State(state): State<AppState>) -> Response {
         },
         "docs": docs_count,
         "proposals_pending": pending,
+        "trust": {
+            "mode": trust_mode,
+            "quarantine": state.config.trust.quarantine,
+            "blocked": trust_blocked,
+        },
         "jobs": jobs,
         "sharing": state.jobs.sharing_status(),
     }))
+}
+
+async fn trust_status(State(state): State<AppState>) -> Response {
+    let policy = match crate::trust::TrustPolicy::from_config(&state.config) {
+        Ok(policy) => policy,
+        Err(err) => return internal(format!("cannot load trust policy: {err}")),
+    };
+    let store = match crate::trust::TrustStore::load(state.config.state_dir()) {
+        Ok(store) => store,
+        Err(err) => return internal(format!("cannot load trust state: {err:#}")),
+    };
+    let now = chrono::Utc::now();
+    let lifecycle = policy.keys().lifecycle_entries(now);
+    let active_keys = lifecycle.iter().filter(|entry| entry.active).count();
+    let retired_keys = lifecycle
+        .iter()
+        .filter(|entry| entry.state == crate::trust::KeyLifecycleState::Retired)
+        .count();
+    let revoked_keys = lifecycle
+        .iter()
+        .filter(|entry| entry.state == crate::trust::KeyLifecycleState::Revoked)
+        .count();
+    let archive = state.index.read().await.clone();
+    let mut items = Vec::with_capacity(archive.items.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for item in &archive.items {
+        seen.insert(item.id.clone());
+        let volume = state.config.volume(&item.volume);
+        let volume_root = volume.map(|volume| volume.root.as_path());
+        let lock =
+            volume_root.and_then(|root| crate::archive::Lock::load(root, &item.id).ok().flatten());
+        let manifest_item = volume_root.and_then(|root| {
+            crate::archive::Manifest::load(root)
+                .ok()
+                .and_then(|manifest| {
+                    manifest
+                        .items
+                        .into_iter()
+                        .find(|manifest_item| manifest_item.id == item.id)
+                })
+        });
+        items.push(crate::trust::evaluate_item_status_at(
+            &policy,
+            &store,
+            volume_root,
+            lock.as_ref(),
+            manifest_item.as_ref(),
+            &item.id,
+            crate::trust::TrustScope::Serving,
+            false,
+            now,
+        ));
+    }
+    for blocked in store.entries() {
+        if seen.contains(&blocked.item_id) {
+            continue;
+        }
+        items.push(crate::trust::evaluate_item_status_at(
+            &policy,
+            &store,
+            None,
+            None,
+            None,
+            &blocked.item_id,
+            crate::trust::TrustScope::Serving,
+            false,
+            now,
+        ));
+    }
+    items.sort_by(|left, right| left.item_id.cmp(&right.item_id));
+    let counts = crate::trust::ItemTrustCounts::from_statuses(&items);
+    ok(json!({
+        "ok": true,
+        "mode": policy.mode().as_str(),
+        "keys_file": policy.keys_file().display().to_string(),
+        "quarantine": policy.quarantine(),
+        "require_for_sharing": state.config.trust.require_for_sharing,
+        "require_for_runner": state.config.trust.require_for_runner,
+        "max_signature_age_secs": policy.max_signature_age_secs(),
+        "require_current_revision": policy.require_current_revision(),
+        "keys": policy.keys().len(),
+        "active_keys": active_keys,
+        "retired_keys": retired_keys,
+        "revoked_keys": revoked_keys,
+        "revocations": policy.keys().revocations().count(),
+        "key_lifecycle": lifecycle,
+        "blocked": store.entries().cloned().collect::<Vec<_>>(),
+        "counts": counts,
+        "checked_at": now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "checked_at_source": crate::trust::CHECKED_AT_SOURCE,
+        "items": items,
+    }))
+}
+
+async fn trust_key_add(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    use base64::Engine as _;
+    let Some(encoded) = body
+        .get("public_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing public_key (base64 SPKI DER)");
+    };
+    let der = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+        Ok(der) => der,
+        Err(_) => return bad("public_key is not valid standard base64 SPKI DER"),
+    };
+    let public_key = match crate::trust::PublicKey::from_spki_der(&der) {
+        Ok(key) => key,
+        Err(err) => return bad(format!("invalid public_key: {err}")),
+    };
+    let mut scopes = Vec::new();
+    for raw in string_list(&body, "scopes") {
+        let Some(scope) = crate::trust::TrustScope::parse_policy_scope(&raw) else {
+            return bad(format!(
+                "invalid scope {raw:?} (allowed: seeding, runner, import)"
+            ));
+        };
+        scopes.push(scope);
+    }
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let not_after = body
+        .get("not_after")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::add_key(
+            &keys_file,
+            &public_key,
+            name.as_deref(),
+            &scopes,
+            not_after.as_deref(),
+        )?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_add",
+            None,
+            Some(&entry.key_id),
+            "key_added",
+            None,
+            Some(&format!(
+                "scopes={:?} not_after={:?} name={:?}",
+                entry.scopes, entry.not_after, entry.name
+            )),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot add public key: {err:#}")),
+        Err(err) => internal(format!("key add task failed: {err}")),
+    }
+}
+
+async fn trust_key_revoke(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(key_id) = body
+        .get("key_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_id");
+    };
+    let Some(reason) = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing reason");
+    };
+    let effective = body
+        .get("effective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::revoke_key(&keys_file, &key_id, effective.as_deref(), &reason)?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_revoke",
+            None,
+            Some(&entry.key_id),
+            &reason,
+            None,
+            entry
+                .revocation_effective
+                .as_deref()
+                .map(|value| format!("effective {value}"))
+                .as_deref(),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot revoke key: {err:#}")),
+        Err(err) => internal(format!("key revoke task failed: {err}")),
+    }
+}
+
+async fn trust_key_retire(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(key_id) = body
+        .get("key_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_id");
+    };
+    let effective = body
+        .get("effective")
+        .or_else(|| body.get("not_after"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::retire_key(&keys_file, &key_id, effective.as_deref())?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_retire",
+            None,
+            Some(&entry.key_id),
+            "retired",
+            None,
+            entry
+                .not_after
+                .as_deref()
+                .map(|value| format!("retired at {value}"))
+                .as_deref(),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot retire key: {err:#}")),
+        Err(err) => internal(format!("key retire task failed: {err}")),
+    }
+}
+
+async fn trust_recover(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing id");
+    };
+    let restore = body
+        .get("restore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state_dir = state.config.state_dir().to_path_buf();
+    let id = id.to_string();
+    let recover_id = id.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::trust::recover_item(&state_dir, &recover_id, restore)
+    })
+    .await
+    {
+        Ok(Ok(Some(entry))) => ok(json!({ "ok": true, "recovered": entry })),
+        Ok(Ok(None)) => ok(json!({ "ok": false, "error": "item is not blocked", "id": id })),
+        Ok(Err(err)) => internal(format!("cannot recover item: {err:#}")),
+        Err(err) => internal(format!("recovery task failed: {err}")),
+    }
+}
+
+fn locate_trust_item(
+    config: &crate::config::Config,
+    id: &str,
+    volume: Option<&str>,
+) -> Result<
+    (
+        String,
+        PathBuf,
+        crate::archive::Lock,
+        Option<crate::archive::ManifestItem>,
+    ),
+    anyhow::Error,
+> {
+    let volumes: Vec<&crate::config::VolumeConfig> = match volume {
+        Some(volume_id) => {
+            let Some(volume) = config.volume(volume_id) else {
+                return Err(anyhow::anyhow!("volume {volume_id} not configured"));
+            };
+            vec![volume]
+        }
+        None => config.volumes.iter().collect(),
+    };
+    for volume in volumes {
+        if let Ok(Some(lock)) = crate::archive::Lock::load(&volume.root, id) {
+            let item = crate::archive::Manifest::load(&volume.root)
+                .ok()
+                .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == id));
+            return Ok((volume.id.clone(), volume.root.clone(), lock, item));
+        }
+    }
+    Err(anyhow::anyhow!(
+        "item {id} has no lock on a configured volume"
+    ))
+}
+
+async fn trust_verify_item(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing id");
+    };
+    let verify_disk = body
+        .get("verify_disk")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let volume = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let config = state.config.clone();
+    let item_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<_, anyhow::Error> {
+        let (volume_id, volume_root, lock, item) =
+            locate_trust_item(&config, &item_id, volume.as_deref())?;
+        let policy = crate::trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        let store = crate::trust::TrustStore::load(config.state_dir())
+            .map_err(|error| anyhow::anyhow!("cannot load trust state: {error}"))?;
+        let status = crate::trust::evaluate_item_status(
+            &policy,
+            &store,
+            Some(&volume_root),
+            Some(&lock),
+            item.as_ref(),
+            &item_id,
+            crate::trust::TrustScope::Serving,
+            verify_disk,
+        );
+        crate::trust::append_lifecycle_audit(
+            config.state_dir(),
+            "verify",
+            Some(&item_id),
+            status.key_id.as_deref(),
+            status.state.as_str(),
+            status.content_root.as_deref(),
+            Some(&format!(
+                "admin re-verify (disk_verified={verify_disk}, reason={})",
+                status.reason.as_str()
+            )),
+        )?;
+        Ok((volume_id, status))
+    })
+    .await;
+    match result {
+        Ok(Ok((volume_id, status))) => ok(json!({
+            "ok": true,
+            "volume": volume_id,
+            "verify_disk": verify_disk,
+            "item": status,
+            "audited": true,
+        })),
+        Ok(Err(err)) => bad(format!("cannot verify item: {err:#}")),
+        Err(err) => internal(format!("verification task failed: {err}")),
+    }
+}
+
+async fn trust_sign_item(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing id");
+    };
+    let Some(key_path) = body
+        .get("key_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_path");
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let signed_at = body
+        .get("signed_at")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let volume = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let config = state.config.clone();
+    let item_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<_, anyhow::Error> {
+        let (volume_id, volume_root, lock, item) =
+            locate_trust_item(&config, &item_id, volume.as_deref())?;
+        let writable = config
+            .volume(&volume_id)
+            .map(|volume| !volume.read_only)
+            .unwrap_or(false);
+        if !writable {
+            return Err(anyhow::anyhow!(
+                "volume {volume_id} is read-only: refusing to write a trust sidecar"
+            ));
+        }
+        let signing_key = crate::trust::SigningKey::load_pkcs8_pem_file(FsPath::new(&key_path))
+            .map_err(|error| anyhow::anyhow!("cannot load private key: {error}"))?;
+        let replacing = crate::trust::read_lock_sidecar(&volume_root, &lock.id)
+            .ok()
+            .flatten()
+            .is_some();
+        let signed_at = signed_at.unwrap_or_else(crate::trust::signed_at_now);
+        let (sidecar, path) = crate::trust::sign_item(
+            &volume_root,
+            writable,
+            &lock,
+            &signing_key,
+            name.as_deref(),
+            &signed_at,
+        )?;
+        crate::trust::append_lifecycle_audit(
+            config.state_dir(),
+            if replacing { "resign" } else { "sign" },
+            Some(&sidecar.item_id),
+            Some(&sidecar.publisher.key_id),
+            "signed",
+            Some(&sidecar.content_root),
+            Some(if replacing {
+                "admin re-signed item with a new signature"
+            } else {
+                "admin signed item"
+            }),
+        )?;
+        let policy = crate::trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        let store = crate::trust::TrustStore::load(config.state_dir())
+            .map_err(|error| anyhow::anyhow!("cannot load trust state: {error}"))?;
+        let status = crate::trust::evaluate_item_status(
+            &policy,
+            &store,
+            Some(&volume_root),
+            Some(&lock),
+            item.as_ref(),
+            &item_id,
+            crate::trust::TrustScope::Serving,
+            false,
+        );
+        Ok((volume_id, sidecar, path, status))
+    })
+    .await;
+    match result {
+        Ok(Ok((volume_id, sidecar, path, status))) => ok(json!({
+            "ok": true,
+            "volume": volume_id,
+            "sidecar": sidecar,
+            "path": path.display().to_string(),
+            "item": status,
+            "audited": true,
+        })),
+        Ok(Err(err)) => bad(format!("cannot sign item: {err:#}")),
+        Err(err) => internal(format!("signing task failed: {err}")),
+    }
 }
 
 async fn update_status(State(state): State<AppState>) -> Response {
@@ -2218,6 +2735,14 @@ const MAPPING_OUTCOMES: [&str; 7] = [
     "conflict",
 ];
 
+const DISCOVERY_ENDPOINT_SOURCES: [&str; 3] = ["dns_seed", "dht", "pex"];
+
+const DISCOVERY_FAILURE_SOURCES: [&str; 2] = ["dns_seed", "dht"];
+
+const DISCOVERY_ANNOUNCE_OUTCOMES: [&str; 2] = ["allowed", "refused"];
+
+const GLOBAL_CONNECTION_REJECTION_REASONS: [&str; 2] = ["concurrency", "rate"];
+
 fn session_state_label(state: &str) -> &'static str {
     match state {
         "idle" => "idle",
@@ -2449,6 +2974,163 @@ fn render_sharing_metrics_with_cap(status: &SharingStatus, cap: usize) -> String
         ));
     }
 
+    let discovery = &status.discovery;
+    writer.family(
+        "arca_sharing_discovery_lookups_total",
+        "Discovery lookups started since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_lookups_total {}",
+        discovery.lookups
+    ));
+
+    let endpoint_counts = [
+        discovery.seed_endpoints,
+        discovery.dht_endpoints,
+        discovery.pex_accepted,
+    ];
+    writer.family(
+        "arca_sharing_discovery_endpoints_total",
+        "Discovery endpoints accepted by bounded source.",
+        MetricKind::Counter,
+    );
+    for (source, count) in DISCOVERY_ENDPOINT_SOURCES.iter().zip(endpoint_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_endpoints_total{{source=\"{source}\"}} {count}"
+        ));
+    }
+
+    let failure_counts = [discovery.seed_failures, discovery.dht_failures];
+    writer.family(
+        "arca_sharing_discovery_failures_total",
+        "Discovery stage failures by bounded source.",
+        MetricKind::Counter,
+    );
+    for (source, count) in DISCOVERY_FAILURE_SOURCES.iter().zip(failure_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_failures_total{{source=\"{source}\"}} {count}"
+        ));
+    }
+
+    writer.family(
+        "arca_sharing_discovery_pex_dropped_total",
+        "PEX endpoints discarded by validation, dedupe or cap.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_pex_dropped_total {}",
+        discovery.pex_dropped
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_dht_fallbacks_total",
+        "DHT lookups that used configured bootstrap fallback.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_dht_fallbacks_total {}",
+        discovery.dht_fallbacks
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_stage_timeouts_total",
+        "Discovery stage deadlines that expired.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_stage_timeouts_total {}",
+        discovery.stage_timeouts
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_caps_hit_total",
+        "Discovery results that reached an endpoint or PEX cap.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_caps_hit_total {}",
+        discovery.caps_hit
+    ));
+
+    let announce_counts = [discovery.announce_allowed, discovery.announce_refused];
+    writer.family(
+        "arca_sharing_discovery_announces_total",
+        "Discovery lookups by bounded announce gate outcome.",
+        MetricKind::Counter,
+    );
+    for (outcome, count) in DISCOVERY_ANNOUNCE_OUTCOMES.iter().zip(announce_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_announces_total{{outcome=\"{outcome}\"}} {count}"
+        ));
+    }
+
+    let duration_micros = u64::try_from(discovery.total_duration.as_micros()).unwrap_or(u64::MAX);
+    writer.family(
+        "arca_sharing_discovery_duration_microseconds_total",
+        "Accumulated end-to-end discovery lookup duration in microseconds.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_duration_microseconds_total {duration_micros}"
+    ));
+
+    let global = &status.global_limits;
+    writer.family(
+        "arca_sharing_global_connections",
+        "Active sharing connections across all sessions.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connections {}",
+        global.active_connections
+    ));
+
+    writer.family(
+        "arca_sharing_global_connections_max",
+        "Configured global concurrent sharing connection cap.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connections_max {}",
+        global.max_connections
+    ));
+
+    writer.family(
+        "arca_sharing_global_connection_rate_limit",
+        "Configured global sharing connection attempts/accepts per second.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connection_rate_limit {}",
+        global.connection_rate_per_sec
+    ));
+
+    writer.family(
+        "arca_sharing_global_connection_attempts_total",
+        "Global sharing connection attempts and accepted inbound connections.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connection_attempts_total {}",
+        global.connection_attempts
+    ));
+
+    let rejection_counts = [global.rejected_concurrency, global.rejected_rate];
+    writer.family(
+        "arca_sharing_global_connection_rejections_total",
+        "Global sharing connections rejected by bounded reason.",
+        MetricKind::Counter,
+    );
+    for (reason, count) in GLOBAL_CONNECTION_REJECTION_REASONS
+        .iter()
+        .zip(rejection_counts)
+    {
+        writer.sample(format!(
+            "arca_sharing_global_connection_rejections_total{{reason=\"{reason}\"}} {count}"
+        ));
+    }
+
     writer.finish()
 }
 
@@ -2669,6 +3351,7 @@ mod usage_tests {
 #[cfg(test)]
 mod metrics_tests {
     use super::*;
+    use crate::discovery::stats::DiscoveryStatsSnapshot;
     use crate::sharing::manager::{
         ReachabilityReport, SessionReachabilityStatus, ShareItemStatus, ShareSessionStatus,
     };
@@ -2677,7 +3360,9 @@ mod metrics_tests {
     use crate::sharing::reachability::{
         MappingMetricsSnapshot, ReachabilityStatsSnapshot, ReachabilityView,
     };
-    use crate::sharing::runtime::{RuntimeStatsSnapshot, SessionProgressSnapshot};
+    use crate::sharing::runtime::{
+        GlobalLimitStatsSnapshot, RuntimeStatsSnapshot, SessionProgressSnapshot,
+    };
 
     fn progress(state: &str, pieces: u64, peers: [u64; 6]) -> SessionProgressSnapshot {
         SessionProgressSnapshot {
@@ -2793,6 +3478,36 @@ mod metrics_tests {
                     ..MappingMetricsSnapshot::default()
                 },
             },
+            discovery: DiscoveryStatsSnapshot {
+                lookups: 9,
+                seed_endpoints: 4,
+                seed_failures: 2,
+                dht_endpoints: 5,
+                dht_failures: 1,
+                dht_fallbacks: 3,
+                pex_accepted: 7,
+                pex_dropped: 2,
+                caps_hit: 4,
+                announce_allowed: 1,
+                announce_refused: 6,
+                stage_timeouts: 2,
+                total_duration: std::time::Duration::from_micros(123_456),
+                ..DiscoveryStatsSnapshot::default()
+            },
+            global_limits: GlobalLimitStatsSnapshot {
+                active_connections: 3,
+                max_connections: 128,
+                connection_rate_per_sec: 64,
+                connection_attempts: 12,
+                rejected_concurrency: 2,
+                rejected_rate: 4,
+            },
+            exposure: crate::sharing::manager::ExposureReport {
+                listen_loopback: false,
+                reverse_proxy_or_firewall_required: true,
+                wide: true,
+                reachability_enabled: true,
+            },
         }
     }
 
@@ -2810,7 +3525,7 @@ mod metrics_tests {
     }
 
     #[test]
-    fn renderer_emits_twelve_families_with_bounded_labels() {
+    fn renderer_emits_bounded_families_with_bounded_labels() {
         let text = render_sharing_metrics(&status_fixture());
         let families: Vec<&str> = text
             .lines()
@@ -2830,8 +3545,22 @@ mod metrics_tests {
             "arca_sharing_metadata_fetches",
             "arca_sharing_reachability_outcomes",
             "arca_sharing_mapping_outcomes",
+            "arca_sharing_discovery_lookups",
+            "arca_sharing_discovery_endpoints",
+            "arca_sharing_discovery_failures",
+            "arca_sharing_discovery_pex_dropped",
+            "arca_sharing_discovery_dht_fallbacks",
+            "arca_sharing_discovery_stage_timeouts",
+            "arca_sharing_discovery_caps_hit",
+            "arca_sharing_discovery_announces",
+            "arca_sharing_discovery_duration_microseconds",
+            "arca_sharing_global_connections",
+            "arca_sharing_global_connections_max",
+            "arca_sharing_global_connection_rate_limit",
+            "arca_sharing_global_connection_attempts",
+            "arca_sharing_global_connection_rejections",
         ];
-        assert_eq!(families.len(), 12, "families: {families:?}");
+        assert_eq!(families.len(), 26, "families: {families:?}");
         for name in expected {
             assert!(families.contains(&name), "missing family {name}");
         }
@@ -2884,6 +3613,30 @@ mod metrics_tests {
         {
             assert!(MAPPING_OUTCOMES.contains(&label_value(line, "outcome")));
         }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_endpoints_total{"))
+        {
+            assert!(DISCOVERY_ENDPOINT_SOURCES.contains(&label_value(line, "source")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_failures_total{"))
+        {
+            assert!(DISCOVERY_FAILURE_SOURCES.contains(&label_value(line, "source")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_announces_total{"))
+        {
+            assert!(DISCOVERY_ANNOUNCE_OUTCOMES.contains(&label_value(line, "outcome")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_global_connection_rejections_total{"))
+        {
+            assert!(GLOBAL_CONNECTION_REJECTION_REASONS.contains(&label_value(line, "reason")));
+        }
     }
 
     #[test]
@@ -2930,6 +3683,25 @@ mod metrics_tests {
             "arca_sharing_mapping_outcomes_total{outcome=\"delete_ok\"} 4",
             "arca_sharing_mapping_outcomes_total{outcome=\"delete_fail\"} 5",
             "arca_sharing_mapping_outcomes_total{outcome=\"conflict\"} 1",
+            "arca_sharing_discovery_lookups_total 9",
+            "arca_sharing_discovery_endpoints_total{source=\"dns_seed\"} 4",
+            "arca_sharing_discovery_endpoints_total{source=\"dht\"} 5",
+            "arca_sharing_discovery_endpoints_total{source=\"pex\"} 7",
+            "arca_sharing_discovery_failures_total{source=\"dns_seed\"} 2",
+            "arca_sharing_discovery_failures_total{source=\"dht\"} 1",
+            "arca_sharing_discovery_pex_dropped_total 2",
+            "arca_sharing_discovery_dht_fallbacks_total 3",
+            "arca_sharing_discovery_stage_timeouts_total 2",
+            "arca_sharing_discovery_caps_hit_total 4",
+            "arca_sharing_discovery_announces_total{outcome=\"allowed\"} 1",
+            "arca_sharing_discovery_announces_total{outcome=\"refused\"} 6",
+            "arca_sharing_discovery_duration_microseconds_total 123456",
+            "arca_sharing_global_connections 3",
+            "arca_sharing_global_connections_max 128",
+            "arca_sharing_global_connection_rate_limit 64",
+            "arca_sharing_global_connection_attempts_total 12",
+            "arca_sharing_global_connection_rejections_total{reason=\"concurrency\"} 2",
+            "arca_sharing_global_connection_rejections_total{reason=\"rate\"} 4",
         ] {
             assert!(text.contains(expected), "missing {expected} in:\n{text}");
         }
@@ -2950,5 +3722,22 @@ mod metrics_tests {
             assert!(!text.contains(value), "leaked {value} in:\n{text}");
         }
         assert!(text.contains("arca_sharing_sessions{state=\"other\"} 1"));
+    }
+
+    #[test]
+    fn renderer_handles_saturated_durations_and_unknown_values_without_growing_labels() {
+        let mut status = status_fixture();
+        status.discovery.total_duration = std::time::Duration::from_secs(u64::MAX);
+        status.discovery.lookups = u64::MAX;
+        status.sessions[0].progress.state = "x\"} evil=1".to_string();
+        status.sessions[1].progress.state = "UPPER".to_string();
+        let text = render_sharing_metrics(&status);
+        assert!(text
+            .contains("arca_sharing_discovery_duration_microseconds_total 18446744073709551615"));
+        assert!(text.contains("arca_sharing_discovery_lookups_total 18446744073709551615"));
+        assert!(text.contains("arca_sharing_sessions{state=\"other\"} 2"));
+        assert!(!text.contains("evil"));
+        assert!(!text.contains("UPPER"));
+        assert!(sample_lines(&text).len() <= SHARING_METRIC_SERIES_CAP);
     }
 }

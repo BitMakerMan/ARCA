@@ -106,6 +106,22 @@ fn limits() -> RuntimeLimits {
     }
 }
 
+#[test]
+fn runtime_global_limits_are_wired_from_limits() {
+    let runtime = SharingRuntime::new(RuntimeLimits {
+        global_max_connections: 9,
+        global_connection_rate_per_sec: 5,
+        ..limits()
+    });
+    let snapshot = runtime.global_limits();
+    assert_eq!(snapshot.active_connections, 0);
+    assert_eq!(snapshot.max_connections, 9);
+    assert_eq!(snapshot.connection_rate_per_sec, 5);
+    assert_eq!(snapshot.connection_attempts, 0);
+    assert_eq!(snapshot.rejected_concurrency, 0);
+    assert_eq!(snapshot.rejected_rate, 0);
+}
+
 fn endpoint_source(addr: Option<std::net::SocketAddr>) -> Box<dyn EndpointSource> {
     match addr {
         Some(addr) => Box::new(StaticEndpoints::new(vec![Endpoint::new(
@@ -246,6 +262,7 @@ async fn full_download_from_fixture_then_writes_lock() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock: lock.clone(),
             state_dir: state.clone(),
@@ -292,6 +309,7 @@ async fn malformed_bitfield_drops_only_the_offending_peer() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state.clone(),
@@ -334,6 +352,7 @@ async fn download_requires_opt_in() {
     let lock = make_lock("demo", "01_modelli/demo", &[("f", data)], 2);
     let runtime = SharingRuntime::new(limits());
     let result = runtime.start_download(SessionRequest {
+        trust: None,
         root: root.clone(),
         lock,
         state_dir: state,
@@ -362,6 +381,7 @@ async fn disk_budget_refuses_download_without_writing() {
     });
     runtime.opt_in("demo");
     let result = runtime.start_download(SessionRequest {
+        trust: None,
         root: root.clone(),
         lock,
         state_dir: state,
@@ -389,6 +409,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
 
     let paused = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock: lock.clone(),
             state_dir: state.clone(),
@@ -416,6 +437,7 @@ async fn pause_and_cancel_keep_partial_state_without_a_lock() {
 
     let cancelled = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -451,6 +473,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock: lock.clone(),
             state_dir: state.clone(),
@@ -479,6 +502,7 @@ async fn restart_resumes_from_the_bitmap_and_completes() {
     let (second_addr, second) = serve_fixture(data.clone(), key, 2, None, false).await;
     let resumed = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -534,6 +558,7 @@ async fn run_seed_case(name: &str, read_only: bool) {
     runtime.opt_in("demo");
     let handle = runtime
         .start_seed(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -691,6 +716,7 @@ async fn serving_refuses_a_missing_piece_and_serves_a_present_one() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -775,6 +801,7 @@ async fn storage_write_failure_stops_without_a_lock() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -809,6 +836,7 @@ async fn unverified_blocks_are_never_written_or_locked() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state.clone(),
@@ -845,6 +873,7 @@ async fn conflicting_sessions_are_refused() {
     runtime.opt_in("demo");
     let first = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock: lock.clone(),
             state_dir: state.clone(),
@@ -857,6 +886,7 @@ async fn conflicting_sessions_are_refused() {
         })
         .unwrap();
     let second = runtime.start_download(SessionRequest {
+        trust: None,
         root: root.clone(),
         lock,
         state_dir: state,
@@ -903,6 +933,7 @@ async fn slow_discovery_does_not_block_pause_or_cancel() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state,
@@ -961,6 +992,7 @@ async fn oversized_peer_message_is_rejected_without_corrupting_state() {
     runtime.opt_in("demo");
     let handle = runtime
         .start_download(SessionRequest {
+            trust: None,
             root: root.clone(),
             lock,
             state_dir: state.clone(),
@@ -1063,6 +1095,7 @@ fn provisional_request(
     session: SessionConfig,
 ) -> ProvisionalSessionRequest {
     ProvisionalSessionRequest {
+        trust: None,
         root: root.to_path_buf(),
         state_dir: state.to_path_buf(),
         connector: connector(),
@@ -1265,4 +1298,121 @@ async fn interrupted_metadata_download_leaves_no_lock_and_resumes() {
     assert!(!root.join("01_modelli/demo/.incomplete").exists());
     assert_eq!(runtime.stats().bytes_downloaded, 8);
     second.await.unwrap();
+}
+
+fn strict_trust_context(name: &str, state_dir: &Path) -> crate::trust::TrustContext {
+    let base = temp_root(name);
+    std::fs::create_dir_all(base.join("data")).unwrap();
+    let path = base.join("arca.toml");
+    std::fs::write(
+        &path,
+        "[[volumes]]\nid = \"main\"\nroot = \"data\"\n\n[admin]\nstate_dir = \"state\"\n\n[trust]\nmode = \"strict\"\n",
+    )
+    .unwrap();
+    crate::trust::test_support::write_keys_file(
+        &base.join("trust-keys.toml"),
+        &["seeding", "runner", "import"],
+    );
+    let config = crate::config::Config::load(&path).unwrap();
+    let policy = crate::trust::TrustPolicy::from_config(&config).unwrap();
+    crate::trust::TrustContext {
+        policy,
+        state_dir: state_dir.to_path_buf(),
+        volume_read_only: false,
+    }
+}
+
+#[tokio::test]
+async fn strict_completed_download_requires_trust_before_writing_the_lock() {
+    let root = temp_root("trust-download-unsigned");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"0123456789abcdef".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let key = swarm_key(&lock);
+    let (addr, fixture) = serve_fixture(data.clone(), key, 2, None, false).await;
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            trust: Some(strict_trust_context("trust-config-unsigned", &state)),
+            root: root.clone(),
+            lock,
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    match outcome {
+        SessionOutcome::Failed { reason } => {
+            assert!(reason.contains("trust policy denied import"), "{reason}");
+            assert!(reason.contains("unsigned"), "{reason}");
+        }
+        other => panic!("expected failed outcome, got {other:?}"),
+    }
+    assert!(!lock_path(&root, "demo").exists());
+    assert!(std::fs::read(root.join("01_modelli/demo/f")).unwrap() == data);
+    let events = crate::trust::audit_events(&state).unwrap();
+    assert!(events.iter().any(|event| event.action == "denied"));
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn strict_completed_download_accepts_a_trusted_sidecar() {
+    let root = temp_root("trust-download-signed");
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let data = b"0123456789abcdef".to_vec();
+    let lock = make_lock("demo", "01_modelli/demo", &[("f", &data)], 2);
+    let content = crate::trust::content_root::from_entries(&lock.files).unwrap();
+    let sidecar = crate::trust::build_lock_sidecar(
+        &lock,
+        &content,
+        crate::trust::test_support::test_key(),
+        None,
+        "2026-12-24T00:00:00Z",
+    )
+    .unwrap();
+    crate::trust::write_lock_sidecar(&root, true, &sidecar).unwrap();
+    let key = swarm_key(&lock);
+    let (addr, fixture) = serve_fixture(data.clone(), key, 2, None, false).await;
+    let runtime = SharingRuntime::new(limits());
+    runtime.opt_in("demo");
+    let handle = runtime
+        .start_download(SessionRequest {
+            trust: Some(strict_trust_context("trust-config-signed", &state)),
+            root: root.clone(),
+            lock,
+            state_dir: state.clone(),
+            connector: connector(),
+            listener: None,
+            local_peer_id: [2u8; 20],
+            endpoints: endpoint_source(Some(addr)),
+            session: session_config(2),
+            read_only: false,
+        })
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SessionOutcome::Completed {
+            pieces: 8,
+            bytes: 16,
+            lock_written: true,
+        }
+    );
+    assert!(lock_path(&root, "demo").exists());
+    assert_eq!(std::fs::read(root.join("01_modelli/demo/f")).unwrap(), data);
+    fixture.await.unwrap();
 }

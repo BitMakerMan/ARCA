@@ -94,6 +94,13 @@
     lastAdminError: "",
     status: null,
     control: null,
+    trust: null,
+    trustError: "",
+    trustNotice: "",
+    trustBusy: "",
+    trustSignId: "",
+    trustSignKey: "",
+    trustSignName: "",
     sharing: null,
     sharingBusy: "",
     sharingError: "",
@@ -914,6 +921,123 @@
       esc(label) + "</span>";
   }
 
+  function trustStateLabel(value) {
+    const key = String(value || "").toLowerCase();
+    const labels = {
+      unsigned: "unsigned",
+      unverified: "unverified",
+      verified: "verified",
+      revoked: "revoked",
+      retired: "retired",
+      tampered: "tampered",
+      quarantined: "quarantined",
+      unknown: "unknown",
+    };
+    return t(labels[key] || "unknown");
+  }
+
+  function keyStateLabel(value) {
+    const key = String(value || "").toLowerCase();
+    const labels = {
+      active: "Active key",
+      scheduled_retirement: "Scheduled retirement",
+      retired: "Retired key",
+      scheduled_revocation: "Scheduled revocation",
+      revoked: "Revoked key",
+      unknown: "unknown",
+    };
+    return t(labels[key] || "unknown");
+  }
+
+  function trustStateClass(value) {
+    switch (String(value || "").toLowerCase()) {
+      case "verified": return "ok";
+      case "unsigned": return "off";
+      case "unverified": return "warn";
+      case "revoked":
+      case "retired":
+      case "tampered":
+      case "quarantined": return "error";
+      default: return "off";
+    }
+  }
+
+  function trustBadgeHTML(trust) {
+    if (!trust || !trust.state) return "";
+    const state = String(trust.state);
+    const label = t("Trust") + ": " + trustStateLabel(state);
+    return '<span class="badge trust ' + trustStateClass(state) + '" data-no-i18n title="' +
+      esc(trust.state) + '">' + esc(label) + "</span>";
+  }
+
+  function trustWarningText(trust) {
+    if (!trust || !trust.state) return "";
+    switch (String(trust.state)) {
+      case "unsigned":
+        return trust.mode === "local_only"
+          ? t("Unsigned: no publisher signature. Local-only mode keeps it readable; hash integrity is not labelled verified.")
+          : t("Unsigned: no publisher signature. This trust mode hides it from public routes.");
+      case "unverified":
+        return t("Signed, but the publisher key is not trusted for this scope or mode.");
+      case "revoked":
+        return t("Publisher key revoked: blocked until explicitly recovered and re-signed.");
+      case "retired":
+        return t("Publisher key retired: re-sign with an active key.");
+      case "tampered":
+        return t("Tampered or mismatched signature or content: blocked and quarantined on verification.");
+      case "quarantined":
+        return t("Quarantined: blocked in every trust mode. Recovery is explicit and audited.");
+      default:
+        return "";
+    }
+  }
+
+  function trustMetaRowsHTML(trust) {
+    if (!trust) return "";
+    const rows = [];
+    rows.push('<div><dt>' + esc(t("Trust state")) + '</dt><dd><span class="admin-badge ' +
+      trustStateClass(trust.state) + '">' + esc(trustStateLabel(trust.state)) + "</span></dd></div>");
+    if (trust.reason) {
+      rows.push('<div><dt>' + esc(t("Reason")) + '</dt><dd data-no-i18n><code>' +
+        esc(String(trust.reason)) + "</code></dd></div>");
+    }
+    if (trust.mode) {
+      rows.push('<div><dt>' + esc(t("Trust mode")) + '</dt><dd data-no-i18n><code>' +
+        esc(String(trust.mode)) + "</code></dd></div>");
+    }
+    if (trust.key_id) {
+      rows.push('<div><dt>' + esc(t("Publisher key id")) + '</dt><dd data-no-i18n><code>' +
+        esc(String(trust.key_id)) + "</code></dd></div>");
+    }
+    if (trust.content_root) {
+      rows.push('<div><dt>' + esc(t("Content root")) + '</dt><dd data-no-i18n><code>' +
+        esc(String(trust.content_root)) + "</code></dd></div>");
+    }
+    if (trust.signed_at) {
+      rows.push('<div><dt>' + esc(t("Signed at")) + '</dt><dd>' + esc(fmtDate(trust.signed_at)) + "</dd></div>");
+    }
+    if (trust.checked_at) {
+      const source = trust.checked_at_source === "live" ? t("checked live, not persisted") : String(trust.checked_at_source || "");
+      rows.push('<div><dt>' + esc(t("Checked at")) + '</dt><dd>' + esc(fmtDate(trust.checked_at)) +
+        ' <span class="admin-muted" data-no-i18n>' + esc(source) + "</span></dd></div>");
+    }
+    if (trust.blocked_at) {
+      rows.push('<div><dt>' + esc(t("Blocked at")) + '</dt><dd>' + esc(fmtDate(trust.blocked_at)) + "</dd></div>");
+    }
+    return '<dl class="meta-list">' + rows.join("") + "</dl>";
+  }
+
+  function trustDetailHTML(trust) {
+    if (!trust) {
+      return '<p class="panel-caption">' + esc(t("Trust status is not available for this item.")) + "</p>";
+    }
+    const warning = trustWarningText(trust);
+    return trustMetaRowsHTML(trust) +
+      (warning ? '<p class="warning" data-no-i18n>' + esc(warning) + "</p>" : "") +
+      (trust.detail ? '<p class="panel-caption" data-no-i18n>' + esc(String(trust.detail)) + "</p>" : "") +
+      '<p class="panel-caption">' + esc(t("Trust signatures cover publisher provenance, not legal redistribution permission.")) + "</p>";
+  }
+
   // The language switch re-renders immediately, before the matching catalog
   // response arrives. Hide metadata generated for the previous language so a
   // card never shows a wrong or missing fallback marker for a moment.
@@ -1305,6 +1429,7 @@
       (format ? '<span class="badge fmt">' + esc(format) + "</span>" : "") +
       (item.release && item.release.quantization ? '<span class="badge">' + esc(item.release.quantization) + "</span>" : "") +
       (item.release && item.release.parameters ? '<span class="badge">' + esc(item.release.parameters) + "</span>" : "") +
+      trustBadgeHTML(item.trust) +
       '<span id="detailSharingBadge">' + sharingBadgeHTML(item.id) + "</span>";
 
     const sub = [];
@@ -1407,6 +1532,7 @@
       '<aside class="detail-side">' +
       '<section class="panel detail-panel"><h3>Identity</h3><dl class="meta-list">' + meta + "</dl></section>" +
       '<section class="panel detail-panel"><h3>Provenance</h3><dl class="meta-list">' + provenance + "</dl></section>" +
+      '<section class="panel detail-panel"><h3>' + esc(t("Trust status")) + "</h3>" + trustDetailHTML(item.trust) + "</section>" +
       '<section class="panel detail-panel"><h3>License</h3>' + license + "</section>" +
       "</aside>" +
       "</div>";
@@ -2313,6 +2439,26 @@
       shareAction(sharing.dataset.sharingAction, sharing.dataset.sharingId || "", sharing.dataset.sharingMode || "");
       return;
     }
+    const trustActionEl = target.closest("[data-trust-action]");
+    if (trustActionEl) {
+      event.preventDefault();
+      trustAction(
+        trustActionEl.dataset.trustAction,
+        trustActionEl.dataset.trustId || "",
+        trustActionEl.dataset.trustRestore === "true"
+      );
+      return;
+    }
+    const trustKeyActionEl = target.closest("[data-trust-key-action]");
+    if (trustKeyActionEl) {
+      event.preventDefault();
+      trustAction(
+        trustKeyActionEl.dataset.trustKeyAction,
+        trustKeyActionEl.dataset.trustKeyId || "",
+        false
+      );
+      return;
+    }
     const downloadAction = target.closest("[data-download-action]");
     if (downloadAction) {
       event.preventDefault();
@@ -2616,6 +2762,10 @@
       submitSharingDownload(event);
       return;
     }
+    if (event.target.id === "trustSignForm") {
+      submitTrustSign(event);
+      return;
+    }
     if (event.target.id === "downloadForm") {
       event.preventDefault();
       reviewDownload();
@@ -2693,6 +2843,18 @@
     }
     if (event.target.id === "sharingItemId") {
       admin.sharingId = event.target.value || "";
+      return;
+    }
+    if (event.target.id === "trustSignId") {
+      admin.trustSignId = event.target.value || "";
+      return;
+    }
+    if (event.target.id === "trustSignKey") {
+      admin.trustSignKey = event.target.value || "";
+      return;
+    }
+    if (event.target.id === "trustSignName") {
+      admin.trustSignName = event.target.value || "";
       return;
     }
     if (event.target.id === "sharingSettingsToml") {
@@ -3053,6 +3215,14 @@
       if (!admin.sharingSettings && !admin.sharingSettingsLoading && !admin.sharingSettingsError) {
         calls.push(loadSharingSettings());
       }
+    }
+    if (!inDownloads && (admin.tab === "overview" || admin.tab === "sharing")) {
+      calls.push(adminApi("/api/admin/trust").then(function (value) {
+        admin.trust = value || null;
+        admin.trustError = "";
+      }).catch(function (err) {
+        admin.trustError = (err && err.message) || "Trust status unavailable";
+      }));
     }
     if (!inDownloads && admin.tab === "settings") {
       calls.push(loadSettings());
@@ -3771,6 +3941,7 @@
       '<div><dt>Downloads</dt><dd>' + esc(engine.download_jobs || "—") + " parallel</dd></div>" +
       "</dl></section>" +
       '<section class="panel"><div class="panel-head"><h2>Active work</h2><span class="panel-note">' + fmtNum(summary.queued || 0) + " queued</span></div>" + activeHTML + "</section>" +
+      adminTrustSummaryHTML() +
       "</div>" +
       '<div class="admin-grid">' +
       '<section class="panel"><div class="panel-head"><h2>LLM engines</h2><button class="link-btn" type="button" data-admin-goto="settings" data-settings-page="providers">Configure</button></div>' + providersHTML +
@@ -5554,6 +5725,292 @@
     }
   }
 
+  function trustNoticeHTML() {
+    if (admin.trustError) {
+      return '<div class="callout admin-notice"><strong>' + esc(t("Trust")) + '</strong><p data-no-i18n>' +
+        esc(admin.trustError) + "</p></div>";
+    }
+    if (admin.trustNotice) {
+      return '<div class="callout admin-notice"><strong>' + esc(t("Trust")) + '</strong><p data-no-i18n>' +
+        esc(admin.trustNotice) + "</p></div>";
+    }
+    return "";
+  }
+
+  function trustActionButton(action, id, label, tone, disabled, restore) {
+    const off = !!admin.trustBusy || !!disabled;
+    return '<button class="btn btn-ghost btn-sm' + (tone ? " " + tone : "") +
+      '" type="button" data-trust-action="' + esc(action) + '" data-trust-id="' + esc(id) + '"' +
+      (restore ? ' data-trust-restore="true"' : "") + (off ? " disabled" : "") + ">" +
+      esc(t(label)) + "</button>";
+  }
+
+  function trustKeyActionButton(action, keyId, label, danger) {
+    return '<button class="link-btn' + (danger ? " danger" : "") + '" type="button" data-trust-key-action="' +
+      esc(action) + '" data-trust-key-id="' + esc(keyId) + '"' +
+      (admin.trustBusy ? " disabled" : "") + ">" + esc(t(label)) + "</button>";
+  }
+
+  function adminTrustSummaryHTML() {
+    const trust = admin.trust;
+    if (!trust) {
+      if (admin.trustError) {
+        return '<section class="panel"><div class="panel-head"><h2>' + esc(t("Trust")) + "</h2></div>" +
+          '<div class="empty-files"><strong>' + esc(t("Trust status unavailable")) + "</strong><p>" +
+          esc(admin.trustError) + "</p></div></section>";
+      }
+      return '<section class="panel"><div class="panel-head"><h2>' + esc(t("Trust")) + "</h2></div>" +
+        '<div class="admin-loading"><div class="sk w40"></div><div class="sk w80"></div></div></section>';
+    }
+    const counts = trust.counts || {};
+    const mode = String(trust.mode || "local_only");
+    return '<section class="panel"><div class="panel-head"><h2>' + esc(t("Trust")) +
+      '</h2><span class="panel-note" data-no-i18n>' + esc(mode) + "</span></div>" +
+      '<dl class="meta-list">' +
+      '<div><dt>' + esc(t("Keys")) + "</dt><dd>" + fmtNum(trust.keys) + " · " +
+      esc(t("Active keys")) + " " + fmtNum(trust.active_keys) + " · " +
+      esc(t("retired")) + " " + fmtNum(trust.retired_keys) + " · " +
+      esc(t("revoked")) + " " + fmtNum(trust.revoked_keys) + "</dd></div>" +
+      '<div><dt>' + esc(t("Verified")) + "</dt><dd>" + fmtNum(counts.verified) + "</dd></div>" +
+      '<div><dt>' + esc(t("Unsigned")) + "</dt><dd>" + fmtNum(counts.unsigned) + "</dd></div>" +
+      '<div><dt>' + esc(t("Unverified")) + "</dt><dd>" + fmtNum(counts.unverified) + "</dd></div>" +
+      '<div><dt>' + esc(t("Blocked")) + "</dt><dd>" + fmtNum(counts.revoked) + " " + esc(t("revoked")) +
+      " · " + fmtNum(counts.retired) + " " + esc(t("retired")) +
+      " · " + fmtNum(counts.tampered) + " " + esc(t("tampered")) +
+      " · " + fmtNum(counts.quarantined) + " " + esc(t("quarantined")) + "</dd></div>" +
+      '<div><dt>' + esc(t("Checked at")) + "</dt><dd>" + esc(trust.checked_at ? fmtDate(trust.checked_at) : "—") +
+      ' <span class="admin-muted" data-no-i18n>' + esc(t("checked live, not persisted")) + "</span></dd></div>" +
+      "</dl>" +
+      '<p class="warning">' + esc(mode === "local_only"
+        ? t("Trust mode local_only keeps unsigned items readable locally; wide and untrusted sharing stay gated.")
+        : t("Strict trust modes require a trusted publisher signature; unsigned or untrusted items are hidden from public routes.")) +
+      "</p></section>";
+  }
+
+  function adminTrustDetailHTML() {
+    const trust = admin.trust;
+    const notice = trustNoticeHTML();
+    if (!trust) {
+      return notice + adminTrustSummaryHTML();
+    }
+    const counts = trust.counts || {};
+    const lifecycle = Array.isArray(trust.key_lifecycle) ? trust.key_lifecycle : [];
+    const items = Array.isArray(trust.items) ? trust.items : [];
+    const keyRows = lifecycle.map(function (entry) {
+      const keyId = String(entry.key_id || "");
+      const state = String(entry.state || "unknown");
+      const scopes = Array.isArray(entry.scopes) && entry.scopes.length
+        ? entry.scopes.join(", ")
+        : "—";
+      const expiry = entry.not_after || entry.revocation_effective || "—";
+      const actions = [];
+      if (entry.active) {
+        actions.push(trustKeyActionButton("retire", keyId, "Retire", false));
+        actions.push(trustKeyActionButton("revoke", keyId, "Revoke", true));
+      }
+      return "<tr>" +
+        '<td><code data-no-i18n>' + esc(keyId) + "</code>" +
+        (entry.name ? '<div class="admin-muted" data-no-i18n>' + esc(entry.name) + "</div>" : "") + "</td>" +
+        '<td><span class="admin-badge ' + (entry.active ? "ok" : state === "revoked" || state === "retired" ? "error" : "warn") +
+        '" data-no-i18n>' + esc(keyStateLabel(state)) + "</span>" +
+        (entry.overlap ? ' <span class="admin-badge warn" data-no-i18n>' + esc(t("overlap")) + "</span>" : "") + "</td>" +
+        '<td data-no-i18n>' + esc(scopes) + "</td>" +
+        '<td>' + esc(expiry === "—" ? "—" : fmtDate(expiry)) + "</td>" +
+        '<td>' + actions.join(" ") + "</td>" +
+        "</tr>";
+    }).join("");
+    const itemRows = items.map(function (item) {
+      const id = String(item.item_id || "");
+      const state = String(item.state || "unknown");
+      const actions = [
+        trustActionButton("verify", id, "Re-verify", "", admin.trustBusy, false),
+      ];
+      if (item.blocked_at || state === "quarantined") {
+        actions.push(trustActionButton("recover", id, "Recover", "", admin.trustBusy, false));
+        actions.push(trustActionButton("recover", id, "Recover and restore", "danger", admin.trustBusy, true));
+      }
+      return "<tr>" +
+        "<td><strong data-no-i18n>" + esc(id) + "</strong>" +
+        (item.blocked_at ? '<div class="admin-muted">' + esc(t("blocked")) + " " + esc(fmtDate(item.blocked_at)) + "</div>" : "") +
+        "</td>" +
+        '<td><span class="admin-badge ' + trustStateClass(state) + '" data-no-i18n>' + esc(trustStateLabel(state)) + "</span></td>" +
+        '<td data-no-i18n><code>' + esc(String(item.reason || "—")) + "</code></td>" +
+        '<td data-no-i18n>' + esc(item.key_id ? String(item.key_id) : "—") + "</td>" +
+        '<td>' + esc(item.checked_at ? fmtDate(item.checked_at) : "—") + "</td>" +
+        '<td>' + actions.join(" ") + "</td>" +
+        "</tr>";
+    }).join("");
+    const countsLine =
+      '<div class="admin-grid">' +
+      adminTrustSummaryHTML() +
+      '<section class="panel"><div class="panel-head"><h2>' + esc(t("Item counts")) + "</h2></div>" +
+      '<dl class="meta-list">' +
+      '<div><dt>' + esc(t("Verified")) + "</dt><dd>" + fmtNum(counts.verified) + "</dd></div>" +
+      '<div><dt>' + esc(t("Unsigned")) + "</dt><dd>" + fmtNum(counts.unsigned) + "</dd></div>" +
+      '<div><dt>' + esc(t("Unverified")) + "</dt><dd>" + fmtNum(counts.unverified) + "</dd></div>" +
+      '<div><dt>' + esc(t("Revoked")) + "</dt><dd>" + fmtNum(counts.revoked) + "</dd></div>" +
+      '<div><dt>' + esc(t("Retired")) + "</dt><dd>" + fmtNum(counts.retired) + "</dd></div>" +
+      '<div><dt>' + esc(t("Tampered")) + "</dt><dd>" + fmtNum(counts.tampered) + "</dd></div>" +
+      '<div><dt>' + esc(t("Quarantined")) + "</dt><dd>" + fmtNum(counts.quarantined) + "</dd></div>" +
+      "</dl></section></div>";
+    const keysPanel = '<section class="panel"><div class="panel-head"><h2>' + esc(t("Publisher keys")) +
+      '</h2><span class="panel-note">' + esc(t("public keys only")) + "</span></div>" +
+      (lifecycle.length
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>' + esc(t("Key")) +
+          "</th><th>" + esc(t("State")) + "</th><th>" + esc(t("Scopes")) + "</th><th>" + esc(t("Retirement or revocation")) +
+          "</th><th></th></tr></thead><tbody>" + keyRows + "</tbody></table></div>"
+        : '<div class="empty-files"><strong>' + esc(t("No trusted keys")) + "</strong><p>" +
+          esc(t("Add a publisher public key with the CLI or the admin API.")) + "</p></div>") +
+      '<p class="panel-caption">' + esc(t("Private keys are never stored in the archive or returned by the admin API.")) + "</p></section>";
+    const itemsPanel = '<section class="panel"><div class="panel-head"><h2>' + esc(t("Item trust status")) +
+      '</h2><span class="panel-note">' + fmtNum(items.length) + " " + esc(t("items")) + "</span></div>" +
+      (items.length
+        ? '<div class="table-scroll"><table class="api-table admin-table"><thead><tr><th>' + esc(t("Item")) +
+          "</th><th>" + esc(t("Trust state")) + "</th><th>" + esc(t("Reason")) + "</th><th>" +
+          esc(t("Publisher key id")) + "</th><th>" + esc(t("Checked at")) + "</th><th></th></tr></thead><tbody>" +
+          itemRows + "</tbody></table></div>"
+        : '<div class="empty-files"><strong>' + esc(t("No items")) + "</strong></div>") +
+      '<p class="panel-caption">' + esc(t("Checked at is computed live for this response and is not persisted. Signed at and blocked at are persisted timestamps.")) +
+      "</p></section>";
+    const signPanel = '<section class="panel"><div class="panel-head"><h2>' + esc(t("Sign a verified item")) +
+      '</h2><span class="panel-note">' + esc(t("sidecar only")) + "</span></div>" +
+      '<form id="trustSignForm" class="admin-form-grid" autocomplete="off">' +
+      '<label class="field"><span>' + esc(t("Item id")) + '</span><input class="form-input" id="trustSignId" value="' +
+      esc(admin.trustSignId) + '" spellcheck="false"></label>' +
+      '<label class="field"><span>' + esc(t("Private key path (server local)")) + '</span><input class="form-input" id="trustSignKey" value="' +
+      esc(admin.trustSignKey) + '" spellcheck="false"></label>' +
+      '<label class="field"><span>' + esc(t("Publisher label (optional)")) + '</span><input class="form-input" id="trustSignName" value="' +
+      esc(admin.trustSignName) + '" spellcheck="false"></label>' +
+      '<div class="admin-actions"><button class="btn btn-primary btn-sm" type="submit"' +
+      (admin.trustBusy ? " disabled" : "") + ">" + esc(t("Sign item")) + "</button></div>" +
+      "</form>" +
+      '<p class="panel-caption">' + esc(t("Signing verifies every file and the content root, writes only the signed sidecar, and never rewrites the lock or manifest. The private key is read from the server-local path and never returned.")) +
+      "</p></section>";
+    return notice + countsLine + keysPanel + itemsPanel + signPanel;
+  }
+
+  async function trustAction(action, id, restore) {
+    if (admin.trustBusy) return;
+    const targetId = String(id || "").trim();
+    if (!targetId) return;
+    let path = "";
+    const body = {};
+    if (action === "verify") {
+      path = "/api/admin/trust/verify";
+      body.id = targetId;
+      body.verify_disk = true;
+    } else if (action === "recover") {
+      const confirmed = await askConfirm({
+        title: t("Recover quarantined item?"),
+        message: (restore
+          ? t("Clear the trust block for") + " " + targetId + " " + t("and restore the quarantined directory?")
+          : t("Clear the trust block for") + " " + targetId + "?") +
+          "\n\n" + t("Recovery is explicit and audited. Files are not re-signed or re-baselined."),
+        confirmLabel: restore ? t("Recover and restore") : t("Recover"),
+        danger: true,
+      });
+      if (!confirmed) return;
+      path = "/api/admin/trust/recover";
+      body.id = targetId;
+      body.restore = !!restore;
+    } else if (action === "revoke") {
+      const confirmed = await askConfirm({
+        title: t("Revoke publisher key?"),
+        message: t("Revoke") + " " + targetId + "? " +
+          t("New verification of signatures by this key will fail closed. Re-sign items with a replacement key."),
+        confirmLabel: t("Revoke key"),
+        danger: true,
+      });
+      if (!confirmed) return;
+      path = "/api/admin/trust/keys/revoke";
+      body.key_id = targetId;
+      body.reason = "revoked via admin console";
+    } else if (action === "retire") {
+      const confirmed = await askConfirm({
+        title: t("Retire publisher key?"),
+        message: t("Retire") + " " + targetId + "? " +
+          t("Signatures will fail verification once retirement is effective."),
+        confirmLabel: t("Retire key"),
+        danger: true,
+      });
+      if (!confirmed) return;
+      path = "/api/admin/trust/keys/retire";
+      body.key_id = targetId;
+    } else {
+      return;
+    }
+    admin.trustBusy = action;
+    admin.trustError = "";
+    admin.trustNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi(path, { method: "POST", body: body });
+      if (action === "verify") {
+        admin.trustNotice = t("Re-verify completed.") + " " + targetId + ": " +
+          trustStateLabel(data.item && data.item.state);
+      } else if (action === "recover") {
+        admin.trustNotice = data && data.ok
+          ? t("Recovery completed.") + " " + targetId
+          : t("Recovery skipped.") + " " + targetId;
+      } else if (action === "revoke") {
+        admin.trustNotice = t("Key revoked.") + " " + targetId;
+      } else if (action === "retire") {
+        admin.trustNotice = t("Key retired.") + " " + targetId;
+      }
+      await refreshAdminData(true);
+    } catch (err) {
+      admin.trustError = (err && err.message) || t("Trust action failed");
+    } finally {
+      admin.trustBusy = "";
+      renderAdmin();
+    }
+  }
+
+  async function submitTrustSign(event) {
+    event.preventDefault();
+    if (admin.trustBusy) return;
+    const id = String(admin.trustSignId || "").trim();
+    const keyPath = String(admin.trustSignKey || "").trim();
+    const name = String(admin.trustSignName || "").trim();
+    if (!id) {
+      admin.trustError = t("Enter an item id to sign.");
+      renderAdmin();
+      return;
+    }
+    if (!keyPath) {
+      admin.trustError = t("Enter the server-local private key path.");
+      renderAdmin();
+      return;
+    }
+    const confirmed = await askConfirm({
+      title: t("Sign this item?"),
+      message: t("Sign item") + " " + id + "? " +
+        t("Arca verifies files and content root, writes only the signed sidecar, and never rewrites the lock or manifest."),
+      confirmLabel: t("Sign item"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    admin.trustBusy = "sign";
+    admin.trustError = "";
+    admin.trustNotice = "";
+    renderAdmin();
+    try {
+      const data = await adminApi("/api/admin/trust/sign", {
+        method: "POST",
+        body: { id: id, key_path: keyPath, name: name || undefined },
+      });
+      admin.trustNotice = t("Item signed.") + " " + id + ": " +
+        trustStateLabel(data.item && data.item.state);
+      admin.trustSignKey = "";
+      await refreshAdminData(true);
+    } catch (err) {
+      admin.trustError = (err && err.message) || t("Signing failed");
+    } finally {
+      admin.trustBusy = "";
+      renderAdmin();
+    }
+  }
+
   function adminSharingHTML() {
     const s = admin.sharing;
     const notice = admin.sharingError
@@ -5828,6 +6285,7 @@
     return notice +
       experimentalNotice +
       masterPanel +
+      adminTrustDetailHTML() +
       '<div class="admin-grid">' + summaryPanel + countersPanel + reachPanel + "</div>" +
       '<section class="panel"><div class="panel-head"><h2>Sharing configuration</h2>' +
       '<button class="btn btn-ghost btn-sm" type="button" data-settings-share-link>Open settings</button></div>' +

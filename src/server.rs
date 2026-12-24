@@ -43,6 +43,63 @@ pub struct AppState {
     pub config_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+fn item_public(state: &AppState, item: &Item) -> bool {
+    let volume = state.config.volume(&item.volume);
+    let volume_root = volume.map(|volume| volume.root.as_path());
+    let lock =
+        volume_root.and_then(|root| crate::archive::Lock::load(root, &item.id).ok().flatten());
+    let manifest_item = volume_root.and_then(|root| {
+        crate::archive::Manifest::load(root)
+            .ok()
+            .and_then(|manifest| {
+                manifest
+                    .items
+                    .into_iter()
+                    .find(|manifest_item| manifest_item.id == item.id)
+            })
+    });
+    crate::trust::public_visible(
+        &state.config,
+        volume_root,
+        lock.as_ref(),
+        manifest_item.as_ref(),
+        &item.id,
+    )
+}
+
+fn item_trust_sidecar(state: &AppState, item: &Item) -> Option<crate::trust::LockSidecar> {
+    let volume = state.config.volume(&item.volume)?;
+    crate::trust::read_lock_sidecar(&volume.root, &item.id)
+        .ok()
+        .flatten()
+}
+
+fn item_trust_status(state: &AppState, item: &Item) -> crate::trust::ItemTrustStatus {
+    let volume = state.config.volume(&item.volume);
+    let volume_root = volume.map(|volume| volume.root.as_path());
+    let lock =
+        volume_root.and_then(|root| crate::archive::Lock::load(root, &item.id).ok().flatten());
+    let manifest_item = volume_root.and_then(|root| {
+        crate::archive::Manifest::load(root)
+            .ok()
+            .and_then(|manifest| {
+                manifest
+                    .items
+                    .into_iter()
+                    .find(|manifest_item| manifest_item.id == item.id)
+            })
+    });
+    crate::trust::evaluate_item_status_for_config(
+        &state.config,
+        volume_root,
+        lock.as_ref(),
+        manifest_item.as_ref(),
+        &item.id,
+        crate::trust::TrustScope::Serving,
+        false,
+    )
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_page))
@@ -342,7 +399,9 @@ async fn oci_get(
     req: Request,
 ) -> Response {
     let index = state.index.read().await.clone();
-    crate::oci::handle(&state.config, &index, &rest, req).await
+    let mut filtered = (*index).clone();
+    filtered.items.retain(|item| item_public(&state, item));
+    crate::oci::handle(&state.config, &filtered, &rest, req).await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -365,12 +424,32 @@ async fn catalog(
 ) -> impl IntoResponse {
     let index = state.index.read().await.clone();
     let lang = query.lang.as_deref().unwrap_or("en");
-    let mut items = index.items.clone();
+    let mut items = index
+        .items
+        .clone()
+        .into_iter()
+        .filter(|item| item_public(&state, item))
+        .collect::<Vec<_>>();
     if let Some(complete) = query.complete {
         items.retain(|i| i.complete == complete);
     }
     if let Some(kind) = &query.kind {
         items.retain(|i| i.kind.eq_ignore_ascii_case(kind));
+    }
+    let visible_total = items.len();
+    let visible_complete = items.iter().filter(|item| item.complete).count();
+    let visible_bytes: u64 = items
+        .iter()
+        .filter(|item| item.complete)
+        .map(|item| item.size_bytes)
+        .sum();
+    let mut volumes = index.volumes.clone();
+    for volume in &mut volumes {
+        volume.items = items.iter().filter(|item| item.volume == volume.id).count();
+        volume.complete = items
+            .iter()
+            .filter(|item| item.volume == volume.id && item.complete)
+            .count();
     }
     let items: Vec<Value> = items
         .into_iter()
@@ -388,12 +467,12 @@ async fn catalog(
     Json(json!({
         "schema": index.schema,
         "generated_at": index.generated_at,
-        "volumes": index.volumes,
+        "volumes": volumes,
         "items": items,
         "totals": {
-            "items": index.items.len(),
-            "complete": index.complete_count(),
-            "bytes_complete": index.total_bytes_complete(),
+            "items": visible_total,
+            "complete": visible_complete,
+            "bytes_complete": visible_bytes,
         }
     }))
 }
@@ -405,8 +484,17 @@ async fn item_detail(
 ) -> Response {
     let index = state.index.read().await.clone();
     match index.items.iter().find(|i| i.id == id) {
-        Some(item) => {
+        Some(item) if item_public(&state, item) => {
             let mut value = serde_json::to_value(item).unwrap_or_else(|_| json!({}));
+            let status = item_trust_status(&state, item);
+            let mut trust =
+                serde_json::to_value(&status).unwrap_or_else(|_| json!({ "state": status.state }));
+            if let Some(sidecar) = item_trust_sidecar(&state, item) {
+                if let Ok(sidecar_value) = serde_json::to_value(&sidecar) {
+                    trust["sidecar"] = sidecar_value;
+                }
+            }
+            value["trust"] = trust;
             if let Some(docs) = crate::docs::catalog_metadata(
                 &state.config,
                 &item.id,
@@ -416,7 +504,7 @@ async fn item_detail(
             }
             Json(value).into_response()
         }
-        None => (
+        _ => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "item not found", "id": id })),
         )
@@ -430,6 +518,16 @@ async fn public_doc(
     Query(query): Query<DocQuery>,
 ) -> Response {
     let lang = query.lang.as_deref().unwrap_or("en");
+    let index = state.index.read().await.clone();
+    if let Some(item) = index.items.iter().find(|item| item.id == id) {
+        if !item_public(&state, item) {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "documentation not available", "id": id })),
+            )
+                .into_response();
+        }
+    }
     match crate::docs::get_doc_in(&state.config, &id, lang) {
         Some(doc) => Json(doc).into_response(),
         None => (
@@ -454,6 +552,9 @@ async fn serve_file(
     let Some(item) = index.items.iter().find(|i| i.id == id) else {
         return error_response(StatusCode::NOT_FOUND, "item not found");
     };
+    if !item_public(&state, item) {
+        return error_response(StatusCode::NOT_FOUND, "item not found");
+    }
     if !item.complete {
         return error_response(StatusCode::CONFLICT, "item not yet complete");
     }
@@ -482,6 +583,9 @@ async fn download_zip(
     let Some(item) = index.items.iter().find(|item| item.id == id) else {
         return error_response(StatusCode::NOT_FOUND, "item not found");
     };
+    if !item_public(&state, item) {
+        return error_response(StatusCode::NOT_FOUND, "item not found");
+    }
     if !item.kind.eq_ignore_ascii_case("git") {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -715,7 +819,7 @@ async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     if let Some((repo, revision, filename, kind)) = parse_resolve_path(&path) {
         let index = state.index.read().await.clone();
-        let Some(item) = find_hf_item(&index, &repo, Some(&revision), kind) else {
+        let Some(item) = find_hf_item(&state, &index, &repo, Some(&revision), kind) else {
             return error_response(StatusCode::NOT_FOUND, "repository or revision not found");
         };
         let Some(rel) = normalize_rel(&filename) else {
@@ -774,7 +878,7 @@ async fn hf_get(state: &AppState, rest: &str, kind: &str, query: &HfTreeQuery) -
     match route {
         HfRoute::Info { repo, revision } => {
             let index = state.index.read().await.clone();
-            let Some(item) = find_hf_item(&index, &repo, revision.as_deref(), kind) else {
+            let Some(item) = find_hf_item(state, &index, &repo, revision.as_deref(), kind) else {
                 return error_response(StatusCode::NOT_FOUND, "repository or revision not found");
             };
             Json(hf_repo_info(item, kind)).into_response()
@@ -785,7 +889,7 @@ async fn hf_get(state: &AppState, rest: &str, kind: &str, query: &HfTreeQuery) -
             path,
         } => {
             let index = state.index.read().await.clone();
-            let Some(item) = find_hf_item(&index, &repo, Some(&revision), kind) else {
+            let Some(item) = find_hf_item(state, &index, &repo, Some(&revision), kind) else {
                 return error_response(StatusCode::NOT_FOUND, "repository or revision not found");
             };
             Json(hf_tree_entries(item, query.recursive, path.as_deref())).into_response()
@@ -795,7 +899,7 @@ async fn hf_get(state: &AppState, rest: &str, kind: &str, query: &HfTreeQuery) -
         }
         HfRoute::Refs { repo } => {
             let index = state.index.read().await.clone();
-            let Some(item) = find_hf_item(&index, &repo, None, kind) else {
+            let Some(item) = find_hf_item(state, &index, &repo, None, kind) else {
                 return error_response(StatusCode::NOT_FOUND, "repository not found");
             };
             Json(json!({
@@ -867,6 +971,7 @@ fn parse_hf_route(rest: &str) -> Option<HfRoute> {
 }
 
 fn find_hf_item<'a>(
+    state: &AppState,
     index: &'a ArchiveIndex,
     repo: &str,
     revision: Option<&str>,
@@ -874,6 +979,7 @@ fn find_hf_item<'a>(
 ) -> Option<&'a Item> {
     index.items.iter().find(|item| {
         item.complete
+            && item_public(state, item)
             && hf_kind_matches(item, kind)
             && item.repo.eq_ignore_ascii_case(repo)
             && revision
@@ -1036,7 +1142,7 @@ async fn hf_paths_info(state: &AppState, rest: &str, req: Request, kind: &str) -
         return error_response(StatusCode::NOT_FOUND, "resource not found");
     };
     let index = state.index.read().await.clone();
-    let Some(item) = find_hf_item(&index, &repo, Some(&revision), kind) else {
+    let Some(item) = find_hf_item(state, &index, &repo, Some(&revision), kind) else {
         return error_response(StatusCode::NOT_FOUND, "repository or revision not found");
     };
 
@@ -1429,6 +1535,39 @@ mod security_tests {
         assert!(INDEX_I18N.contains("\"Experimental · do not use yet\""));
     }
 
+    #[test]
+    fn trust_status_and_admin_controls_are_visible_and_translated() {
+        for needle in [
+            "function trustDetailHTML",
+            "function adminTrustDetailHTML",
+            "function adminTrustSummaryHTML",
+            "data-trust-action",
+            "/api/admin/trust/verify",
+            "/api/admin/trust/sign",
+            "trustWarningText",
+            "checked live, not persisted",
+        ] {
+            assert!(INDEX_JS.contains(needle), "missing UI wiring: {needle}");
+        }
+        for (english, italian) in [
+            ("Trust status", "Stato di fiducia"),
+            ("Trust state", "Stato di fiducia"),
+            ("Checked at", "Verificato il"),
+            ("Re-verify", "Riverifica"),
+            ("Sign item", "Firma elemento"),
+            ("Quarantined", "In quarantena"),
+            (
+                "Quarantined: blocked in every trust mode. Recovery is explicit and audited.",
+                "In quarantena: bloccato in ogni modalità di fiducia. Il recupero è esplicito e verificato nell'audit.",
+            ),
+        ] {
+            assert!(
+                INDEX_I18N.contains(&format!("\"{english}\": \"{italian}\"")),
+                "missing Italian translation for {english}"
+            );
+        }
+    }
+
     const SANDBOX_CSP: &str = "sandbox; default-src 'none'";
 
     fn sha256_hex(bytes: &[u8]) -> String {
@@ -1559,6 +1698,24 @@ mod security_tests {
         router(state.clone()).oneshot(req).await.unwrap()
     }
 
+    async fn routed_json_request(
+        state: &AppState,
+        method: axum::http::Method,
+        uri: &str,
+        body: Value,
+    ) -> Response {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        router(state.clone()).oneshot(req).await.unwrap()
+    }
+
     /// Archived HTML/SVG must never run script in the Arca origin, including
     /// the Hugging Face-compatible resolve routes that bypass the prefix
     /// list in `security_headers`.
@@ -1654,6 +1811,440 @@ mod security_tests {
             assert!(response.headers().get(header::ETAG).is_some());
             assert!(response.headers().get("x-repo-commit").is_some());
         }
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    fn strict_server_fixture(stamp: &str) -> Fixture {
+        let root =
+            std::env::temp_dir().join(format!("arca-server-trust-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config_dir = root.join("config");
+        let data = root.join("data");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(data.join("01_modelli/signed")).unwrap();
+        std::fs::create_dir_all(data.join("01_modelli/unsigned")).unwrap();
+        let content = b"trusted bytes";
+        std::fs::write(data.join("01_modelli/signed/a.txt"), content).unwrap();
+        std::fs::write(data.join("01_modelli/unsigned/a.txt"), content).unwrap();
+        let mut manifest = crate::archive::Manifest::empty(&data, "Trust");
+        for (id, target) in [
+            ("signed", "01_modelli/signed"),
+            ("unsigned", "01_modelli/unsigned"),
+        ] {
+            manifest.items.push(
+                serde_json::from_value(json!({
+                    "id": id,
+                    "kind": "model",
+                    "repo": format!("org/{id}"),
+                    "license": "mit",
+                    "redistributable": true,
+                    "target": target,
+                }))
+                .unwrap(),
+            );
+        }
+        manifest.save(&data).unwrap();
+        for (id, target, sign) in [
+            ("signed", "01_modelli/signed", true),
+            ("unsigned", "01_modelli/unsigned", false),
+        ] {
+            let lock = crate::archive::Lock {
+                id: id.to_string(),
+                repo: format!("org/{id}"),
+                repo_type: "model".to_string(),
+                commit: "abc1234".to_string(),
+                revision_requested: "main".to_string(),
+                downloaded_at: "2026-01-01T00:00:00Z".to_string(),
+                source_url: String::new(),
+                source_revision_url: String::new(),
+                target: target.to_string(),
+                total_bytes: content.len() as u64,
+                files: vec![crate::archive::FileEntry {
+                    path: "a.txt".to_string(),
+                    size: content.len() as u64,
+                    sha256: sha256_hex(content),
+                }],
+                selection: None,
+                repo_meta: None,
+                piece_size: None,
+                pieces: None,
+                piece_protocol: None,
+                info_dict: None,
+            };
+            lock.write_lock_only(&data).unwrap();
+            if sign {
+                crate::trust::sign_item(
+                    &data,
+                    true,
+                    &lock,
+                    crate::trust::test_support::test_key(),
+                    None,
+                    "2026-12-24T00:00:00Z",
+                )
+                .unwrap();
+            }
+        }
+        let config_path = config_dir.join("arca.toml");
+        std::fs::write(
+            &config_path,
+            "[server]\nbind = \"127.0.0.1:0\"\n\n[admin]\nstate_dir = \"state\"\n\n[[volumes]]\nid = \"vol\"\nroot = \"../data\"\n\n[trust]\nmode = \"strict\"\n",
+        )
+        .unwrap();
+        crate::trust::test_support::write_keys_file(
+            &config_dir.join("trust-keys.toml"),
+            &["seeding", "runner", "import"],
+        );
+        let config = Arc::new(Config::load(&config_path).unwrap());
+        let control = Arc::new(RwLock::new(Control::load(&config).unwrap()));
+        let index = Arc::new(RwLock::new(Arc::new(crate::index::build(&config).unwrap())));
+        let jobs = JobManager::new(
+            config.clone(),
+            config_path.clone(),
+            control.clone(),
+            index.clone(),
+        );
+        Fixture {
+            root,
+            state: AppState {
+                config,
+                config_path,
+                index,
+                control,
+                jobs,
+                token: Arc::new(String::new()),
+                started: Instant::now(),
+                manifest_lock: Arc::new(tokio::sync::Mutex::new(())),
+                config_lock: Arc::new(tokio::sync::Mutex::new(())),
+            },
+        }
+    }
+
+    async fn json_body(response: Response) -> Value {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn strict_mode_hides_unsigned_items_on_public_routes_but_admin_sees_them() {
+        let fixture = strict_server_fixture("strict-visibility");
+        let catalog = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/catalog",
+            None,
+        )
+        .await;
+        assert_eq!(catalog.status(), StatusCode::OK);
+        let body = json_body(catalog).await;
+        let ids: Vec<&str> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["signed"]);
+        assert_eq!(body["totals"]["items"], 1);
+
+        let signed = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/signed",
+            None,
+        )
+        .await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed_body = json_body(signed).await;
+        assert!(signed_body["trust"]["sidecar"]["signature"].is_string());
+
+        let unsigned = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/unsigned",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned.status(), StatusCode::NOT_FOUND);
+
+        let signed_file = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/files/signed/a.txt",
+            None,
+        )
+        .await;
+        assert_eq!(signed_file.status(), StatusCode::OK);
+        let unsigned_file = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/files/unsigned/a.txt",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned_file.status(), StatusCode::NOT_FOUND);
+
+        let signed_resolve = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/org/signed/resolve/main/a.txt",
+            None,
+        )
+        .await;
+        assert_eq!(signed_resolve.status(), StatusCode::OK);
+        let unsigned_resolve = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/org/unsigned/resolve/main/a.txt",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned_resolve.status(), StatusCode::NOT_FOUND);
+        let unsigned_refs = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/models/org/unsigned/refs",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned_refs.status(), StatusCode::NOT_FOUND);
+
+        let admin = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/admin/status",
+            None,
+        )
+        .await;
+        assert_eq!(admin.status(), StatusCode::OK);
+        let admin_body = json_body(admin).await;
+        assert_eq!(admin_body["index"]["items"], 2);
+        assert_eq!(admin_body["trust"]["mode"], "strict");
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn local_only_keeps_unsigned_items_but_blocks_quarantined_ones_everywhere() {
+        let fixture = fixture("quarantined");
+        let state_dir = fixture.state.config.state_dir();
+        let mut store = crate::trust::TrustStore::load(state_dir).unwrap();
+        store
+            .insert(crate::trust::BlockedItem {
+                item_id: "demo".to_string(),
+                reason: "content_mismatch".to_string(),
+                key_id: None,
+                content_root: None,
+                recorded_at: "2026-12-24T00:00:00Z".to_string(),
+                target: Some("01_modelli/demo".to_string()),
+                destination: None,
+                volume: Some("vol".to_string()),
+                volume_root: None,
+                detail: Some("tampered".to_string()),
+            })
+            .unwrap();
+        let catalog = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/catalog",
+            None,
+        )
+        .await;
+        let body = json_body(catalog).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["id"], "data");
+        for route in ["/api/items/demo", "/files/demo/page.html"] {
+            let response =
+                routed_request(&fixture.state, axum::http::Method::GET, route, None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+        }
+        let visible = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/files/data/page.html",
+            None,
+        )
+        .await;
+        assert_eq!(visible.status(), StatusCode::OK);
+        let admin = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/admin/status",
+            None,
+        )
+        .await;
+        let admin_body = json_body(admin).await;
+        assert_eq!(admin_body["index"]["items"], 2);
+        assert_eq!(admin_body["trust"]["blocked"], 1);
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn item_api_and_admin_trust_report_per_item_status_without_secrets() {
+        let fixture = strict_server_fixture("trust-status-api");
+        let signed = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/signed",
+            None,
+        )
+        .await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed_body = json_body(signed).await;
+        assert_eq!(signed_body["trust"]["state"], "verified");
+        assert_eq!(signed_body["trust"]["verified"], true);
+        assert_eq!(signed_body["trust"]["trusted"], true);
+        assert_eq!(signed_body["trust"]["allowed"], true);
+        assert_eq!(signed_body["trust"]["reason"], "trusted");
+        assert_eq!(signed_body["trust"]["mode"], "strict");
+        assert_eq!(signed_body["trust"]["checked_at_source"], "live");
+        assert!(signed_body["trust"]["checked_at"].is_string());
+        assert!(signed_body["trust"]["key_id"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("rsa4096:")));
+        assert!(signed_body["trust"]["content_root"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("sha256:")));
+        assert_eq!(signed_body["trust"]["signed_at"], "2026-12-24T00:00:00Z");
+        assert!(signed_body["trust"]["sidecar"]["signature"].is_string());
+
+        let unsigned = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/unsigned",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned.status(), StatusCode::NOT_FOUND);
+
+        let admin = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/admin/trust",
+            None,
+        )
+        .await;
+        assert_eq!(admin.status(), StatusCode::OK);
+        let admin_body = json_body(admin).await;
+        assert_eq!(admin_body["mode"], "strict");
+        assert_eq!(admin_body["counts"]["total"], 2);
+        assert_eq!(admin_body["counts"]["verified"], 1);
+        assert_eq!(admin_body["counts"]["unsigned"], 1);
+        assert_eq!(admin_body["checked_at_source"], "live");
+        let items = admin_body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let unsigned_item = items
+            .iter()
+            .find(|item| item["item_id"] == "unsigned")
+            .unwrap();
+        assert_eq!(unsigned_item["state"], "unsigned");
+        assert_eq!(unsigned_item["verified"], false);
+        assert_eq!(unsigned_item["trusted"], false);
+        assert_eq!(unsigned_item["key_id"], Value::Null);
+        assert_eq!(unsigned_item["sidecar_present"], false);
+        let signed_item = items
+            .iter()
+            .find(|item| item["item_id"] == "signed")
+            .unwrap();
+        assert_eq!(signed_item["state"], "verified");
+        assert_eq!(signed_item["verified"], true);
+        for secret in ["PRIVATE KEY", "BEGIN RSA", "BEGIN PRIVATE", "admin"] {
+            assert!(
+                !admin_body.to_string().contains(secret),
+                "admin trust response leaked {secret}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn admin_verify_detects_tampering_and_sign_only_writes_sidecar_with_audit() {
+        let fixture = strict_server_fixture("trust-admin-actions");
+        let data = fixture.root.join("data");
+        let item_file = data.join("01_modelli/signed/a.txt");
+        std::fs::write(&item_file, b"tampered bytes").unwrap();
+        let verify_tampered = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/verify",
+            json!({ "id": "signed" }),
+        )
+        .await;
+        assert_eq!(verify_tampered.status(), StatusCode::OK);
+        let tampered_body = json_body(verify_tampered).await;
+        assert_eq!(tampered_body["ok"], true);
+        assert_eq!(tampered_body["verify_disk"], true);
+        assert_eq!(tampered_body["audited"], true);
+        assert_eq!(tampered_body["item"]["state"], "tampered");
+        assert_eq!(tampered_body["item"]["verified"], false);
+        assert_eq!(tampered_body["item"]["reason"], "content_mismatch");
+
+        std::fs::write(&item_file, b"trusted bytes").unwrap();
+        let verify_clean = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/verify",
+            json!({ "id": "signed", "verify_disk": true }),
+        )
+        .await;
+        assert_eq!(verify_clean.status(), StatusCode::OK);
+        let clean_body = json_body(verify_clean).await;
+        assert_eq!(clean_body["item"]["state"], "verified");
+        assert_eq!(clean_body["item"]["verified"], true);
+
+        let lock_path = data.join("00_meta/locks/unsigned.json");
+        let manifest_path = data.join("manifest.json");
+        let lock_before = std::fs::read(&lock_path).unwrap();
+        let manifest_before = std::fs::read(&manifest_path).unwrap();
+        let key_path = fixture.root.join("private.pkey");
+        crate::trust::test_support::test_key()
+            .write_private_key_file(&key_path)
+            .unwrap();
+        let sign = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/sign",
+            json!({
+                "id": "unsigned",
+                "key_path": key_path.display().to_string(),
+                "name": "Admin Publisher",
+                "signed_at": "2026-12-24T00:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(sign.status(), StatusCode::OK);
+        let sign_body = json_body(sign).await;
+        assert_eq!(sign_body["ok"], true);
+        assert_eq!(sign_body["audited"], true);
+        assert_eq!(sign_body["item"]["state"], "verified");
+        assert_eq!(
+            sign_body["sidecar"]["publisher"]["key_id"],
+            crate::trust::test_support::test_key().key_id()
+        );
+        assert_eq!(
+            sign_body["sidecar"]["content_root"],
+            sign_body["item"]["content_root"]
+        );
+        assert!(!sign_body.to_string().contains("PRIVATE KEY"));
+        assert_eq!(std::fs::read(&lock_path).unwrap(), lock_before);
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest_before);
+        assert!(data.join("00_meta/trust/items/unsigned.json").exists());
+
+        let audit = crate::trust::audit_events(fixture.state.config.state_dir()).unwrap();
+        assert!(audit
+            .iter()
+            .any(|event| event.action == "verify" && event.item_id == "signed"));
+        assert!(audit
+            .iter()
+            .any(|event| event.action == "sign" && event.item_id == "unsigned"));
+
+        let recover = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/recover",
+            json!({ "id": "unsigned" }),
+        )
+        .await;
+        assert_eq!(recover.status(), StatusCode::OK);
+        let recover_body = json_body(recover).await;
+        assert_eq!(recover_body["ok"], false);
         let _ = std::fs::remove_dir_all(&fixture.root);
     }
 

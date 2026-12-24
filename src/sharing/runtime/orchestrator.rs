@@ -1,4 +1,5 @@
 use super::driver::{self, DownloadFinalizer, DriverSetup};
+use super::global::{GlobalConnectionGate, GlobalLimitStatsSnapshot};
 use super::limits::RuntimeLimits;
 use super::policy::{PolicyDecision, ShareMode, SharingPolicy};
 use super::stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
@@ -184,15 +185,21 @@ pub struct SharingRuntime {
     policy: Mutex<SharingPolicy>,
     registry: Arc<Registry>,
     stats: Arc<RuntimeStats>,
+    global_gate: Arc<GlobalConnectionGate>,
 }
 
 impl SharingRuntime {
     pub fn new(limits: RuntimeLimits) -> Self {
+        let global_gate = Arc::new(GlobalConnectionGate::new(
+            limits.global_max_connections(),
+            limits.global_connection_rate_per_sec(),
+        ));
         Self {
             limits,
             policy: Mutex::new(SharingPolicy::new()),
             registry: Arc::new(Registry::default()),
             stats: Arc::new(RuntimeStats::new()),
+            global_gate,
         }
     }
 
@@ -202,6 +209,10 @@ impl SharingRuntime {
 
     pub fn stats(&self) -> RuntimeStatsSnapshot {
         self.stats.snapshot()
+    }
+
+    pub fn global_limits(&self) -> GlobalLimitStatsSnapshot {
+        self.global_gate.snapshot()
     }
 
     pub fn opt_in(&self, item_id: impl Into<String>) {
@@ -264,6 +275,7 @@ impl SharingRuntime {
         let super::ProvisionalSessionRequest {
             root,
             state_dir,
+            trust,
             connector,
             listener,
             local_peer_id,
@@ -359,6 +371,7 @@ impl SharingRuntime {
             prepared,
             None,
             true,
+            trust,
         )
     }
 
@@ -372,6 +385,7 @@ impl SharingRuntime {
             root,
             lock,
             state_dir,
+            trust,
             connector,
             listener,
             local_peer_id,
@@ -426,6 +440,7 @@ impl SharingRuntime {
             prepared,
             reachability,
             false,
+            trust,
         )
     }
 
@@ -447,6 +462,7 @@ impl SharingRuntime {
         prepared: Prepared,
         reachability: Option<Arc<ReachabilityHandle>>,
         provisional: bool,
+        trust: Option<crate::trust::TrustContext>,
     ) -> Result<SessionHandle> {
         let session_config = self.limits.bounded_session(session);
         let built = self.build(&lock, &state_dir, &prepared, session_config, mode);
@@ -500,7 +516,8 @@ impl SharingRuntime {
                     )
                 } else {
                     DownloadFinalizer::new(root.clone(), lock.clone(), prepared.metainfo.clone())
-                };
+                }
+                .with_trust(trust);
                 Some(finalizer)
             }
             ShareMode::Seed => None,
@@ -521,6 +538,7 @@ impl SharingRuntime {
             stats: self.stats.clone(),
             progress: progress.clone(),
             reachability: reachability.clone(),
+            global_gate: self.global_gate.clone(),
         };
         let guard = RegistryGuard {
             registry: self.registry.clone(),
