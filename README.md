@@ -17,6 +17,7 @@
 **An offline archive for AI models, datasets, and git repositories.**
 
 Project site: [arca-localhub.github.io/ARCA](https://arca-localhub.github.io/ARCA/).
+**Italiano:** [Guida rapida in italiano](docs/GUIDA-RAPIDA.md).
 
 Arca is a single Rust binary that runs a local HTTP archive. It starts empty:
 you decide what to plan, download, clone, or import. Completed content is
@@ -70,6 +71,10 @@ runner 3 ─┘              ├── catalog and files from locks
   lives entirely on one volume.
 - **Hugging Face compatible.** Point `HF_ENDPOINT` at Arca and use `hf` or
   `huggingface_hub` against items that are already complete.
+- **Ollama without the cloud.** Archive a complete Ollama bundle from
+  `ollama.com`, verify every layer, and pull it on a runner with
+  `arcad runner pull` or `ollama pull --insecure`. The runner needs only the
+  local Arca server, not the Ollama registry.
 
 ## Quick start
 
@@ -79,6 +84,12 @@ Download `arcad-<version>-x86_64-pc-windows-msvc.zip` from the
 [latest release](https://github.com/arca-localhub/ARCA/releases/latest), verify it
 against the published `.sha256` file, and extract `arcad.exe`. The executable is
 self-contained.
+
+> [!NOTE]
+> **Windows SmartScreen.** The executable is not code-signed. Verify the
+> SHA-256 first. If it matches, choose **More info** > **Run anyway**. If it
+> does not match, do not run the file. Do not disable SmartScreen or your
+> antivirus.
 
 Double-click `arcad.exe`. On first run it creates `config\arca.toml`,
 `config\state\`, and an empty `archivio\` next to the executable, then starts

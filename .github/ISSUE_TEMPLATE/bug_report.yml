@@ -6,13 +6,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. Remove tokens, personal paths and archive contents before posting.
+        Thanks for the report. You can write this report in English or Italian. /
+        Puoi scrivere questa segnalazione in italiano o in inglese.
+
+        Remove tokens, personal paths and archive contents before posting.
   - type: input
     id: version
     attributes:
       label: Arca version
-      description: Output of `arcad.exe --version`, or the release you downloaded.
-      placeholder: 0.2.6
+      description: Output of `arcad --version` or `arcad.exe --version`, or the release you downloaded.
+      placeholder: 0.7.1
     validations:
       required: true
   - type: dropdown
@@ -24,6 +27,18 @@ body:
         - Windows 11
         - Windows Server
         - Linux
+        - Raspberry Pi OS 64 bit
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation type
+      options:
+        - Portable Windows zip
+        - Linux installer (systemd)
+        - Built from source
         - Other
     validations:
       required: true

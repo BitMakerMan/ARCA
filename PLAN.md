@@ -385,12 +385,15 @@ release layer strengthens it by making versions and blob identity explicit.
 
 ## Current status
 
-- **0.2.6** is the current release, built on the 0.2.5 line. It adds the
-  licence/redistribution guardrails, Linux and Raspberry Pi systemd packaging,
-  and the release workflow described in `RELEASE.md`. It remains a portable,
-  empty-start server with the native engine, admin console, job queue,
-  documentation pipeline, model discovery, task-level model tests with live
-  progress, folder browser, and bulk import from a read-only source scan.
+- **0.7.1** is the current release (2026-12-24). It is a maintenance release
+  after the move to `arca-localhub/ARCA`: it updates the repository, installer
+  and update-check addresses and adds no features. The 0.7.0 line added the
+  versioned local registry (release layer, retention, blob store), complete
+  Ollama bundles, `arcad runner pull`, the read-only OCI `/v2` endpoint and the
+  admin update check. Arca remains a portable, empty-start server with the
+  native engine, admin console, job queue, documentation pipeline, model
+  discovery, task-level model tests with live progress, folder browser, and
+  bulk import from a read-only source scan.
 - **Phase 0 complete:** manifest and lock contracts in Rust, `config` / `state` /
   `archivio` layout, `init`, and first start with an empty manifest.
 - **Phase 1 complete:** native `plan` and `verify`; native Hugging Face
@@ -437,13 +440,13 @@ release layer strengthens it by making versions and blob identity explicit.
   backup, git history and papers remain in
   [`specs/versioned-registry/`](specs/versioned-registry/README.md). No lock or
   manifest schema changed.
-- **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1
+- **Earlier validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1
   x86_64 (WSL2, systemd), the full installer lifecycle, the Docker
   interoperability and crash-recovery matrices, and the aarch64 CI build and
   native smoke pass. The physical Raspberry Pi, 10 TB disk, power-loss, restore
   and 72-hour soak gates remain open. Commands and results are in
-  `docs/VALIDATION.md`; version **0.2.6** was published on 2026-12-19 after
-  the two-maintainer sign-off described in `RELEASE.md`.
+  `docs/VALIDATION.md`; version **0.2.6** was the release at that time. The
+  current release, **0.7.1**, is recorded at the top of the same file.
 - **Bilingual milestone implemented on the 0.3.0 line:** Italian/English
   interface switch and bilingual generated documentation, with per-language
   review and safe reader fallback. English remains the default and English-only
