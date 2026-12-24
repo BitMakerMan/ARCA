@@ -367,6 +367,24 @@ Example:
 Git items are cloned with `git`, which must be available in `PATH`. Manual
 items are catalog entries that are populated by import rather than download.
 
+### Pull an Ollama bundle on a runner
+
+`arcad runner pull` writes an archived Ollama bundle into the local Ollama store
+without contacting the Ollama cloud:
+
+```text
+arcad runner pull arca://qwen2.5-coder:1.5b --server http://192.168.1.10:8080
+ollama run arca/qwen2.5-coder:1.5b
+```
+
+The client reads the public API, verifies every blob against the lock, writes
+the exact manifest last and reuses blobs that are already present. The optional
+tag names the local store tag; Arca currently serves the current release of the
+item. `--dry-run` prints the plan, `--json` prints a machine-readable report and
+`--verify` re-hashes existing blobs. The default store is `OLLAMA_MODELS` or
+`~/.ollama/models`; see [docs/RUNNER.md](docs/RUNNER.md) for the layout,
+limitations and the recorded live test.
+
 ### Import local files
 
 `import` brings in models or datasets that were downloaded elsewhere, without
@@ -600,12 +618,13 @@ installer remain on the roadmap.
 | [docs/DISCOVERY.md](docs/DISCOVERY.md) | Opt-in DNS, DHT and PEX discovery configuration |
 | [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
 | [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
+| [docs/RUNNER.md](docs/RUNNER.md) | Pull an archived Ollama bundle into a local store |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
 | [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.6.0 and 0.5.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
-| [specs/versioned-registry/](specs/versioned-registry/README.md) | Partially implemented versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
+| [specs/versioned-registry/](specs/versioned-registry/README.md) | Partially implemented versioned registry: releases, blobs, aliases, Ollama source and runner pull; mirror and papers planned |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
@@ -637,19 +656,19 @@ the global sharing switch (off by default) and the review-first Add & download
 flow.
 
 The current program is a **versioned, pull-only local registry** between
-upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs, aliases, an
-Ollama source with the complete bundle, a runner client that writes the local
-Ollama store, volume mirroring and state backup, git history and paper metadata.
-It is additive: the current manifest, locks, item APIs and public file routes
-keep working. The design and phased plan are in
+upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
+aliases, an Ollama source with the complete bundle, a runner client that writes
+the local Ollama store, volume mirroring and state backup, git history and paper
+metadata. It is additive: the current manifest, locks, item APIs and public file
+routes keep working. The design and phased plan are in
 [`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
-layer, retention snapshots, the additive blob store and the Ollama source are
-implemented: immutable descriptors, aliases, synthetic releases for old locks,
-an admin backfill, hardlink/copy snapshots before an update, per-artifact
-retention with pinning, content-addressed objects with previewed garbage
-collection, and complete Ollama bundles with every layer, the exact manifest
-bytes and the selected platform variant. The runner client, mirror, git history
-and papers are not implemented yet.
+layer, retention snapshots, the additive blob store, the Ollama source and the
+runner pull client are implemented: immutable descriptors, aliases, synthetic
+releases for old locks, an admin backfill, hardlink/copy snapshots before an
+update, per-artifact retention with pinning, content-addressed objects with
+previewed garbage collection, complete Ollama bundles with every layer and the
+exact manifest bytes, and a client that verifies and writes the local Ollama
+store. The mirror, git history and papers are not implemented yet.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
@@ -663,8 +682,7 @@ power-loss, restore and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. A runner pull client that materializes the local Ollama store, and the
-   optional OCI `/v2` endpoint.
+1. The optional OCI `/v2` endpoint and per-runner ACLs.
 2. Volume mirroring and automated state backup.
 3. Git history, LFS and submodules; paper and engine artifact metadata.
 4. Multi-location deduplication by SHA-256, with one catalog entry and several

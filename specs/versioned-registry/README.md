@@ -1,9 +1,10 @@
 # Versioned local registry and LAN distribution
 
 **Status:** In progress — partially implemented (2026-12-22). The release layer
-(S1), blob store and retention (S2) and Ollama source with the complete bundle
-(S3) are in the tree. The runner client, mirror, git history, papers and trust
-sessions remain planned. No schema change or deployment yet.
+(S1), blob store and retention (S2), Ollama source with the complete bundle (S3)
+and runner pull client (S4) are in the tree. Mirror and state backup, git
+history, papers and trust sessions remain planned. No schema change or deployment
+yet.
 **Scope:** turn Arca into the versioned, pull-only registry between upstream
 sources and LAN runners: models, datasets, git projects, engines and papers, with
 immutable releases, content-addressed blobs, aliases, mirroring and a runner

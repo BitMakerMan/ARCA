@@ -7,6 +7,16 @@ versioning.
 
 ### Added
 
+- **Runner pull client**: `arcad runner pull arca://<item>[:<tag>]` materializes
+  an archived Ollama bundle in a local Ollama store. The client reads the public
+  read-only API, verifies the exact manifest and every config/layer SHA-256
+  against the lock, writes blobs first and the manifest last, and reuses blobs
+  that are already present. `--dry-run` prints the plan without writing,
+  `--json` prints a machine-readable report, `--verify` re-hashes existing
+  blobs and `--models-dir`/`--name`/`--tag` control the destination. Only the
+  current release is pullable; the optional OCI `/v2` endpoint is still not
+  implemented. See `docs/RUNNER.md` and the recorded test in
+  `docs/VALIDATION.md`.
 - **Manual update check**: the admin console asks the server for the latest
   published GitHub release, compares it semantically with the running `arcad`,
   and shows an admin-only banner plus an **Updates** card under

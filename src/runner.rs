@@ -1,0 +1,942 @@
+//! Runner-side pull client for complete Ollama bundles.
+//!
+//! The client talks to the public, read-only Arca API, verifies every blob,
+//! and writes the exact manifest last into a local Ollama store. It never
+//! mounts the archive and never writes to the Arca server.
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const OLLAMA_REGISTRY: &str = "registry.ollama.ai";
+const MANIFEST_LIMIT: u64 = 32 * 1024 * 1024;
+const BLOB_CHUNK: usize = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct PullOptions {
+    /// Item id, or `arca://<item>[:<tag>]`.
+    pub source: String,
+    /// Arca base URL, for example `http://192.168.1.10:8080`.
+    pub server: String,
+    /// Ollama models directory. Defaults to `OLLAMA_MODELS` or
+    /// `~/.ollama/models`.
+    pub models_dir: Option<PathBuf>,
+    /// Store name with an optional namespace. Defaults to `arca/<item>`.
+    pub name: Option<String>,
+    /// Store tag. Defaults to the source tag, the item revision, then `latest`.
+    pub tag: Option<String>,
+    /// Public runner token.
+    pub token: Option<String>,
+    /// Re-hash existing blobs instead of trusting their size.
+    pub verify: bool,
+    /// Show the plan without writing anything.
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PullReport {
+    pub item: String,
+    pub revision: String,
+    pub store: String,
+    pub model: String,
+    pub tag: String,
+    pub manifest: String,
+    pub manifest_action: String,
+    pub dry_run: bool,
+    pub blobs: Vec<BlobReport>,
+    pub bytes_downloaded: u64,
+    pub run: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BlobReport {
+    pub digest: String,
+    pub size: u64,
+    pub action: String,
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteItem {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    repo_type: String,
+    #[serde(default)]
+    revision: String,
+    #[serde(default)]
+    revision_requested: String,
+    #[serde(default)]
+    complete: bool,
+    #[serde(default)]
+    files: Vec<RemoteFile>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct RemoteFile {
+    path: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImageManifest {
+    #[serde(rename = "schemaVersion")]
+    schema_version: u32,
+    #[serde(rename = "mediaType", default)]
+    media_type: String,
+    config: Descriptor,
+    #[serde(default)]
+    layers: Vec<Descriptor>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct Descriptor {
+    #[serde(rename = "mediaType", default)]
+    media_type: String,
+    digest: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug)]
+struct BlobPlan {
+    digest: String,
+    size: u64,
+    source_path: String,
+}
+
+/// Pull the current release of an Ollama item into a local Ollama store.
+pub async fn pull(options: &PullOptions) -> Result<PullReport> {
+    let (item_id, source_tag) = parse_source(&options.source)?;
+    let server = normalize_server(&options.server)?;
+    let token = options
+        .token
+        .clone()
+        .or_else(|| std::env::var("ARCA_TOKEN").ok())
+        .filter(|value| !value.is_empty());
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("arcad-runner/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("building the HTTP client")?;
+
+    let item: RemoteItem = get_json(
+        &client,
+        endpoint(&server, &["api", "items", &item_id])?,
+        token.as_deref(),
+    )
+    .await
+    .with_context(|| format!("reading item {item_id} from {server}"))?;
+    if !item.id.is_empty() && item.id != item_id {
+        bail!(
+            "server returned item {} for requested item {item_id}",
+            item.id
+        );
+    }
+    if !item.complete {
+        bail!("item {item_id} is not complete: Arca serves only items with a verified lock");
+    }
+    if !item.repo_type.eq_ignore_ascii_case("ollama") && !item.repo.starts_with("ollama://") {
+        bail!("item {item_id} is not an Ollama bundle (repo_type is not ollama)");
+    }
+
+    let tag = options
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or(source_tag)
+        .or_else(|| {
+            let revision = item.revision_requested.trim();
+            (!revision.is_empty()).then(|| revision.to_string())
+        })
+        .unwrap_or_else(|| "latest".to_string());
+    let name = options
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| item_id.clone());
+    let (namespace, model, tag) = store_identity(&name, &tag)?;
+
+    let models_dir = match &options.models_dir {
+        Some(path) => path.clone(),
+        None => default_models_dir().context(
+            "cannot determine the Ollama models directory: pass --models-dir or set OLLAMA_MODELS",
+        )?,
+    };
+
+    let manifest_file = item
+        .files
+        .iter()
+        .find(|file| file.path == "manifest.json")
+        .context("item has no manifest.json; it is not a complete Ollama bundle")?;
+    let manifest_bytes = download_bytes(
+        &client,
+        endpoint(&server, &["files", &item_id, "manifest.json"])?,
+        manifest_file.size,
+        &manifest_file.sha256,
+        token.as_deref(),
+        MANIFEST_LIMIT,
+    )
+    .await
+    .context("downloading manifest.json")?;
+    let manifest_sha = hex_sha256(&manifest_bytes);
+    if !manifest_file.sha256.is_empty()
+        && normalize_sha256(&manifest_file.sha256).as_deref() != Some(manifest_sha.as_str())
+    {
+        bail!("manifest.json changed while downloading");
+    }
+    if let Some(expected) = normalize_sha256(&item.revision) {
+        if expected != manifest_sha {
+            bail!(
+                "manifest digest mismatch: item revision is {expected}, downloaded manifest hashes to {manifest_sha}"
+            );
+        }
+    }
+    let manifest: ImageManifest =
+        serde_json::from_slice(&manifest_bytes).context("parsing the Ollama manifest")?;
+    if manifest.schema_version != 2 {
+        bail!(
+            "unsupported Ollama manifest schema {}: expected 2",
+            manifest.schema_version
+        );
+    }
+    if !manifest.media_type.is_empty()
+        && !manifest.media_type.contains("manifest.v2")
+        && !manifest.media_type.contains("image.manifest")
+    {
+        bail!(
+            "unsupported Ollama manifest media type {}",
+            manifest.media_type
+        );
+    }
+
+    let plans = plan_blobs(&item.files, &manifest)?;
+    let manifest_path = models_dir
+        .join("manifests")
+        .join(OLLAMA_REGISTRY)
+        .join(&namespace)
+        .join(&model)
+        .join(&tag);
+    let store = models_dir.display().to_string();
+    let display_name = format!("{namespace}/{model}");
+
+    let mut reports = Vec::with_capacity(plans.len());
+    let mut bytes_downloaded = 0u64;
+    for plan in &plans {
+        let target = blob_path(&models_dir, &plan.digest);
+        let existing = tokio::fs::metadata(&target).await.ok();
+        let action = match existing {
+            Some(meta) if meta.is_file() && meta.len() == plan.size => {
+                if options.verify && hash_file(&target).await? != plan.digest {
+                    "download"
+                } else {
+                    "reused"
+                }
+            }
+            Some(_) => "download",
+            None => "download",
+        };
+        if options.dry_run {
+            reports.push(BlobReport {
+                digest: plan.digest.clone(),
+                size: plan.size,
+                action: if action == "reused" {
+                    "reused"
+                } else {
+                    "planned"
+                }
+                .to_string(),
+                path: target.display().to_string(),
+            });
+            continue;
+        }
+        if action == "reused" {
+            reports.push(BlobReport {
+                digest: plan.digest.clone(),
+                size: plan.size,
+                action: "reused".to_string(),
+                path: target.display().to_string(),
+            });
+            continue;
+        }
+        if target.exists() {
+            tokio::fs::remove_file(&target)
+                .await
+                .with_context(|| format!("removing invalid blob {}", target.display()))?;
+        }
+        let source = endpoint(&server, &["files", &item_id, &plan.source_path])?;
+        download_blob(
+            &client,
+            source,
+            &target,
+            plan.size,
+            &plan.digest,
+            token.as_deref(),
+        )
+        .await
+        .with_context(|| format!("downloading {}", plan.source_path))?;
+        bytes_downloaded = bytes_downloaded.saturating_add(plan.size);
+        reports.push(BlobReport {
+            digest: plan.digest.clone(),
+            size: plan.size,
+            action: "downloaded".to_string(),
+            path: target.display().to_string(),
+        });
+    }
+
+    let manifest_action = if options.dry_run {
+        if tokio::fs::metadata(&manifest_path).await.is_ok() {
+            "reused"
+        } else {
+            "planned"
+        }
+    } else {
+        let reused = tokio::fs::read(&manifest_path)
+            .await
+            .map(|existing| existing == manifest_bytes)
+            .unwrap_or(false);
+        write_manifest(&manifest_path, &manifest_bytes).await?;
+        if reused {
+            "reused"
+        } else {
+            "written"
+        }
+    };
+
+    Ok(PullReport {
+        item: item_id,
+        revision: item.revision,
+        store,
+        model: display_name,
+        tag: tag.clone(),
+        manifest: manifest_path.display().to_string(),
+        manifest_action: manifest_action.to_string(),
+        dry_run: options.dry_run,
+        blobs: reports,
+        bytes_downloaded,
+        run: format!("ollama run {namespace}/{model}:{tag}"),
+    })
+}
+
+pub fn print_report(report: &PullReport) {
+    if report.dry_run {
+        println!("Dry run: no files written.");
+    }
+    println!(
+        "Item {} (release {})",
+        report.item,
+        if report.revision.is_empty() {
+            "unknown"
+        } else {
+            report.revision.as_str()
+        }
+    );
+    println!("Store: {}", report.store);
+    for blob in &report.blobs {
+        println!(
+            "  {:<10} {:>10}  {}",
+            blob.action,
+            crate::index::human_bytes(blob.size),
+            blob.digest
+        );
+    }
+    println!(
+        "  {:<10} {:>10}  {}",
+        report.manifest_action, "", report.manifest
+    );
+    if report.bytes_downloaded > 0 {
+        println!(
+            "Downloaded {}.",
+            crate::index::human_bytes(report.bytes_downloaded)
+        );
+    }
+    println!("Run: {}", report.run);
+}
+
+/// Parse a source into the item id and an optional local tag.
+pub fn parse_source(source: &str) -> Result<(String, Option<String>)> {
+    let raw = source.trim();
+    if raw.is_empty() {
+        bail!("source is empty: use <item> or arca://<item>[:<tag>]");
+    }
+    let raw = raw.strip_prefix("arca://").unwrap_or(raw);
+    if raw.contains("://") {
+        bail!("source must be an item id or arca://<item>[:<tag>], not a URL");
+    }
+    let raw = raw.trim_matches('/');
+    if raw.is_empty() {
+        bail!("source has no item id");
+    }
+    let (item, tag) = match raw.rsplit_once(':') {
+        Some((item, tag)) if !item.is_empty() && !tag.is_empty() => {
+            (item.to_string(), Some(tag.to_string()))
+        }
+        _ => (raw.to_string(), None),
+    };
+    if item.contains('/') {
+        bail!("item id must not contain '/': {item}");
+    }
+    Ok((item, tag))
+}
+
+/// Validate a namespace/model/tag triple and return it in store form.
+pub fn store_identity(name: &str, tag: &str) -> Result<(String, String, String)> {
+    let name = name.trim().trim_matches('/');
+    if name.is_empty() {
+        bail!("store name is empty");
+    }
+    let (namespace, model) = match name.rsplit_once('/') {
+        Some((namespace, model)) => (namespace, model),
+        None => ("arca", name),
+    };
+    if namespace.contains('/') {
+        bail!("store name may contain at most one '/': {name}");
+    }
+    for (label, value) in [("namespace", namespace), ("model", model), ("tag", tag)] {
+        validate_segment(label, value)?;
+    }
+    Ok((
+        namespace.to_ascii_lowercase(),
+        model.to_ascii_lowercase(),
+        tag.to_ascii_lowercase(),
+    ))
+}
+
+fn validate_segment(label: &str, value: &str) -> Result<()> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("{label} is empty");
+    }
+    if value.len() > 128 {
+        bail!("{label} is longer than 128 characters");
+    }
+    if !value
+        .chars()
+        .next()
+        .map(|ch| ch.is_ascii_alphanumeric())
+        .unwrap_or(false)
+    {
+        bail!("{label} must start with an ASCII letter or digit: {value}");
+    }
+    if !value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        bail!("{label} may contain only ASCII letters, digits, '.', '_' and '-': {value}");
+    }
+    Ok(())
+}
+
+/// Resolve the default Ollama models directory.
+pub fn default_models_dir() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("OLLAMA_MODELS") {
+        if !value.is_empty() {
+            return Some(PathBuf::from(value));
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".ollama").join("models"))
+}
+
+pub fn blob_path(models_dir: &Path, digest: &str) -> PathBuf {
+    models_dir.join("blobs").join(format!("sha256-{digest}"))
+}
+
+fn plan_blobs(files: &[RemoteFile], manifest: &ImageManifest) -> Result<Vec<BlobPlan>> {
+    let by_digest: BTreeMap<String, &RemoteFile> = files
+        .iter()
+        .filter_map(|file| normalize_sha256(&file.sha256).map(|digest| (digest, file)))
+        .collect();
+    let descriptors = std::iter::once(&manifest.config).chain(manifest.layers.iter());
+    let mut plans = Vec::new();
+    for descriptor in descriptors {
+        let digest = normalize_sha256(&descriptor.digest)
+            .with_context(|| format!("invalid manifest digest {}", descriptor.digest))?;
+        let file = by_digest.get(&digest).with_context(|| {
+            format!("item is incomplete: manifest blob {digest} is missing from the lock")
+        })?;
+        if file.size != descriptor.size {
+            bail!(
+                "manifest blob {digest} is {} bytes, lock says {}",
+                descriptor.size,
+                file.size
+            );
+        }
+        if !descriptor.media_type.is_empty()
+            && !descriptor.media_type.starts_with("application/vnd.")
+        {
+            bail!(
+                "manifest blob {digest} has unsupported media type {}",
+                descriptor.media_type
+            );
+        }
+        plans.push(BlobPlan {
+            digest,
+            size: descriptor.size,
+            source_path: file.path.clone(),
+        });
+    }
+    Ok(plans)
+}
+
+async fn download_blob(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    target: &Path,
+    size: u64,
+    digest: &str,
+    token: Option<&str>,
+) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let part = target.with_extension(format!("part-{}", std::process::id()));
+    let _ = tokio::fs::remove_file(&part).await;
+    let mut response = get_response(client, url, token).await?;
+    if let Some(length) = response.content_length() {
+        if length != size {
+            bail!("server announced {length} bytes, lock says {size}");
+        }
+    }
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .with_context(|| format!("creating {}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    while let Some(chunk) = response.chunk().await? {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > size {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            bail!("server sent more than the expected {size} bytes");
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    let actual = hex_bytes(hasher.finalize().as_slice());
+    if written != size || actual != digest {
+        let _ = tokio::fs::remove_file(&part).await;
+        bail!("blob verification failed: expected {digest} ({size} bytes), got {actual} ({written} bytes)");
+    }
+    if target.exists() {
+        tokio::fs::remove_file(target)
+            .await
+            .with_context(|| format!("replacing {}", target.display()))?;
+    }
+    tokio::fs::rename(&part, target)
+        .await
+        .with_context(|| format!("writing {}", target.display()))?;
+    Ok(())
+}
+
+async fn download_bytes(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    size: u64,
+    sha256: &str,
+    token: Option<&str>,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    if size > limit {
+        bail!("file is {size} bytes, limit is {limit}");
+    }
+    let mut response = get_response(client, url, token).await?;
+    let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) as u64 > limit {
+            bail!("response exceeds the {limit}-byte limit");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() as u64 != size {
+        bail!("downloaded {} bytes, expected {size}", bytes.len());
+    }
+    let actual = hex_sha256(&bytes);
+    if !sha256.is_empty() && normalize_sha256(sha256).as_deref() != Some(actual.as_str()) {
+        bail!("SHA-256 mismatch: expected {sha256}, got {actual}");
+    }
+    Ok(bytes)
+}
+
+async fn get_json<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    token: Option<&str>,
+) -> Result<T> {
+    let response = get_response(client, url, token).await?;
+    response.json().await.context("invalid JSON response")
+}
+
+async fn get_response(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    token: Option<&str>,
+) -> Result<reqwest::Response> {
+    let mut request = client.get(url.clone());
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("requesting {url}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        let body = body.trim();
+        if body.is_empty() {
+            bail!("HTTP {status} from {url}");
+        }
+        bail!("HTTP {status} from {url}: {body}");
+    }
+    Ok(response)
+}
+
+fn endpoint(server: &str, segments: &[&str]) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(server).context("invalid server URL")?;
+    url.set_query(None);
+    url.set_fragment(None);
+    {
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("server URL cannot be a base"))?;
+        path.clear();
+        for segment in segments {
+            for part in segment.split('/').filter(|part| !part.is_empty()) {
+                path.push(part);
+            }
+        }
+    }
+    Ok(url)
+}
+
+fn normalize_server(server: &str) -> Result<String> {
+    let trimmed = server.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("server URL is empty");
+    }
+    let url = reqwest::Url::parse(trimmed).context("invalid server URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("server URL must use http or https");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("server URL must not contain credentials; use --token");
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn write_manifest(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(existing) = tokio::fs::read(path).await {
+        if existing == bytes {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let part = path.with_extension(format!("part-{}", std::process::id()));
+    let _ = tokio::fs::remove_file(&part).await;
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .with_context(|| format!("creating {}", part.display()))?;
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    if path.exists() {
+        tokio::fs::remove_file(path)
+            .await
+            .with_context(|| format!("replacing {}", path.display()))?;
+    }
+    tokio::fs::rename(&part, path)
+        .await
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+async fn hash_file(path: &Path) -> Result<String> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; BLOB_CHUNK];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex_bytes(hasher.finalize().as_slice()))
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    hex_bytes(Sha256::digest(bytes).as_slice())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn normalize_sha256(value: &str) -> Option<String> {
+    crate::blob::normalize_sha256(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct FakeArca {
+        item: Value,
+        files: HashMap<String, Vec<u8>>,
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "arca-runner-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        hex_sha256(bytes)
+    }
+
+    fn fixture() -> (Value, HashMap<String, Vec<u8>>) {
+        let config = br#"{"model_format":"gguf","model_family":"demo"}"#.to_vec();
+        let model = b"GGUF demo weights".to_vec();
+        let manifest = json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+            "config": {
+                "mediaType": "application/vnd.docker.container.image.v1+json",
+                "digest": format!("sha256:{}", digest(&config)),
+                "size": config.len(),
+            },
+            "layers": [{
+                "mediaType": "application/vnd.ollama.image.model",
+                "digest": format!("sha256:{}", digest(&model)),
+                "size": model.len(),
+            }],
+        });
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let manifest_sha = digest(&manifest);
+        let files = vec![
+            json!({"path": "config.json", "size": config.len(), "sha256": digest(&config)}),
+            json!({"path": "model.gguf", "size": model.len(), "sha256": digest(&model)}),
+            json!({"path": "manifest.json", "size": manifest.len(), "sha256": manifest_sha}),
+        ];
+        let item = json!({
+            "id": "demo",
+            "kind": "model",
+            "repo": "ollama://library/demo",
+            "repo_type": "ollama",
+            "revision": format!("sha256:{manifest_sha}"),
+            "revision_requested": "latest",
+            "complete": true,
+            "files": files,
+            "volume": "vol",
+            "target": "demo",
+        });
+        let mut map = HashMap::new();
+        map.insert("manifest.json".to_string(), manifest);
+        map.insert("config.json".to_string(), config);
+        map.insert("model.gguf".to_string(), model);
+        (item, map)
+    }
+
+    async fn start_server(state: FakeArca) -> (String, tokio::task::JoinHandle<()>) {
+        let state = Arc::new(state);
+        let app = Router::new()
+            .route(
+                "/api/items/{id}",
+                get(|State(state): State<Arc<FakeArca>>| async move { Json(state.item.clone()) }),
+            )
+            .route(
+                "/files/{id}/{*path}",
+                get(
+                    |State(state): State<Arc<FakeArca>>,
+                     AxumPath((_id, path)): AxumPath<(String, String)>| async move {
+                        match state.files.get(&path) {
+                            Some(bytes) => (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/octet-stream")],
+                                bytes.clone(),
+                            )
+                                .into_response(),
+                            None => (StatusCode::NOT_FOUND, "missing").into_response(),
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = app.with_state(state);
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn options(server: String, models_dir: PathBuf) -> PullOptions {
+        PullOptions {
+            source: "arca://demo:test".to_string(),
+            server,
+            models_dir: Some(models_dir),
+            name: Some("demo".to_string()),
+            tag: None,
+            token: None,
+            verify: false,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn parses_sources_and_store_names() {
+        assert_eq!(
+            parse_source("arca://qwen2.5-coder:latest").unwrap(),
+            ("qwen2.5-coder".to_string(), Some("latest".to_string()))
+        );
+        assert_eq!(
+            parse_source("qwen2.5-coder").unwrap(),
+            ("qwen2.5-coder".to_string(), None)
+        );
+        assert!(parse_source("https://example.test/x").is_err());
+        assert!(parse_source("").is_err());
+        assert_eq!(
+            store_identity("arca/qwen2.5-coder", "latest").unwrap(),
+            (
+                "arca".to_string(),
+                "qwen2.5-coder".to_string(),
+                "latest".to_string()
+            )
+        );
+        assert_eq!(
+            store_identity("demo", "test").unwrap(),
+            ("arca".to_string(), "demo".to_string(), "test".to_string())
+        );
+        assert!(store_identity("../escape", "latest").is_err());
+        assert!(store_identity("demo", "../escape").is_err());
+    }
+
+    #[tokio::test]
+    async fn writes_blobs_then_the_exact_manifest() {
+        let (item, files) = fixture();
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let root = temp_root("store");
+        let report = pull(&options(server.clone(), root.clone())).await.unwrap();
+        assert_eq!(report.model, "arca/demo");
+        assert_eq!(report.tag, "test");
+        assert_eq!(report.run, "ollama run arca/demo:test");
+        let (_, source_files) = fixture();
+        let expected_downloaded =
+            source_files["config.json"].len() as u64 + source_files["model.gguf"].len() as u64;
+        assert_eq!(report.bytes_downloaded, expected_downloaded);
+        let manifest =
+            std::fs::read(root.join("manifests/registry.ollama.ai/arca/demo/test")).unwrap();
+        assert_eq!(manifest, source_files["manifest.json"]);
+        assert!(root
+            .join("blobs")
+            .join(format!("sha256-{}", digest(&source_files["config.json"])))
+            .is_file());
+        assert!(root
+            .join("blobs")
+            .join(format!("sha256-{}", digest(&source_files["model.gguf"])))
+            .is_file());
+
+        let again = pull(&options(server.clone(), root.clone())).await.unwrap();
+        assert_eq!(again.bytes_downloaded, 0);
+        assert!(again.blobs.iter().all(|blob| blob.action == "reused"));
+        assert_eq!(again.manifest_action, "reused");
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_does_not_create_the_store() {
+        let (item, files) = fixture();
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let root = temp_root("dry");
+        let mut opts = options(server, root.clone());
+        opts.dry_run = true;
+        let report = pull(&opts).await.unwrap();
+        assert!(report.dry_run);
+        assert!(report.blobs.iter().all(|blob| blob.action == "planned"));
+        assert!(!root.exists());
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_blob_fails_before_the_manifest() {
+        let (item, mut files) = fixture();
+        let mut model = files["model.gguf"].clone();
+        model[0] ^= 0xff;
+        files.insert("model.gguf".to_string(), model);
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let root = temp_root("corrupt");
+        let error = pull(&options(server, root.clone())).await.unwrap_err();
+        assert!(format!("{error:#}").contains("verification failed"));
+        assert!(!root
+            .join("manifests/registry.ollama.ai/arca/demo/test")
+            .exists());
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_missing_blob_fails_before_the_manifest() {
+        let (mut item, mut files) = fixture();
+        files.remove("model.gguf");
+        item["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|file| file["path"] != "model.gguf");
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let root = temp_root("missing");
+        let error = pull(&options(server, root.clone())).await.unwrap_err();
+        assert!(format!("{error:#}").contains("incomplete"));
+        assert!(!root
+            .join("manifests/registry.ollama.ai/arca/demo/test")
+            .exists());
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+}

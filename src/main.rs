@@ -20,6 +20,7 @@ mod ollama;
 mod planning;
 mod release;
 mod retention;
+mod runner;
 mod scan;
 mod server;
 mod settings;
@@ -85,6 +86,8 @@ enum Command {
     Info,
     /// Manage per-item sharing: opt-in, start/stop and backfill
     Share(ShareArgs),
+    /// Pull an archived Ollama bundle into a local Ollama store
+    Runner(RunnerArgs),
 }
 
 #[derive(Args)]
@@ -229,6 +232,48 @@ struct ShareArgs {
     command: ShareCommand,
 }
 
+#[derive(Args)]
+struct RunnerArgs {
+    #[command(subcommand)]
+    command: RunnerCommand,
+}
+
+#[derive(Subcommand)]
+enum RunnerCommand {
+    /// Pull the current release of an Ollama item into a local store
+    Pull(RunnerPullArgs),
+}
+
+#[derive(Args)]
+struct RunnerPullArgs {
+    /// Item id, or arca://<item>[:<tag>]
+    source: String,
+    /// Arca base URL
+    #[arg(long, default_value = "http://127.0.0.1:8080")]
+    server: String,
+    /// Ollama models directory (default: OLLAMA_MODELS or ~/.ollama/models)
+    #[arg(long)]
+    models_dir: Option<PathBuf>,
+    /// Store name, with or without a namespace (default: arca/<item>)
+    #[arg(long)]
+    name: Option<String>,
+    /// Store tag (default: source tag, revision tag, then latest)
+    #[arg(long)]
+    tag: Option<String>,
+    /// Public runner token
+    #[arg(long)]
+    token: Option<String>,
+    /// Re-hash existing blobs instead of trusting their size
+    #[arg(long)]
+    verify: bool,
+    /// Show the plan without writing
+    #[arg(long)]
+    dry_run: bool,
+    /// Print a JSON report
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 enum ShareCommand {
     /// Turn global peer-to-peer sharing on (permission only; nothing starts)
@@ -355,6 +400,7 @@ async fn run() -> Result<()> {
         Some(Command::Init(args)) => return cmd_init(&cli, args),
         Some(Command::Adopt(args)) => return cmd_adopt(&cli.config, args),
         Some(Command::Import(args)) => return cmd_import(&cli.config, args),
+        Some(Command::Runner(args)) => return cmd_runner(args).await,
         _ => {}
     }
     if !cli.config.exists() {
@@ -392,6 +438,7 @@ async fn run() -> Result<()> {
         Some(Command::Verify(args)) => cmd_verify(&config, args).await,
         Some(Command::Info) => cmd_info(&config, &cli.config),
         Some(Command::Share(args)) => cmd_share(&config, args).await,
+        Some(Command::Runner(_)) => unreachable!(),
         Some(Command::Serve(args)) => cmd_serve(config, &cli.config, args, false).await,
     }
 }
@@ -522,6 +569,30 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn cmd_runner(args: &RunnerArgs) -> Result<()> {
+    match &args.command {
+        RunnerCommand::Pull(pull) => {
+            let report = runner::pull(&runner::PullOptions {
+                source: pull.source.clone(),
+                server: pull.server.clone(),
+                models_dir: pull.models_dir.clone(),
+                name: pull.name.clone(),
+                tag: pull.tag.clone(),
+                token: pull.token.clone(),
+                verify: pull.verify,
+                dry_run: pull.dry_run,
+            })
+            .await?;
+            if pull.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                runner::print_report(&report);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_adopt(config_path: &Path, args: &AdoptArgs) -> Result<()> {

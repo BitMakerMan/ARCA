@@ -356,7 +356,7 @@ Phases, in dependency order:
 2. **In progress:** blob store, hardlink/reflink materialization, retention and
    previewed GC.
 3. **Done:** Ollama registry source and complete bundle.
-4. **Next:** runner client and Ollama store materialization.
+4. **Done:** runner client and Ollama store materialization.
 5. **Planned:** whole-volume mirror and state backup.
 6. **Planned:** git history, LFS and submodules.
 7. **Planned:** papers, engine artifacts and catalog filters.
@@ -418,18 +418,19 @@ release layer strengthens it by making versions and blob identity explicit.
   fingerprinted per-item acknowledgement on a LAN, a hard block when
   redistribution is forbidden, and a wide-mode block. The Trust layer is still
   the gate before sharing with untrusted peers; see `RELEASE.md`.
-- **Versioned local registry: release layer, retention, blob store and Ollama
-  source implemented, the rest planned.** Every complete item now has an
-  immutable release descriptor and aliases, old locks derive a synthetic release
-  in memory, and the admin backfill writes descriptors only on writable volumes.
-  Updates snapshot the previous target when `keep_releases` is enabled, with
-  per-artifact retention, pinning and previewed pruning. The optional blob store
-  keeps one content-addressed object per SHA-256, can restore a missing target,
-  and has previewed garbage collection under **Settings > Advanced**. The Ollama
-  source resolves tags through the OCI registry, selects a platform or digest,
-  downloads every layer plus the exact manifest bytes, and records the bundle in
-  the lock. The runner pull client, mirror and state backup, git history and
-  papers remain in
+- **Versioned local registry: release layer, retention, blob store, Ollama
+  source and runner client implemented, the rest planned.** Every complete item
+  now has an immutable release descriptor and aliases, old locks derive a
+  synthetic release in memory, and the admin backfill writes descriptors only on
+  writable volumes. Updates snapshot the previous target when `keep_releases` is
+  enabled, with per-artifact retention, pinning and previewed pruning. The
+  optional blob store keeps one content-addressed object per SHA-256, can restore
+  a missing target, and has previewed garbage collection under **Settings >
+  Advanced**. The Ollama source resolves tags through the OCI registry, selects a
+  platform or digest, downloads every layer plus the exact manifest bytes, and
+  records the bundle in the lock. `arcad runner pull` reads the public API,
+  verifies every blob, writes the Ollama store atomically and preserves the exact
+  manifest. The mirror and state backup, git history and papers remain in
   [`specs/versioned-registry/`](specs/versioned-registry/README.md). No lock or
   manifest schema changed.
 - **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1
