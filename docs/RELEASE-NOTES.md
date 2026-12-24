@@ -7,10 +7,13 @@
 > history. Their GitHub releases, assets and tags were withdrawn; those binaries
 > are no longer distributed. 0.7.0 is currently the only published release.
 
-## Unreleased — trust-layer hardening (Sessions 001–006)
+## Unreleased — trust-layer hardening (Sessions 001–007)
 
-> In-progress work on the trust layer; not a release-gate claim. P2P sharing
-> remains experimental and off by default.
+> In-progress work on the trust layer. The staged D39 gate decision opens
+> `lan_trusted` for explicit trusted static/private LAN pilots; strict/wide
+> untrusted-peer release support remains closed pending the named gates in
+> `specs/trust-layer/release-gate.md`. P2P sharing remains experimental and off
+> by default; no external security audit is claimed.
 
 - **Launch gate and inert startup**: sharing stays disabled by default with
   `trust.mode = "local_only"`; wide mode and public DNS-seed/DHT discovery are
@@ -49,6 +52,20 @@
   `librqbit-utp 0.7.0`, `u8` elements whose `Drop` cannot panic) and the
   unmaintained `chrono 0.4.46` warning are recorded as time-boxed accepted risks
   in `deny.toml` with expiry `2027-03-24`. `cargo deny --locked check` passes.
+
+- **Trust status, admin controls and docs**: additive per-item trust status
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) with publisher key id, content root and live `checked_at`
+  (not persisted) is exposed in the CLI, item API, admin trust view and web UI
+  (EN/IT). Added audited admin re-verify (`POST /api/admin/trust/verify`) and
+  sign (`POST /api/admin/trust/sign`; verifies files/content root, writes only
+  the sidecar, never lock/manifest, never returns the private key). `RELEASE.md`
+  Phase 2 wording now names RSA-4096 RSA-PSS/SHA-256 (D5/D25) and records the
+  remaining external release conditions. Evidence and accepted risks are in
+  `specs/trust-layer/release-gate.md`; `lan_trusted` is opened for the explicit
+  trusted static/private LAN pilot, while strict/wide support remains gated and
+  not release-supported (no production seed server, external audit, Windows CI
+  observation or git hardening review in this program).
 
 ## Arca 0.7.0
 

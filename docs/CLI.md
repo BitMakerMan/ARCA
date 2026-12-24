@@ -470,7 +470,8 @@ Behavior:
 - With `--hash`, the trust line reports `unsigned`, `signed`, `verified`,
   `mismatch`, or `invalid`. `signed` means the sidecar payload matches the lock
   and files but no public key was supplied to verify the signature;
-  `verified` requires `--trust-public-key`.
+  `verified` requires `--trust-public-key`. The line also shows the publisher
+  key id when known and a live `checked ...` timestamp that is not persisted.
 
 Run `--hash` with downloads stopped. Size-only verification is fast and catches
 truncated or missing files; hashing detects silent corruption.
@@ -552,8 +553,8 @@ publisher `--name` is informational and is not signed.
 | `key revoke <KEY_ID>` | Add a `[[revoked]]` record with required `--reason` and optional `--effective` RFC3339 time (default now). |
 | `key retire <KEY_ID>` | Set the key's `not_after` retirement timestamp (default now); the key must already be in the keys file. |
 | `sign` | Verify a complete item and write its signed lock sidecar. Re-running it with a new key re-signs the sidecar atomically (audited as `resign`); the lock and item files are never changed. |
-| `verify` | Print trust and policy status lines for an item. A signed sidecar requires `--public-key` to reach `verified`. Policy denials such as `revoked_key`, `retired_key`, `quarantined` or strict-mode `unknown_key` fail closed with a structured reason even if the supplied key matches. |
-| `inspect` (alias `status`) | Show sidecar metadata, format validation and, when configuration is available, key lifecycle state and structured policy outcome without printing any private material. |
+| `verify` | Print sidecar, policy and unified per-item trust status lines for an item; verifies files/content root. A signed sidecar requires `--public-key` to reach `verified` on the sidecar line, while policy evaluation uses the configured keys file/mode. Policy denials such as `revoked_key`, `retired_key`, `quarantined` or strict-mode `unknown_key` fail closed with a structured reason even if the supplied key matches. |
+| `inspect` (alias `status`) | Show sidecar metadata, format validation, key lifecycle state and the unified per-item trust status without printing any private material. This is a metadata/policy check without re-hashing the item files; use `verify` or admin re-verify for full disk content-root verification. |
 | `arcalink create` (alias `produce`) | Build and atomically write a signed `.arcalink` JSON descriptor for a complete verified item. |
 | `arcalink verify` | Verify a local `.arcalink` signature and structure; with `--id`, also match the local item files/content root. |
 | `arcalink inspect` | Show local `.arcalink` metadata and structural validation. |
@@ -581,6 +582,21 @@ only explicit (`trust recover` or admin `POST /api/admin/trust/recover`).
 `require_for_sharing` and `require_for_runner` default to `false` so a
 configuration without `[trust]` keeps working; setting either to `true` requires
 the corresponding signature even in `local_only`.
+
+Per-item trust status (`trust verify`/`inspect`, `verify --hash`, admin
+`GET /api/admin/trust` and `/api/items/{id}`) reports the unified states
+`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered` and
+`quarantined`, plus publisher key id and content root when known. `checked_at`
+is computed live for that evaluation and is not persisted; the persisted
+timestamps are the signed sidecar `signed_at` and the quarantine `blocked_at`.
+Hash integrity alone is never reported as `verified`. Admin controls
+`POST /api/admin/trust/verify` (full disk content-root check) and
+`POST /api/admin/trust/sign` (verifies files/content root and writes only the
+sidecar, never lock/manifest) mirror the CLI and append audit events; they
+never return private keys or tokens. `arcad info` prints the trust mode, key
+count, blocked count and keys-file path. The staged gate decision and accepted
+risks are recorded in
+[`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md).
 
 ```powershell
 .\arcad.exe trust key generate --output .\keys\publisher.pkey
@@ -673,7 +689,9 @@ arcad.exe info
 
 Prints the Arca version, configuration path, bind address, whether the runner
 and admin tokens are active, the state directory, each volume's path and
-status, and index totals. It does not write to the archive.
+status, index totals, and additive trust summary lines (mode, trusted key
+count, persisted trust-block count and keys-file path). It does not write to the
+archive.
 
 ```powershell
 .\arcad.exe --config .\config\arca.toml info

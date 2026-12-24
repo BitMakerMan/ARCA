@@ -185,7 +185,10 @@ gate allows it:
 - **Trust/verification.** Only an item with an allowed, verified trust decision
   (trusted publisher key and matching content root) may announce. Unsigned,
   unknown/untrusted, unverified, quarantined, revoked and trust-denied items
-  never announce, and a denied start creates no session.
+  never announce, and a denied start creates no session. Per-item trust status
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) is exposed additively in the item API/admin trust view; hash
+  integrity alone is never labelled verified.
 - **Explicit wide mode.** `sharing.mode = "wide"` with
   `trust.mode = "strict"` is required. `mode = "lan"` never announces to the
   public DHT, and the launch gate rejects wide mode without strict trust.
@@ -273,7 +276,16 @@ Discovery treats every source as best-effort and untrusted:
   DNS-seed and DHT discovery are rejected in configuration and at runtime start
   paths, and live discovery endpoints are skipped while the gate is closed.
   Static/private `sharing.peers` remain the pilot path; opening discovery needs
-  an explicit trust-mode opt-in and the persisted sharing switch.
+  an explicit trust-mode opt-in and the persisted sharing switch. The staged
+  D39 gate decision in
+  [`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md)
+  opens `lan_trusted` for the explicit trusted static/private LAN pilot, while
+  `strict`/wide public/untrusted-peer release support remains closed pending the
+  named external/operational gates (production seed/operator service, external
+  audit, Windows CI observation, git hardening outside this program and
+  time-boxed dependency exceptions). The announce wiring and tests remain
+  available under the explicit `wide` + `strict` gates for controlled pilots;
+  sharing stays experimental and off by default.
 - No credentials or tokens are sent to seeds, DHT nodes or PEX peers.
 - Seed answers are hints only, never trusted; piece hashes remain the integrity
   root.
@@ -284,3 +296,6 @@ Discovery treats every source as best-effort and untrusted:
   `trust.mode = "strict"`, and requires the reverse-proxy/firewall contract
   documented in [SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract)
   for any non-loopback exposure. Arca stays plain-HTTP/trusted-LAN by default.
+  Wide/strict public and untrusted-peer support is not claimed release-supported
+  by this program; see the staged gate decision and accepted risks in
+  [`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md).

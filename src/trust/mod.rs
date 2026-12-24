@@ -8,6 +8,7 @@ pub mod payload;
 pub mod policy;
 pub mod quarantine;
 pub mod sidecar;
+pub mod status;
 pub mod verify;
 
 pub use arcalink::{
@@ -40,6 +41,11 @@ pub use sidecar::{
     verify_lock_item, verify_lock_sidecar_signature, verify_sidecar_against_lock,
     write_lock_sidecar, LockPayload, LockPublisher, LockSidecar, PayloadFile, TrustState,
     TrustStatus, LOCK_SIDECAR_SCHEMA,
+};
+pub use status::{
+    evaluate_item_status, evaluate_item_status_at, evaluate_item_status_for_config,
+    evaluate_item_status_for_config_at, ItemTrustCounts, ItemTrustState, ItemTrustStatus,
+    CHECKED_AT_SOURCE,
 };
 pub use verify::{
     hash_file_streaming, resolve_item_root, verify_item_content_root, verify_item_files,

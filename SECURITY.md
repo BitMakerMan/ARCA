@@ -124,14 +124,38 @@ Arca is designed for a trusted local network and a single administrator.
   volume when possible and otherwise leaves files in place while denying use,
   never deleting the source or re-baselining locks/manifests. Recovery and
   key add/revoke/retire/re-sign actions are explicit and audited; there is no
-  automatic re-baseline or key-recovery backdoor. Trust policy files contain
+  automatic re-baseline or key-recovery backdoor. Per-item trust status
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) with publisher key id and content root is exposed additively
+  in `trust verify`/`inspect`, `verify --hash`, `GET /api/items/{id}`,
+  `GET /api/admin/trust` (admin sees all items) and the web UI; `checked_at` is
+  a live per-response evaluation time and is not persisted, while `signed_at`
+  and `blocked_at` are persisted timestamps. Admin controls
+  `POST /api/admin/trust/verify` (full disk content-root check) and
+  `POST /api/admin/trust/sign` (verifies files/content root, writes only the
+  sidecar, never lock/manifest) mirror the CLI and are audited with key
+  lifecycle actions in `state/trust-audit.jsonl`. Trust policy files contain
   public keys only; lifecycle writes are atomic and public-only. Private keys
   are PKCS#8 PEM files outside the archive, created mode `0600` on Unix
   (operator ACL on Windows); backups stay operator responsibility with
   restrictive permissions and must never enter archives, `.arcalink`, logs,
-  metrics, config backups or git. The trust boundary is RSA-4096 key material
-  and its file permissions, not an external security audit; hash integrity
-  alone is never labelled verified.
+  metrics, admin responses, config backups or git. The trust boundary is
+  RSA-4096 key material and its file permissions, not an external security
+  audit; hash integrity alone is never labelled verified. The staged D39 gate
+  decision in `specs/trust-layer/release-gate.md` opens `lan_trusted` for the
+  explicit trusted static/private LAN pilot; `strict` and wide/untrusted-peer
+  support remain closed pending the named external and operational gates
+  recorded there. Sharing stays experimental and off by default.
+- **What is signed vs not.** Publisher signatures cover the canonical lock
+  payload in the `00_meta/trust/items/<id>.json` sidecar (item id, repo, commit,
+  requested revision, total bytes, content root, file list/hashes and
+  `signed_at`) and the `.arcalink` envelope. The target path and optional
+  publisher display name are excluded from the signed bytes; manifests,
+  `arca.toml`, SHA-256 hashes alone, archive bytes and release binaries are not
+  signed by publisher keys. Signed payloads exclude the target so relocating an
+  item does not invalidate provenance. Release assets have SHA-256 checksums
+  but no maintainer signature. Signatures prove provenance, not safety or legal
+  redistribution permission, and no external security audit is claimed.
 - Sharing refuses items marked `redistributable = false`, blocks gated,
   conditional or undeclared-licence items in wide mode, and requires a recorded
   per-item acknowledgement for those items on a LAN. The acknowledgement is
@@ -187,6 +211,29 @@ No system can be guaranteed 100% secure. The current known residual risks are:
   are release gates in `RELEASE.md`. Until the release issue records them, a
   Raspberry Pi deployment is packaging-supported but not hardware-validated;
   keep tested backups.
+- **Trust-layer accepted risks** (also recorded with owner role, rationale,
+  evidence and expiry in
+  [`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md)):
+  - No external security audit; internal review, offline tests, tamper matrix
+    and documented accepted risks only.
+  - No passphrase-protected key store, OS keyring or HSM; RSA-4096 private key
+    file permissions (`0600` on Unix, explicit OS ACL on Windows) and operator
+    backups are the security boundary.
+  - Windows key ACLs and Windows CI were not observed in this environment; the
+    CI matrix still defines Windows but no green Windows run is claimed here.
+  - No production seed server, crawler or external seed operations; the DHT
+    announce wiring, seed contract and offline loopback seed fixture exist, but
+    wide/bootstrap exposure is not release-supported.
+  - Git hardening beyond this program (pinned commit checkout policy, hook /
+    submodule / LFS review) remains an open Phase 2 item in `RELEASE.md`.
+  - The `ringbuf 0.4.8` (RUSTSEC-2026-0293) and unmaintained `chrono 0.4.46`
+    exceptions in `deny.toml` remain time-boxed until `2027-03-24`.
+- Trust signatures establish publisher provenance, not that content is safe to
+  load. Pickle-based checkpoints can still execute code when a user loads them;
+  prefer `safetensors` and trusted sources.
+- An `.arcalink` or signed sidecar is portable public metadata; it never grants
+  redistribution permission and is ingested only as a manual local file/CLI/JSON
+  input (no network fetch or public route).
 
 ## Out of scope
 

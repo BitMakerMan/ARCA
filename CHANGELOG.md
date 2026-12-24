@@ -8,7 +8,7 @@ versioning.
 > binaries are no longer distributed. 0.7.0 is currently the only published
 > release.
 
-## Unreleased — trust-layer hardening (Sessions 001–006)
+## Unreleased — trust-layer hardening (Sessions 001–007)
 
 ### Security
 
@@ -34,6 +34,26 @@ versioning.
 
 ### Added
 
+- **Per-item trust status and admin controls**: additive unified states
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`,
+  `quarantined`) with publisher key id, content root and live `checked_at`
+  timestamp (not persisted; `signed_at`/`blocked_at` are persisted). Exposed in
+  `trust verify`/`inspect`, `verify --hash`, `arcad info`, `GET /api/items/{id}`,
+  `GET /api/admin/trust` (admin sees all items and counts), and the web UI
+  (item detail trust panel plus admin Overview/Sharing trust summaries and
+  controls, EN/IT). Added audited admin `POST /api/admin/trust/verify` and
+  `POST /api/admin/trust/sign` (sign verifies files/content root and writes only
+  the sidecar, never lock/manifest; private keys are never returned). Sharing
+  remains experimental/off by default; hash integrity is never labelled
+  verified. Release-gate evidence and the staged D39 decision are recorded in
+  `specs/trust-layer/release-gate.md`: `lan_trusted` static/private LAN pilot
+  opened; strict/wide release support stays closed pending named gates.
+- **RSA-4096 release-plan wording and docs sweep**: `RELEASE.md` Phase 2 now
+  names RSA-4096 RSA-PSS/SHA-256 (D5/D25) instead of Ed25519 and honestly tracks
+  remaining release conditions; updated `README.md`, `SECURITY.md`,
+  `docs/{SHARING,DISCOVERY,CONFIGURATION,CLI,API}.md` and release notes for the
+  implemented trust layer, timestamps, controls, residual risks and no
+  external-audit claim.
 - **Session-gated DHT announce**: live discovery now passes a session-aware
   announce input instead of lookup-only mode. Only seed sessions with an
   allowed verified trust decision, explicit `sharing.mode = "wide"` plus

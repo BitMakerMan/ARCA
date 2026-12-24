@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 006 done (2026-12-24); Session 007 pending
+**Status:** Complete — Sessions 001–007 done (2026-12-24); staged gate decision recorded in `release-gate.md`
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -15,7 +15,7 @@
 | 004 | Key lifecycle, rotation/revocation, tamper matrix | Done | Added additive `not_after` retirement, key lifecycle CLI/admin/audit, `retired_key` policy reason, `.arcalink` policy checks, full tamper matrix, bounded streaming test and recovery/rotation runbook; no persisted checkpoint format (recorded deviation) |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Done | Launch gate enforced/tested with inert-startup negatives; real cargo-audit scan triaged (rsa 0.10 fixes RUSTSEC-2023-0071; ringbuf/chrono time-boxed accepted in deny.toml); global connection/rate bounds; documented/tested exposure contract; 26 counts-only OpenMetrics signals + status JSON discovery/global/exposure views |
 | 006 | DHT announce wiring and seed readiness | Done | Live provider session-aware announce gated by seed + verified trust outcome + explicit wide/strict + effective bound port, bounded `announce_interval_secs` cooldown, counts-only decisions, all gate/cooldown/startup tests; seed operator readiness documented; no seed server/crawler |
-| 007 | Trust UX/admin/docs/release gate | Not started | Depends on all prior sessions |
+| 007 | Trust UX/admin/docs/release gate | Done | Added unified per-item trust status (API/CLI/admin/UI EN+IT), audited admin verify/sign controls, docs sweep with RSA-4096 `RELEASE.md` wording, release-gate evidence/accepted risks and staged D39 decision (`lan_trusted` pilot open; strict/wide release support closed pending named gates) |
 
 ## Baseline observations
 
@@ -53,6 +53,26 @@
 
 ## Session log
 
+- **Session 007 — Trust UX, admin status, docs and release gate (2026-12-24).** Added
+  `src/trust/status.rs` with unified `ItemTrustState`/`ItemTrustStatus`/`ItemTrustCounts`
+  (`unsigned`, `unverified`, `verified`, `revoked`, `retired`, `tampered`, `quarantined`) and
+  `checked_at`/`checked_at_source: "live"` (computed live; not persisted; `signed_at` and
+  `blocked_at` persisted). Surfaced additively in `GET /api/items/{id}` (kept `trust.sidecar`),
+  `GET /api/admin/trust` (all items, counts, keys, blocked), `trust verify`/`inspect`,
+  `verify --hash`, `arcad info`, item detail and admin Overview/Sharing UI with EN/IT strings.
+  Added audited admin `POST /api/admin/trust/verify` (full disk content-root check) and
+  `POST /api/admin/trust/sign` (verifies files/content root, writes only sidecar, never
+  lock/manifest, never returns private key) plus UI confirmations for key revoke/retire and
+  quarantine recovery. Updated docs (`SHARING`, `DISCOVERY`, `CONFIGURATION`, `CLI`, `API`,
+  `SECURITY`, `RELEASE`, `README`, `CHANGELOG`, `RELEASE-NOTES`), replacing `RELEASE.md` Phase 2
+  Ed25519 wording with RSA-4096 RSA-PSS/SHA-256 (D5/D25) and honest Phase 2/3 status. Created
+  `specs/trust-layer/release-gate.md` with per-session evidence, accepted risks (owner/rationale/
+  evidence/expiry), finding triage and the staged D39 decision: `lan_trusted` opened for the
+  explicit trusted static/private LAN pilot; `strict`/wide release support closed pending named
+  gates (seed/operator service, external audit, Windows CI observation, git hardening review,
+  key-store hardening, dependency exceptions). Defaults unchanged (`sharing.enabled=false`,
+  `trust.mode=local_only`); no seed server/tracker/relay/v2/anonymity/schema change; no commit.
+  See `sessions/SESSION-007.md`.
 - **Session 006 — Bootstrap exposure: DHT announce and seed readiness (2026-12-24).** Replaced the live
   provider's lookup-only path with `SessionAnnounce` carrying seed intent, the existing `enforce_lock`
   verification decision, explicit `wide` + `strict` mode permission, and the effective bound listener
@@ -174,6 +194,8 @@
 | Q22 | Global sharing connection/rate bounds | S005, `src/sharing/runtime/global.rs`, `docs/CONFIGURATION.md` | Resolved — process-wide gate shared by all sessions/metadata downloads: `global_max_connections=128` (1..=4096) and `global_connection_rate_per_sec=64` (1..=65536) over a deterministic one-second attempt/accept window; RAII permits; per-session limits remain |
 | Q23 | Dependency advisory triage | S005, `deny.toml`, `specs/sharing-hardening/release-gate.md` | Resolved — real cargo-audit 0.23.0 scan; RUSTSEC-2023-0071 fixed by `rsa 0.10.0`; RUSTSEC-2026-0293 (ringbuf) and RUSTSEC-2026-0543 (chrono warning) time-boxed accepted risks with owner/evidence/expiry `2027-03-24`; `security/dependency-audit` closed |
 | Q24 | DHT announce frequency bound | S006, `src/config.rs`, `src/sharing/runtime/provider.rs`, `docs/DISCOVERY.md` | Resolved — additive `sharing.discovery.dht.announce_interval_secs` (default 900, clamped 60..=86400); per-session cooldown consumed before the network result; static reason labels only in counts/debug logs |
+| Q25 | Last verification/check time semantics | S007, `src/trust/status.rs`, `docs/CONFIGURATION.md`, `docs/API.md` | Resolved — `checked_at` + `checked_at_source: "live"` is computed live per evaluation and is not persisted; persisted timestamps remain sidecar `signed_at` and quarantine `blocked_at`; hash integrity alone never `verified` (D19) |
+| Q26 | D39 staged gate decision | S007, `specs/trust-layer/release-gate.md` | Resolved — `lan_trusted` opened for explicit trusted static/private LAN pilot (S004+S005 evidence); `strict`/wide release support closed pending named gates (`seed/production-seed-and-operator-service`, `release/external-audit`, `release/windows-ci-observation`, `release/git-hardening-review`, `security/key-store-hardening`, `security/dependency-exceptions`) with accepted risks owner/evidence/expiry `2027-03-24`; defaults unchanged |
 
 ## Blockers
 
@@ -214,6 +236,12 @@
   - `security/dependency-audit`: closed 2026-12-24 by Session 005 with real scan evidence;
     ringbuf/chrono remain time-boxed `deny.toml` exceptions expiring 2027-03-24.
   - Windows CI observation remains an accepted risk until CI is observed.
+- Session 007 completed with no blocker. Final verification is green; the staged D39 decision,
+  accepted risks (with owner/evidence/expiry `2027-03-24`) and finding triage are recorded in
+  `release-gate.md`. Remaining items are external to this program and tracked there as named
+  gates/accepted risks: production seed/operator service, external audit, Windows CI/ACL
+  observation, git hardening review, passphrase/HSM/OS keyring, and time-boxed dependency
+  exceptions. No schema/protocol change, no seed server, no commit.
 - No production seed server implementation exists; it remains a separate future spec per
   `specs/peer-discovery` D20. Session 006 covers only announce gating and seed readiness contract.
 
@@ -294,3 +322,15 @@
   - `/tmp/arca-tools/bin/cargo-deny --locked check` → success (exit 0; `advisories ok, bans ok,
     licenses ok, sources ok`; no dependency change).
   - Session note: `sessions/SESSION-006.md`.
+- **Session 007 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 784 passed, 0 failed, 0 ignored
+    (20.66 s); main unittests 787 passed, 0 failed, 0 ignored (19.16 s); offline; 8 new tests
+    (5 unified trust-status unit tests, 2 admin item API/verify/sign route tests, 1 UI trust
+    wiring/translation test).
+  - `node --check src/web/app.js && node --check src/web/i18n.js` → success (exit 0).
+  - `/tmp/arca-tools/bin/cargo-deny --locked check` → success (exit 0; `advisories ok, bans ok,
+    licenses ok, sources ok`; no dependency change; duplicate-entry warnings only).
+  - Session note: `sessions/SESSION-007.md`; release gate: `release-gate.md`.

@@ -28,8 +28,8 @@ previous one is boring; it starts when the previous phase has evidence.
 | Phase | Name | Promise to users | Status |
 |---|---|---|---|
 | 1 | **Arca Local** | One machine can archive, verify and serve models, datasets and software on a Windows PC, a Linux server or a Raspberry Pi. No account, no cloud, no mandatory network. | In progress |
-| 2 | **Arca Trust** | Content can be exchanged with verifiable provenance: content roots, signed locks, a trust policy, verification before use and quarantine on failure. | Design only |
-| 3 | **Arca Share** | Opt-in, per-item sharing between Arca instances, built on the Trust layer. Off by default; no background network activity before opt-in. | Runtime exists; not release-supported |
+| 2 | **Arca Trust** | Content can be exchanged with verifiable provenance: content roots, signed locks, a trust policy, verification before use and quarantine on failure. | In progress — core trust layer implemented and gated; external audit, Windows CI observation, git hardening review and accepted risks remain |
+| 3 | **Arca Share** | Opt-in, per-item sharing between Arca instances, built on the Trust layer. Off by default; no background network activity before opt-in. | Runtime and trust gates exist; experimental/off by default; `lan_trusted` trusted static/private LAN pilot opened, strict/wide not release-supported pending named gate |
 | 4 | **Arca Public** | A public, ethical distribution plane with clear governance, licensing and abuse handling. | Not started |
 
 ### Phase 1 - Arca Local
@@ -62,8 +62,14 @@ The Trust layer must provide, at minimum:
 
 - A content root over the canonical file list, using SHA-256 and a documented
   canonicalisation.
-- Ed25519-signed locks, with a documented key format and signature domain
-  separation.
+- RSA-4096-signed locks (RSA-PSS/SHA-256 with a fixed 32-byte salt), with a
+  documented key format, SPKI-derived key id and signature domain separation.
+  **Decision reference:** trust-layer D5/D25 (2026-12-24) replaces the earlier
+  Ed25519 wording in this plan. Rationale: the operator selected RSA-4096 for
+  broad tooling and verification compatibility at the cost of larger keys and
+  signatures; signatures are produced only on explicit sign/re-sign actions and
+  verified over canonical JSON with explicit domains (`arca.lock.v1`,
+  `arca.arcalink.v1`).
 - A portable `.arcalink` descriptor for an item, including provenance and the
   content root.
 - A trust policy: which keys are trusted for which publishers and purposes.
@@ -77,6 +83,21 @@ The Trust layer must provide, at minimum:
 
 This phase is a design and review phase first. Do not ship a signing feature
 whose key handling has not been reviewed.
+
+**Status note (trust-layer Session 007, 2026-12-24).** The trust-layer program
+implements and tests the content root, canonical JSON, RSA-4096 RSA-PSS/SHA-256
+signing, signed sidecars, `.arcalink`, policy modes, verification-before-use
+boundaries, quarantine/audit/recovery, key rotation/revocation/retirement,
+export/import compatibility, launch-gate negatives, dependency triage and
+exposure controls; evidence and the staged D39 decision are recorded in
+[`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md). Phase 2
+is **not** claimed fully release-supported yet: there is no external security
+audit, Windows ACL/CI was not observed here, git hardening (pinned checkout,
+hook/submodule/LFS policy) remains outside this program, and accepted risks
+(no passphrase/HSM/OS keyring, time-boxed `ringbuf`/`chrono` exceptions) remain
+on the register. `lan_trusted` is opened for explicit trusted static/private LAN
+pilots; `strict`/wide untrusted-peer support remains closed pending the named
+gates in that report.
 
 ### Phase 3 - Arca Share
 
@@ -338,7 +359,11 @@ audit, and the release notes must not imply one.
 
 Before Arca Share is supported:
 
-- Phase 2 Trust gates pass.
+- Phase 2 Trust gates pass. Evidence and accepted risks are tracked in
+  [`specs/trust-layer/release-gate.md`](specs/trust-layer/release-gate.md);
+  the staged D39 decision opens only `lan_trusted` for explicit trusted
+  static/private LAN pilots and keeps strict/wide untrusted-peer support closed
+  pending the named gates.
 - A malicious-peer test suite proves that tampered files, locks, paths and
   signatures are rejected and quarantined.
 - The trust policy is understandable by a non-expert operator and has a safe
@@ -347,6 +372,10 @@ Before Arca Share is supported:
 - The sharing UI cannot enable sharing without an explicit confirmation that
   names what will be shared and with whom.
 - The metrics endpoint stays counts-only and bounded.
+- The remaining release conditions are resolved or recorded as accepted risks
+  with owner, rationale, evidence and expiry: external audit, Windows CI
+  observation, git hardening outside this program, production seed/operator
+  service, and the dependency exceptions.
 
 ## Test matrix
 
@@ -398,7 +427,7 @@ IP addresses when they identify a private network.
 | R3 | Raspberry Pi USB power or cooling is insufficient | Disk resets, corruption, throttling | Powered enclosure, good PSU, cooling, SMART and soak test | Residual, hardware test required |
 | R4 | Plain HTTP exposes tokens on the LAN | Account compromise, admin access | Loopback default, TLS reverse proxy, firewall, separate tokens, docs; never port-forward | Residual |
 | R5 | Supply-chain compromise via dependencies or CI actions | Arbitrary code in a release | `Cargo.lock`, `cargo deny`, SHA-pinned actions, pinned fuzz tool, draft review, checksums | Mitigated; dependency advisories remain |
-| R6 | Sharing without a Trust layer accepts tampered content | Users serve or consume bad models | Sharing off by default; Trust layer required before Arca Share; verification and quarantine design | Open, gated |
+| R6 | Sharing without a Trust layer accepts tampered content | Users serve or consume bad models | Sharing off by default; trust layer implemented and gated (content root, RSA-4096 signatures, policy, verification before use, quarantine); `lan_trusted` pilot opened; strict/wide release support closed pending named gate in `specs/trust-layer/release-gate.md` | Mitigated for trusted pilot; wide gated |
 | R7 | No external security audit | Unknown vulnerabilities | Internal review, fuzzing, probes, documented residual risks; no 100% claim | Accepted |
 | R8 | aarch64 artifact not exercised on real hardware | Broken Pi release | Cross build, native arm64 smoke, real Pi gate; do not claim hardware validation without it | Open |
 | R9 | Admin token stored in `sessionStorage` or query strings | Token leakage via XSS, history, logs | CSP, no token in logs, TLS, short-lived sessions (future), header preference | Residual |

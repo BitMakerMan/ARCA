@@ -65,6 +65,8 @@ pub fn router() -> Router<AppState> {
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
         .route("/trust", get(trust_status))
+        .route("/trust/verify", post(trust_verify_item))
+        .route("/trust/sign", post(trust_sign_item))
         .route("/trust/recover", post(trust_recover))
         .route("/trust/keys/add", post(trust_key_add))
         .route("/trust/keys/revoke", post(trust_key_revoke))
@@ -372,6 +374,55 @@ async fn trust_status(State(state): State<AppState>) -> Response {
         .iter()
         .filter(|entry| entry.state == crate::trust::KeyLifecycleState::Revoked)
         .count();
+    let archive = state.index.read().await.clone();
+    let mut items = Vec::with_capacity(archive.items.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for item in &archive.items {
+        seen.insert(item.id.clone());
+        let volume = state.config.volume(&item.volume);
+        let volume_root = volume.map(|volume| volume.root.as_path());
+        let lock =
+            volume_root.and_then(|root| crate::archive::Lock::load(root, &item.id).ok().flatten());
+        let manifest_item = volume_root.and_then(|root| {
+            crate::archive::Manifest::load(root)
+                .ok()
+                .and_then(|manifest| {
+                    manifest
+                        .items
+                        .into_iter()
+                        .find(|manifest_item| manifest_item.id == item.id)
+                })
+        });
+        items.push(crate::trust::evaluate_item_status_at(
+            &policy,
+            &store,
+            volume_root,
+            lock.as_ref(),
+            manifest_item.as_ref(),
+            &item.id,
+            crate::trust::TrustScope::Serving,
+            false,
+            now,
+        ));
+    }
+    for blocked in store.entries() {
+        if seen.contains(&blocked.item_id) {
+            continue;
+        }
+        items.push(crate::trust::evaluate_item_status_at(
+            &policy,
+            &store,
+            None,
+            None,
+            None,
+            &blocked.item_id,
+            crate::trust::TrustScope::Serving,
+            false,
+            now,
+        ));
+    }
+    items.sort_by(|left, right| left.item_id.cmp(&right.item_id));
+    let counts = crate::trust::ItemTrustCounts::from_statuses(&items);
     ok(json!({
         "ok": true,
         "mode": policy.mode().as_str(),
@@ -388,6 +439,10 @@ async fn trust_status(State(state): State<AppState>) -> Response {
         "revocations": policy.keys().revocations().count(),
         "key_lifecycle": lifecycle,
         "blocked": store.entries().cloned().collect::<Vec<_>>(),
+        "counts": counts,
+        "checked_at": now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "checked_at_source": crate::trust::CHECKED_AT_SOURCE,
+        "items": items,
     }))
 }
 
@@ -583,6 +638,218 @@ async fn trust_recover(State(state): State<AppState>, Json(body): Json<Value>) -
         Ok(Ok(None)) => ok(json!({ "ok": false, "error": "item is not blocked", "id": id })),
         Ok(Err(err)) => internal(format!("cannot recover item: {err:#}")),
         Err(err) => internal(format!("recovery task failed: {err}")),
+    }
+}
+
+fn locate_trust_item(
+    config: &crate::config::Config,
+    id: &str,
+    volume: Option<&str>,
+) -> Result<
+    (
+        String,
+        PathBuf,
+        crate::archive::Lock,
+        Option<crate::archive::ManifestItem>,
+    ),
+    anyhow::Error,
+> {
+    let volumes: Vec<&crate::config::VolumeConfig> = match volume {
+        Some(volume_id) => {
+            let Some(volume) = config.volume(volume_id) else {
+                return Err(anyhow::anyhow!("volume {volume_id} not configured"));
+            };
+            vec![volume]
+        }
+        None => config.volumes.iter().collect(),
+    };
+    for volume in volumes {
+        if let Ok(Some(lock)) = crate::archive::Lock::load(&volume.root, id) {
+            let item = crate::archive::Manifest::load(&volume.root)
+                .ok()
+                .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == id));
+            return Ok((volume.id.clone(), volume.root.clone(), lock, item));
+        }
+    }
+    Err(anyhow::anyhow!(
+        "item {id} has no lock on a configured volume"
+    ))
+}
+
+async fn trust_verify_item(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing id");
+    };
+    let verify_disk = body
+        .get("verify_disk")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let volume = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let config = state.config.clone();
+    let item_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<_, anyhow::Error> {
+        let (volume_id, volume_root, lock, item) =
+            locate_trust_item(&config, &item_id, volume.as_deref())?;
+        let policy = crate::trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        let store = crate::trust::TrustStore::load(config.state_dir())
+            .map_err(|error| anyhow::anyhow!("cannot load trust state: {error}"))?;
+        let status = crate::trust::evaluate_item_status(
+            &policy,
+            &store,
+            Some(&volume_root),
+            Some(&lock),
+            item.as_ref(),
+            &item_id,
+            crate::trust::TrustScope::Serving,
+            verify_disk,
+        );
+        crate::trust::append_lifecycle_audit(
+            config.state_dir(),
+            "verify",
+            Some(&item_id),
+            status.key_id.as_deref(),
+            status.state.as_str(),
+            status.content_root.as_deref(),
+            Some(&format!(
+                "admin re-verify (disk_verified={verify_disk}, reason={})",
+                status.reason.as_str()
+            )),
+        )?;
+        Ok((volume_id, status))
+    })
+    .await;
+    match result {
+        Ok(Ok((volume_id, status))) => ok(json!({
+            "ok": true,
+            "volume": volume_id,
+            "verify_disk": verify_disk,
+            "item": status,
+            "audited": true,
+        })),
+        Ok(Err(err)) => bad(format!("cannot verify item: {err:#}")),
+        Err(err) => internal(format!("verification task failed: {err}")),
+    }
+}
+
+async fn trust_sign_item(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing id");
+    };
+    let Some(key_path) = body
+        .get("key_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_path");
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let signed_at = body
+        .get("signed_at")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let volume = body
+        .get("volume")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let config = state.config.clone();
+    let item_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<_, anyhow::Error> {
+        let (volume_id, volume_root, lock, item) =
+            locate_trust_item(&config, &item_id, volume.as_deref())?;
+        let writable = config
+            .volume(&volume_id)
+            .map(|volume| !volume.read_only)
+            .unwrap_or(false);
+        if !writable {
+            return Err(anyhow::anyhow!(
+                "volume {volume_id} is read-only: refusing to write a trust sidecar"
+            ));
+        }
+        let signing_key = crate::trust::SigningKey::load_pkcs8_pem_file(FsPath::new(&key_path))
+            .map_err(|error| anyhow::anyhow!("cannot load private key: {error}"))?;
+        let replacing = crate::trust::read_lock_sidecar(&volume_root, &lock.id)
+            .ok()
+            .flatten()
+            .is_some();
+        let signed_at = signed_at.unwrap_or_else(crate::trust::signed_at_now);
+        let (sidecar, path) = crate::trust::sign_item(
+            &volume_root,
+            writable,
+            &lock,
+            &signing_key,
+            name.as_deref(),
+            &signed_at,
+        )?;
+        crate::trust::append_lifecycle_audit(
+            config.state_dir(),
+            if replacing { "resign" } else { "sign" },
+            Some(&sidecar.item_id),
+            Some(&sidecar.publisher.key_id),
+            "signed",
+            Some(&sidecar.content_root),
+            Some(if replacing {
+                "admin re-signed item with a new signature"
+            } else {
+                "admin signed item"
+            }),
+        )?;
+        let policy = crate::trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        let store = crate::trust::TrustStore::load(config.state_dir())
+            .map_err(|error| anyhow::anyhow!("cannot load trust state: {error}"))?;
+        let status = crate::trust::evaluate_item_status(
+            &policy,
+            &store,
+            Some(&volume_root),
+            Some(&lock),
+            item.as_ref(),
+            &item_id,
+            crate::trust::TrustScope::Serving,
+            false,
+        );
+        Ok((volume_id, sidecar, path, status))
+    })
+    .await;
+    match result {
+        Ok(Ok((volume_id, sidecar, path, status))) => ok(json!({
+            "ok": true,
+            "volume": volume_id,
+            "sidecar": sidecar,
+            "path": path.display().to_string(),
+            "item": status,
+            "audited": true,
+        })),
+        Ok(Err(err)) => bad(format!("cannot sign item: {err:#}")),
+        Err(err) => internal(format!("signing task failed: {err}")),
     }
 }
 

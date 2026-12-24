@@ -1193,6 +1193,21 @@ fn cmd_info(config: &Config, config_path: &Path) -> Result<()> {
         index.complete_count(),
         human_bytes(index.total_bytes_complete())
     );
+    match trust::TrustPolicy::from_config(config) {
+        Ok(policy) => {
+            let blocked = trust::TrustStore::load(config.state_dir())
+                .map(|store| store.len())
+                .unwrap_or(0);
+            println!(
+                "Trust: mode={} keys={} blocked={} keys_file={}",
+                policy.mode().as_str(),
+                policy.keys().len(),
+                blocked,
+                policy.keys_file().display()
+            );
+        }
+        Err(error) => println!("Trust: invalid ({error})"),
+    }
     Ok(())
 }
 
@@ -1591,29 +1606,57 @@ fn print_trust_status(status: &trust::TrustStatus) {
     }
 }
 
-fn print_policy_outcome(outcome: &trust::PolicyOutcome) {
+fn print_item_trust_status(status: &trust::ItemTrustStatus) {
     println!(
-        "Policy: {} (allowed: {}, verified: {}, mode: {})",
-        outcome.reason.as_str(),
-        outcome.allowed,
-        outcome.verified,
-        outcome.mode.as_str()
+        "Item trust state: {} (verified: {}, allowed: {}, blocked: {})",
+        status.state, status.verified, status.allowed, status.blocked
     );
-    if let Some(detail) = &outcome.detail {
+    println!(
+        "Policy: {} (mode: {}, scope: {})",
+        status.reason.as_str(),
+        status.mode.as_str(),
+        status.scope.as_str()
+    );
+    if let Some(key_id) = &status.key_id {
+        println!("Publisher key id: {key_id}");
+    }
+    if let Some(content_root) = &status.content_root {
+        println!("Content root: {content_root}");
+    }
+    if let Some(signed_at) = &status.signed_at {
+        println!("Signed at: {signed_at}");
+    }
+    println!(
+        "Checked at: {} (source: {})",
+        status.checked_at, status.checked_at_source
+    );
+    if let Some(blocked_at) = &status.blocked_at {
+        println!("Blocked at: {blocked_at}");
+    }
+    if let Some(detail) = &status.detail {
         println!("Policy detail: {detail}");
     }
 }
 
-fn evaluate_item_policy(
+fn trust_checked_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn evaluate_item_status(
     config: &Config,
     root: &Path,
     lock: &crate::archive::Lock,
-) -> Result<trust::PolicyOutcome> {
-    let policy = trust::TrustPolicy::from_config(config)
-        .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
-    let store = trust::TrustStore::load(config.state_dir()).ok();
-    let blocked = store.as_ref().and_then(|store| store.get(&lock.id));
-    Ok(policy.evaluate_lock_at(root, lock, None, trust::TrustScope::Serving, blocked, false))
+    verify_disk: bool,
+) -> Result<trust::ItemTrustStatus> {
+    Ok(trust::evaluate_item_status_for_config(
+        config,
+        Some(root),
+        Some(lock),
+        None,
+        &lock.id,
+        trust::TrustScope::Serving,
+        verify_disk,
+    ))
 }
 
 fn cmd_trust(cli: &Cli, args: &TrustArgs) -> Result<()> {
@@ -1929,14 +1972,14 @@ fn cmd_trust_verify(cli: &Cli, args: &TrustVerifyArgs) -> Result<()> {
         .transpose()?;
     let status = trust::lock_trust_status(&root, &lock, public_key.as_ref())?;
     print_trust_status(&status);
-    let outcome = evaluate_item_policy(&config, &root, &lock)?;
-    print_policy_outcome(&outcome);
-    if outcome.blocked || (outcome.mode.requires_signatures() && !outcome.allowed) {
+    let item_status = evaluate_item_status(&config, &root, &lock, true)?;
+    print_item_trust_status(&item_status);
+    if item_status.blocked || (item_status.mode.requires_signatures() && !item_status.allowed) {
         bail!(
             "trust policy denied item {}: {}{}",
             lock.id,
-            outcome.reason.as_str(),
-            outcome
+            item_status.reason.as_str(),
+            item_status
                 .detail
                 .as_deref()
                 .map(|detail| format!(" ({detail})"))
@@ -1998,12 +2041,11 @@ fn cmd_trust_inspect(cli: &Cli, args: &TrustInspectArgs) -> Result<()> {
                 } else {
                     println!("Key state: unknown");
                 }
-                if let Ok(outcome) = evaluate_item_policy(&config, &root, &lock) {
-                    print_policy_outcome(&outcome);
-                }
             }
         }
     }
+    let item_status = evaluate_item_status(&config, &root, &lock, false)?;
+    print_item_trust_status(&item_status);
     Ok(())
 }
 
@@ -2124,9 +2166,16 @@ async fn cmd_verify(config: &Config, args: VerifyArgs) -> Result<()> {
                 Ok(Some(lock)) => match trust::lock_trust_status(root, &lock, trust_key.as_ref()) {
                     Ok(status) => {
                         let mut line = format!("  trust: {}", status.state);
+                        if let Some(key_id) = &status.key_id {
+                            line.push_str(&format!(" (key {key_id})"));
+                        }
                         if let Some(detail) = &status.detail {
                             line.push_str(&format!(" ({detail})"));
                         }
+                        line.push_str(&format!(
+                            " [checked {} live, not persisted]",
+                            trust_checked_now()
+                        ));
                         println!("{line}");
                     }
                     Err(error) => println!("  trust: invalid ({error})"),

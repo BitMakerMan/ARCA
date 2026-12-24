@@ -235,29 +235,46 @@ documented; bootstrap cannot expose untrusted/unverified items; no seed server a
 
 ## Session 007 — Trust UX, admin status, docs and release gate
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** make trust state visible and usable for operators, close the evidence trail and open the
 launch gates only when justified.
 
-- [ ] Add additive per-item trust status to CLI/admin status/item API: unsigned/trusted/verified/
+- [x] Add additive per-item trust status to CLI/admin status/item API: unsigned/trusted/verified/
       revoked/tampered/quarantined, publisher key id, last verification time; never label
       hash-only integrity as verified.
-- [ ] Add additive admin controls (with confirmation/audit) for key list/revocation summary,
+- [x] Add additive admin controls (with confirmation/audit) for key list/revocation summary,
       sign/re-verify, quarantine inspect/recovery; keep tokens/private keys out of responses.
-- [ ] Add additive web UI trust summary/warnings (EN/IT strings), no redesign; ensure "Sharing"
+- [x] Add additive web UI trust summary/warnings (EN/IT strings), no redesign; ensure "Sharing"
       remains clearly experimental/off until gates pass.
-- [ ] Update docs: `docs/SHARING.md`, `docs/DISCOVERY.md`, `docs/CONFIGURATION.md`, `docs/CLI.md`,
+- [x] Update docs: `docs/SHARING.md`, `docs/DISCOVERY.md`, `docs/CONFIGURATION.md`, `docs/CLI.md`,
       `docs/API.md`, `SECURITY.md`, `RELEASE.md` (including RSA-4096 wording replacing Ed25519),
       `CHANGELOG.md`/release notes; state signed vs unsigned, verify/rotate/revoke, residual risks
       and no external-audit claim.
-- [ ] Assemble the release-gate evidence: deterministic vectors, tamper matrix, rotation/revocation/
+- [x] Assemble the release-gate evidence: deterministic vectors, tamper matrix, rotation/revocation/
       replay, quarantine, old-archive compatibility, launch-gate negatives, dependency triage,
       exposure/rate-limit, discovery metric tests; triage any finding or record accepted risk.
-- [ ] Apply staged gate opening (D39): verify `lan_trusted` evidence (S004+S005) and `strict`/wide
+- [x] Apply staged gate opening (D39): verify `lan_trusted` evidence (S004+S005) and `strict`/wide
       evidence (S006+S007); any waiver is a written accepted risk with expiry.
-- [ ] Run the full verification commands (`cargo fmt`, `clippy`, `test`, web script check and
+- [x] Run the full verification commands (`cargo fmt`, `clippy`, `test`, web script check and
       relevant gated tests) and record evidence.
-- [ ] Update progress/plan/prompt/note; mark gates passed or list explicit accepted risks with
+- [x] Update progress/plan/prompt/note; mark gates passed or list explicit accepted risks with
       expiry.
+
+**Notes:** Added `src/trust/status.rs` with unified `ItemTrustState`/`ItemTrustStatus` and
+`ItemTrustCounts`; `checked_at` is a live evaluation timestamp (`checked_at_source: "live"`, not
+persisted) while `signed_at`/`blocked_at` are persisted. Surfaced via `GET /api/items/{id}`,
+`GET /api/admin/trust` (all items/counts), `trust verify`/`inspect`, `verify --hash`, `arcad info`,
+item detail and admin UI with EN/IT strings. Added audited admin `POST /api/admin/trust/verify`
+(full disk check) and `/trust/sign` (verifies files/content root, writes only sidecar, never
+lock/manifest, never returns private key). Release-gate evidence and accepted risks are in
+`release-gate.md`; D39 decision: `lan_trusted` opened for explicit trusted static/private LAN
+pilot, `strict`/wide release support kept closed pending named external/operational gates
+(`seed/production-seed-and-operator-service`, `release/external-audit`,
+`release/windows-ci-observation`, `release/git-hardening-review`,
+`security/key-store-hardening`, `security/dependency-exceptions`). `RELEASE.md` updated to
+RSA-4096 RSA-PSS/SHA-256 (D5/D25) and honest Phase 2/3 status. Defaults unchanged
+(`sharing.enabled=false`, `trust.mode=local_only`).
 
 **Exit:** operators can see and act on trust state, docs accurately describe what is signed, all
 trust/hardening gates have evidence, and any gate opening is explicit and recorded.

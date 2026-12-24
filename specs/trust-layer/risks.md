@@ -67,6 +67,13 @@ Windows ACL guidance for key files.
 
 ## Accepted risks for the first slice
 
+> Session 007 records the final accepted-risk register with owner role, rationale, evidence and
+> expiry, the finding triage and the staged D39 gate decision in
+> [`release-gate.md`](release-gate.md). In short: `lan_trusted` is open for the explicit trusted
+> static/private LAN pilot; `strict`/wide public untrusted-peer release support remains closed
+> pending named external/operational gates (production seed/operator service, external audit,
+> Windows CI observation, git hardening review, key-store hardening, dependency exceptions).
+
 - No passphrase-protected key store, OS keyring or HSM; key file permissions and operator backup are
   the security boundary. RSA-4096 keys/signatures are larger and slower than Ed25519.
 - No external security audit; internal review, fuzzing and documented accepted risks only.

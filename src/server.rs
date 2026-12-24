@@ -74,6 +74,32 @@ fn item_trust_sidecar(state: &AppState, item: &Item) -> Option<crate::trust::Loc
         .flatten()
 }
 
+fn item_trust_status(state: &AppState, item: &Item) -> crate::trust::ItemTrustStatus {
+    let volume = state.config.volume(&item.volume);
+    let volume_root = volume.map(|volume| volume.root.as_path());
+    let lock =
+        volume_root.and_then(|root| crate::archive::Lock::load(root, &item.id).ok().flatten());
+    let manifest_item = volume_root.and_then(|root| {
+        crate::archive::Manifest::load(root)
+            .ok()
+            .and_then(|manifest| {
+                manifest
+                    .items
+                    .into_iter()
+                    .find(|manifest_item| manifest_item.id == item.id)
+            })
+    });
+    crate::trust::evaluate_item_status_for_config(
+        &state.config,
+        volume_root,
+        lock.as_ref(),
+        manifest_item.as_ref(),
+        &item.id,
+        crate::trust::TrustScope::Serving,
+        false,
+    )
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_page))
@@ -460,9 +486,15 @@ async fn item_detail(
     match index.items.iter().find(|i| i.id == id) {
         Some(item) if item_public(&state, item) => {
             let mut value = serde_json::to_value(item).unwrap_or_else(|_| json!({}));
+            let status = item_trust_status(&state, item);
+            let mut trust =
+                serde_json::to_value(&status).unwrap_or_else(|_| json!({ "state": status.state }));
             if let Some(sidecar) = item_trust_sidecar(&state, item) {
-                value["trust"] = json!({ "sidecar": sidecar });
+                if let Ok(sidecar_value) = serde_json::to_value(&sidecar) {
+                    trust["sidecar"] = sidecar_value;
+                }
             }
+            value["trust"] = trust;
             if let Some(docs) = crate::docs::catalog_metadata(
                 &state.config,
                 &item.id,
@@ -1503,6 +1535,39 @@ mod security_tests {
         assert!(INDEX_I18N.contains("\"Experimental · do not use yet\""));
     }
 
+    #[test]
+    fn trust_status_and_admin_controls_are_visible_and_translated() {
+        for needle in [
+            "function trustDetailHTML",
+            "function adminTrustDetailHTML",
+            "function adminTrustSummaryHTML",
+            "data-trust-action",
+            "/api/admin/trust/verify",
+            "/api/admin/trust/sign",
+            "trustWarningText",
+            "checked live, not persisted",
+        ] {
+            assert!(INDEX_JS.contains(needle), "missing UI wiring: {needle}");
+        }
+        for (english, italian) in [
+            ("Trust status", "Stato di fiducia"),
+            ("Trust state", "Stato di fiducia"),
+            ("Checked at", "Verificato il"),
+            ("Re-verify", "Riverifica"),
+            ("Sign item", "Firma elemento"),
+            ("Quarantined", "In quarantena"),
+            (
+                "Quarantined: blocked in every trust mode. Recovery is explicit and audited.",
+                "In quarantena: bloccato in ogni modalità di fiducia. Il recupero è esplicito e verificato nell'audit.",
+            ),
+        ] {
+            assert!(
+                INDEX_I18N.contains(&format!("\"{english}\": \"{italian}\"")),
+                "missing Italian translation for {english}"
+            );
+        }
+    }
+
     const SANDBOX_CSP: &str = "sandbox; default-src 'none'";
 
     fn sha256_hex(bytes: &[u8]) -> String {
@@ -1630,6 +1695,24 @@ mod security_tests {
             req.headers_mut()
                 .insert(header::RANGE, HeaderValue::from_str(range).unwrap());
         }
+        router(state.clone()).oneshot(req).await.unwrap()
+    }
+
+    async fn routed_json_request(
+        state: &AppState,
+        method: axum::http::Method,
+        uri: &str,
+        body: Value,
+    ) -> Response {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
         router(state.clone()).oneshot(req).await.unwrap()
     }
 
@@ -1990,6 +2073,178 @@ mod security_tests {
         let admin_body = json_body(admin).await;
         assert_eq!(admin_body["index"]["items"], 2);
         assert_eq!(admin_body["trust"]["blocked"], 1);
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn item_api_and_admin_trust_report_per_item_status_without_secrets() {
+        let fixture = strict_server_fixture("trust-status-api");
+        let signed = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/signed",
+            None,
+        )
+        .await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed_body = json_body(signed).await;
+        assert_eq!(signed_body["trust"]["state"], "verified");
+        assert_eq!(signed_body["trust"]["verified"], true);
+        assert_eq!(signed_body["trust"]["trusted"], true);
+        assert_eq!(signed_body["trust"]["allowed"], true);
+        assert_eq!(signed_body["trust"]["reason"], "trusted");
+        assert_eq!(signed_body["trust"]["mode"], "strict");
+        assert_eq!(signed_body["trust"]["checked_at_source"], "live");
+        assert!(signed_body["trust"]["checked_at"].is_string());
+        assert!(signed_body["trust"]["key_id"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("rsa4096:")));
+        assert!(signed_body["trust"]["content_root"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("sha256:")));
+        assert_eq!(signed_body["trust"]["signed_at"], "2026-12-24T00:00:00Z");
+        assert!(signed_body["trust"]["sidecar"]["signature"].is_string());
+
+        let unsigned = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/items/unsigned",
+            None,
+        )
+        .await;
+        assert_eq!(unsigned.status(), StatusCode::NOT_FOUND);
+
+        let admin = routed_request(
+            &fixture.state,
+            axum::http::Method::GET,
+            "/api/admin/trust",
+            None,
+        )
+        .await;
+        assert_eq!(admin.status(), StatusCode::OK);
+        let admin_body = json_body(admin).await;
+        assert_eq!(admin_body["mode"], "strict");
+        assert_eq!(admin_body["counts"]["total"], 2);
+        assert_eq!(admin_body["counts"]["verified"], 1);
+        assert_eq!(admin_body["counts"]["unsigned"], 1);
+        assert_eq!(admin_body["checked_at_source"], "live");
+        let items = admin_body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let unsigned_item = items
+            .iter()
+            .find(|item| item["item_id"] == "unsigned")
+            .unwrap();
+        assert_eq!(unsigned_item["state"], "unsigned");
+        assert_eq!(unsigned_item["verified"], false);
+        assert_eq!(unsigned_item["trusted"], false);
+        assert_eq!(unsigned_item["key_id"], Value::Null);
+        assert_eq!(unsigned_item["sidecar_present"], false);
+        let signed_item = items
+            .iter()
+            .find(|item| item["item_id"] == "signed")
+            .unwrap();
+        assert_eq!(signed_item["state"], "verified");
+        assert_eq!(signed_item["verified"], true);
+        for secret in ["PRIVATE KEY", "BEGIN RSA", "BEGIN PRIVATE", "admin"] {
+            assert!(
+                !admin_body.to_string().contains(secret),
+                "admin trust response leaked {secret}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn admin_verify_detects_tampering_and_sign_only_writes_sidecar_with_audit() {
+        let fixture = strict_server_fixture("trust-admin-actions");
+        let data = fixture.root.join("data");
+        let item_file = data.join("01_modelli/signed/a.txt");
+        std::fs::write(&item_file, b"tampered bytes").unwrap();
+        let verify_tampered = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/verify",
+            json!({ "id": "signed" }),
+        )
+        .await;
+        assert_eq!(verify_tampered.status(), StatusCode::OK);
+        let tampered_body = json_body(verify_tampered).await;
+        assert_eq!(tampered_body["ok"], true);
+        assert_eq!(tampered_body["verify_disk"], true);
+        assert_eq!(tampered_body["audited"], true);
+        assert_eq!(tampered_body["item"]["state"], "tampered");
+        assert_eq!(tampered_body["item"]["verified"], false);
+        assert_eq!(tampered_body["item"]["reason"], "content_mismatch");
+
+        std::fs::write(&item_file, b"trusted bytes").unwrap();
+        let verify_clean = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/verify",
+            json!({ "id": "signed", "verify_disk": true }),
+        )
+        .await;
+        assert_eq!(verify_clean.status(), StatusCode::OK);
+        let clean_body = json_body(verify_clean).await;
+        assert_eq!(clean_body["item"]["state"], "verified");
+        assert_eq!(clean_body["item"]["verified"], true);
+
+        let lock_path = data.join("00_meta/locks/unsigned.json");
+        let manifest_path = data.join("manifest.json");
+        let lock_before = std::fs::read(&lock_path).unwrap();
+        let manifest_before = std::fs::read(&manifest_path).unwrap();
+        let key_path = fixture.root.join("private.pkey");
+        crate::trust::test_support::test_key()
+            .write_private_key_file(&key_path)
+            .unwrap();
+        let sign = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/sign",
+            json!({
+                "id": "unsigned",
+                "key_path": key_path.display().to_string(),
+                "name": "Admin Publisher",
+                "signed_at": "2026-12-24T00:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(sign.status(), StatusCode::OK);
+        let sign_body = json_body(sign).await;
+        assert_eq!(sign_body["ok"], true);
+        assert_eq!(sign_body["audited"], true);
+        assert_eq!(sign_body["item"]["state"], "verified");
+        assert_eq!(
+            sign_body["sidecar"]["publisher"]["key_id"],
+            crate::trust::test_support::test_key().key_id()
+        );
+        assert_eq!(
+            sign_body["sidecar"]["content_root"],
+            sign_body["item"]["content_root"]
+        );
+        assert!(!sign_body.to_string().contains("PRIVATE KEY"));
+        assert_eq!(std::fs::read(&lock_path).unwrap(), lock_before);
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest_before);
+        assert!(data.join("00_meta/trust/items/unsigned.json").exists());
+
+        let audit = crate::trust::audit_events(fixture.state.config.state_dir()).unwrap();
+        assert!(audit
+            .iter()
+            .any(|event| event.action == "verify" && event.item_id == "signed"));
+        assert!(audit
+            .iter()
+            .any(|event| event.action == "sign" && event.item_id == "unsigned"));
+
+        let recover = routed_json_request(
+            &fixture.state,
+            axum::http::Method::POST,
+            "/api/admin/trust/recover",
+            json!({ "id": "unsigned" }),
+        )
+        .await;
+        assert_eq!(recover.status(), StatusCode::OK);
+        let recover_body = json_body(recover).await;
+        assert_eq!(recover_body["ok"], false);
         let _ = std::fs::remove_dir_all(&fixture.root);
     }
 

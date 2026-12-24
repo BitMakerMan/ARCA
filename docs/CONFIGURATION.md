@@ -412,6 +412,39 @@ forged checkpoint could bypass verification. Verification is bounded-memory,
 idempotent and restartable at item level; the content root and file list still
 bind the result.
 
+### Per-item trust status and admin controls
+
+Operators can see trust state per item in `trust verify`/`trust inspect` (alias
+`status`), `verify --hash`, the public `GET /api/items/{id}` response,
+`GET /api/admin/trust`, and the admin console (Overview and Sharing trust
+panels plus item detail). The unified states are `unsigned`, `unverified`,
+`verified`, `revoked`, `retired`, `tampered`, and `quarantined`, with publisher
+key id, content root, structured reason and mode/scope when known. `verified`
+means a valid signature from a trusted, active publisher key matched the lock
+and content root; hash integrity alone is never labelled verified.
+
+Timestamps are explicit:
+
+- `checked_at`/`checked_at_source: "live"` is computed when the status is
+  evaluated and is not persisted; it means "this response checked the item at
+  this time".
+- `signed_at` is the persisted timestamp inside the signed sidecar payload.
+- `blocked_at` is the persisted timestamp of the quarantine/block record in
+  `state/trust-state.json`.
+
+The admin trust view lists **all** indexed items plus persisted blocked items,
+including items hidden from public routes in `lan_trusted`/`strict`; it never
+returns private keys or tokens. Public `/api/items/{id}` keeps D34 visibility
+(visible in `local_only`; hidden `404` in stricter modes when unsigned/untrusted).
+Admin actions are audited in `state/trust-audit.jsonl`:
+`POST /api/admin/trust/verify` (full disk content-root re-check, optional
+`verify_disk`, default true), `POST /api/admin/trust/sign` (server-local private
+key path; verifies files/content root and writes only the sidecar, never the
+lock or manifest), `POST /api/admin/trust/recover`, and
+`POST /api/admin/trust/keys/{add,revoke,retire}`. Key revoke/retire and
+quarantine recovery use confirmation in the web console. The admin API never
+returns private key material or tokens.
+
 ### Policy enforcement
 
 Policy evaluation returns structured reasons (`trusted`, `unsigned`,
@@ -467,9 +500,16 @@ never announces, and `sharing.discovery.dht.announce_interval_secs` (default
 `900`, clamped `60..=86400`) bounds announce frequency. The seed operator
 readiness contract is documented in
 [DISCOVERY.md](DISCOVERY.md#seed-operator-readiness-contract); a production seed
-server/crawler remains a separate future spec. Opening wide/strict remains
-gated on final release-gate evidence. Existing explicit static-LAN tests
-continue to use static peers only.
+server/crawler remains a separate future spec. The staged D39 gate decision is
+recorded in
+[`specs/trust-layer/release-gate.md`](../specs/trust-layer/release-gate.md):
+`lan_trusted` is open for the explicit trusted static/private LAN pilot after
+S004+S005 evidence; `strict`/wide public/untrusted-peer release support remains
+closed pending the named external/operational gates in that report, while the
+explicit `wide` + `strict` configuration path stays gated and tested and is not
+advertised as release-supported. Defaults never change (`sharing.enabled =
+false`, `trust.mode = "local_only"`), and sharing stays experimental. Existing
+explicit static-LAN tests continue to use static peers only.
 
 ## [[volumes]]
 
@@ -928,7 +968,14 @@ new empty volume at the same path while locks still refer to the old content.
 ## Trust artifacts and publisher keys
 
 Trust metadata is additive and does not change manifest schema 1 or lock schema
-1. The trust CLI described in [CLI.md](CLI.md#trust) uses:
+1. **Signed vs not:** publisher signatures cover the canonical lock payload in
+the sidecar (item id, repo, commit, requested revision, total bytes, content
+root, file list/hashes and `signed_at`) and the `.arcalink` envelope; target
+path, publisher display name, manifests, `arca.toml`, SHA-256 hashes alone,
+archive bytes and release binaries are not signed by publisher keys. Release
+assets have checksums but no maintainer signature. Signatures prove provenance,
+not safety or legal redistribution permission; no external security audit is
+claimed. The trust CLI described in [CLI.md](CLI.md#trust) uses:
 
 - `00_meta/trust/items/<item-id>.json` on the item's volume root: the signed
   lock sidecar. It is written atomically only on writable volumes; read-only
