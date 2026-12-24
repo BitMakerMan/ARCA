@@ -3,6 +3,7 @@ pub mod canonical_json;
 pub mod content_root;
 pub mod crypto;
 pub mod enforce;
+pub mod lifecycle;
 pub mod payload;
 pub mod policy;
 pub mod quarantine;
@@ -23,15 +24,16 @@ pub use crypto::{
 pub use enforce::{
     enforce_lock, enforce_lock_with_policy, evaluate_public_item, public_visible, TrustContext,
 };
+pub use lifecycle::{add_key, list_keys, retire_key, revoke_key};
 pub use payload::{signed_at_now, validate_trust_files, TrustFile};
 pub use policy::{
-    PolicyOutcome, PolicyReason, Revocation, TrustDenied, TrustKeys, TrustMode, TrustPolicy,
-    TrustScope, TrustedKey, TRUST_KEYS_SCHEMA,
+    KeyLifecycleEntry, KeyLifecycleState, PolicyOutcome, PolicyReason, Revocation, TrustDenied,
+    TrustKeys, TrustMode, TrustPolicy, TrustScope, TrustedKey, TRUST_KEYS_SCHEMA,
 };
 pub use quarantine::{
-    append_audit, audit_events, quarantine_item, record_denial, recover_item, BlockedItem,
-    QuarantineOutcome, QuarantineRequest, TrustAuditEvent, TrustStore, TRUST_AUDIT_FILE,
-    TRUST_STATE_FILE, TRUST_STATE_SCHEMA,
+    append_audit, append_lifecycle_audit, audit_events, quarantine_item, record_denial,
+    recover_item, BlockedItem, QuarantineOutcome, QuarantineRequest, TrustAuditEvent, TrustStore,
+    TRUST_AUDIT_FILE, TRUST_STATE_FILE, TRUST_STATE_SCHEMA,
 };
 pub use sidecar::{
     build_lock_sidecar, lock_sidecar_path, lock_trust_status, read_lock_sidecar, sign_item,
@@ -188,6 +190,11 @@ pub(crate) mod test_support {
     pub(crate) fn test_key() -> &'static SigningKey {
         static KEY: OnceLock<SigningKey> = OnceLock::new();
         KEY.get_or_init(|| SigningKey::generate().expect("generate RSA-4096 test key"))
+    }
+
+    pub(crate) fn test_key_second() -> &'static SigningKey {
+        static KEY: OnceLock<SigningKey> = OnceLock::new();
+        KEY.get_or_init(|| SigningKey::generate().expect("generate second RSA-4096 test key"))
     }
 
     pub(crate) fn temp_root(name: &str) -> PathBuf {

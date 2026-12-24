@@ -66,6 +66,9 @@ pub fn router() -> Router<AppState> {
         .route("/import/apply", post(import_apply))
         .route("/trust", get(trust_status))
         .route("/trust/recover", post(trust_recover))
+        .route("/trust/keys/add", post(trust_key_add))
+        .route("/trust/keys/revoke", post(trust_key_revoke))
+        .route("/trust/keys/retire", post(trust_key_retire))
         .route("/sharing/status", get(sharing_status))
         .route(
             "/sharing/settings",
@@ -358,6 +361,17 @@ async fn trust_status(State(state): State<AppState>) -> Response {
         Ok(store) => store,
         Err(err) => return internal(format!("cannot load trust state: {err:#}")),
     };
+    let now = chrono::Utc::now();
+    let lifecycle = policy.keys().lifecycle_entries(now);
+    let active_keys = lifecycle.iter().filter(|entry| entry.active).count();
+    let retired_keys = lifecycle
+        .iter()
+        .filter(|entry| entry.state == crate::trust::KeyLifecycleState::Retired)
+        .count();
+    let revoked_keys = lifecycle
+        .iter()
+        .filter(|entry| entry.state == crate::trust::KeyLifecycleState::Revoked)
+        .count();
     ok(json!({
         "ok": true,
         "mode": policy.mode().as_str(),
@@ -368,9 +382,180 @@ async fn trust_status(State(state): State<AppState>) -> Response {
         "max_signature_age_secs": policy.max_signature_age_secs(),
         "require_current_revision": policy.require_current_revision(),
         "keys": policy.keys().len(),
+        "active_keys": active_keys,
+        "retired_keys": retired_keys,
+        "revoked_keys": revoked_keys,
         "revocations": policy.keys().revocations().count(),
+        "key_lifecycle": lifecycle,
         "blocked": store.entries().cloned().collect::<Vec<_>>(),
     }))
+}
+
+async fn trust_key_add(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    use base64::Engine as _;
+    let Some(encoded) = body
+        .get("public_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing public_key (base64 SPKI DER)");
+    };
+    let der = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+        Ok(der) => der,
+        Err(_) => return bad("public_key is not valid standard base64 SPKI DER"),
+    };
+    let public_key = match crate::trust::PublicKey::from_spki_der(&der) {
+        Ok(key) => key,
+        Err(err) => return bad(format!("invalid public_key: {err}")),
+    };
+    let mut scopes = Vec::new();
+    for raw in string_list(&body, "scopes") {
+        let Some(scope) = crate::trust::TrustScope::parse_policy_scope(&raw) else {
+            return bad(format!(
+                "invalid scope {raw:?} (allowed: seeding, runner, import)"
+            ));
+        };
+        scopes.push(scope);
+    }
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let not_after = body
+        .get("not_after")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::add_key(
+            &keys_file,
+            &public_key,
+            name.as_deref(),
+            &scopes,
+            not_after.as_deref(),
+        )?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_add",
+            None,
+            Some(&entry.key_id),
+            "key_added",
+            None,
+            Some(&format!(
+                "scopes={:?} not_after={:?} name={:?}",
+                entry.scopes, entry.not_after, entry.name
+            )),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot add public key: {err:#}")),
+        Err(err) => internal(format!("key add task failed: {err}")),
+    }
+}
+
+async fn trust_key_revoke(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(key_id) = body
+        .get("key_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_id");
+    };
+    let Some(reason) = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing reason");
+    };
+    let effective = body
+        .get("effective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::revoke_key(&keys_file, &key_id, effective.as_deref(), &reason)?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_revoke",
+            None,
+            Some(&entry.key_id),
+            &reason,
+            None,
+            entry
+                .revocation_effective
+                .as_deref()
+                .map(|value| format!("effective {value}"))
+                .as_deref(),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot revoke key: {err:#}")),
+        Err(err) => internal(format!("key revoke task failed: {err}")),
+    }
+}
+
+async fn trust_key_retire(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(key_id) = body
+        .get("key_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return bad("missing key_id");
+    };
+    let effective = body
+        .get("effective")
+        .or_else(|| body.get("not_after"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let keys_file = state.config.trust.keys_file.clone();
+    let state_dir = state.config.state_dir().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        let entry = crate::trust::retire_key(&keys_file, &key_id, effective.as_deref())?;
+        crate::trust::append_lifecycle_audit(
+            &state_dir,
+            "key_retire",
+            None,
+            Some(&entry.key_id),
+            "retired",
+            None,
+            entry
+                .not_after
+                .as_deref()
+                .map(|value| format!("retired at {value}"))
+                .as_deref(),
+        )?;
+        Ok::<_, anyhow::Error>(entry)
+    })
+    .await;
+    match result {
+        Ok(Ok(entry)) => ok(json!({ "ok": true, "key": entry })),
+        Ok(Err(err)) => bad(format!("cannot retire key: {err:#}")),
+        Err(err) => internal(format!("key retire task failed: {err}")),
+    }
 }
 
 async fn trust_recover(State(state): State<AppState>, Json(body): Json<Value>) -> Response {

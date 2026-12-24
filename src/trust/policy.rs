@@ -1,5 +1,6 @@
 use crate::archive::{safe_id, Lock, ManifestItem};
 use crate::config::Config;
+use crate::trust::arcalink::{validate_arcalink, verify_arcalink_signature, ArcLink};
 use crate::trust::content_root::{from_entries, validate_normalized_path};
 use crate::trust::crypto::PublicKey;
 use crate::trust::payload::{canonical_files_from_entries, validate_signed_at, TrustFile};
@@ -71,7 +72,7 @@ impl TrustScope {
         }
     }
 
-    fn parse_policy_scope(value: &str) -> Option<Self> {
+    pub(crate) fn parse_policy_scope(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "seeding" => Some(Self::Seeding),
             "runner" => Some(Self::Runner),
@@ -88,6 +89,7 @@ pub enum PolicyReason {
     Unsigned,
     UnknownKey,
     RevokedKey,
+    RetiredKey,
     SignatureMismatch,
     ContentMismatch,
     MalformedDescriptor,
@@ -104,6 +106,7 @@ impl PolicyReason {
             Self::Unsigned => "unsigned",
             Self::UnknownKey => "unknown_key",
             Self::RevokedKey => "revoked_key",
+            Self::RetiredKey => "retired_key",
             Self::SignatureMismatch => "signature_mismatch",
             Self::ContentMismatch => "content_mismatch",
             Self::MalformedDescriptor => "malformed_descriptor",
@@ -118,6 +121,7 @@ impl PolicyReason {
         matches!(
             self,
             Self::RevokedKey
+                | Self::RetiredKey
                 | Self::SignatureMismatch
                 | Self::ContentMismatch
                 | Self::MalformedDescriptor
@@ -222,32 +226,34 @@ impl std::fmt::Display for TrustDenied {
 
 impl std::error::Error for TrustDenied {}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct KeysFile {
-    schema: u32,
+pub(crate) struct KeysFile {
+    pub(crate) schema: u32,
     #[serde(default)]
-    keys: Vec<KeyRecord>,
+    pub(crate) keys: Vec<KeyRecord>,
     #[serde(default)]
-    revoked: Vec<RevokedRecord>,
+    pub(crate) revoked: Vec<RevokedRecord>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct KeyRecord {
-    key_id: String,
-    public_key: String,
-    #[serde(default)]
-    name: Option<String>,
-    scopes: Vec<String>,
+pub(crate) struct KeyRecord {
+    pub(crate) key_id: String,
+    pub(crate) public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) not_after: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RevokedRecord {
-    key_id: String,
-    effective: String,
-    reason: String,
+pub(crate) struct RevokedRecord {
+    pub(crate) key_id: String,
+    pub(crate) effective: String,
+    pub(crate) reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -256,6 +262,7 @@ pub struct TrustedKey {
     pub public_key: PublicKey,
     pub name: Option<String>,
     pub scopes: BTreeSet<TrustScope>,
+    pub not_after: Option<DateTime<Utc>>,
 }
 
 impl TrustedKey {
@@ -265,6 +272,55 @@ impl TrustedKey {
             _ => self.scopes.contains(&scope),
         }
     }
+
+    pub fn is_retired(&self, now: DateTime<Utc>) -> bool {
+        self.not_after.is_some_and(|not_after| now >= not_after)
+    }
+
+    pub fn scope_names(&self) -> Vec<&'static str> {
+        self.scopes.iter().map(|scope| scope.as_str()).collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyLifecycleState {
+    Active,
+    ScheduledRetirement,
+    Retired,
+    ScheduledRevocation,
+    Revoked,
+}
+
+impl KeyLifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::ScheduledRetirement => "scheduled_retirement",
+            Self::Retired => "retired",
+            Self::ScheduledRevocation => "scheduled_revocation",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyLifecycleEntry {
+    pub key_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    pub public_key_present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_effective: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_reason: Option<String>,
+    pub state: KeyLifecycleState,
+    pub active: bool,
+    pub overlap: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -280,135 +336,164 @@ pub struct TrustKeys {
     revocations: BTreeMap<String, Revocation>,
 }
 
-impl TrustKeys {
-    pub fn load(path: &Path, required: bool) -> Result<Self, TrustError> {
-        if !path.exists() {
-            if required {
-                return Err(TrustError::InvalidEnvelope(format!(
-                    "trust keys file {} is missing while the configured trust mode requires signatures",
-                    path.display()
-                )));
-            }
-            return Ok(Self::default());
+pub(crate) fn read_keys_file_model(
+    path: &Path,
+    required: bool,
+) -> Result<Option<KeysFile>, TrustError> {
+    if !path.exists() {
+        if required {
+            return Err(TrustError::InvalidEnvelope(format!(
+                "trust keys file {} is missing while the configured trust mode requires signatures",
+                path.display()
+            )));
         }
-        let raw = std::fs::read_to_string(path)?;
-        let raw = raw.trim_start_matches('\u{feff}');
-        if raw.contains("PRIVATE KEY") || raw.contains("-----BEGIN") {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let raw = raw.trim_start_matches('\u{feff}');
+    if raw.contains("PRIVATE KEY") || raw.contains("-----BEGIN") {
+        return Err(TrustError::InvalidKey(
+            "private keys are not allowed in trust keys policy files".to_string(),
+        ));
+    }
+    let file: KeysFile = toml::from_str(raw).map_err(|error| {
+        TrustError::InvalidEnvelope(format!(
+            "invalid trust keys file {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(file))
+}
+
+pub(crate) fn validate_keys_file_model(file: &KeysFile) -> Result<TrustKeys, TrustError> {
+    if file.schema != TRUST_KEYS_SCHEMA {
+        return Err(TrustError::UnsupportedSchema {
+            expected: TRUST_KEYS_SCHEMA,
+            actual: file.schema,
+        });
+    }
+    let mut keys = BTreeMap::new();
+    for record in &file.keys {
+        let key_id = record.key_id.trim().to_string();
+        if key_id.is_empty() {
             return Err(TrustError::InvalidKey(
-                "private keys are not allowed in trust keys policy files".to_string(),
+                "trust keys entry has an empty key_id".to_string(),
             ));
         }
-        let file: KeysFile = toml::from_str(raw).map_err(|error| {
-            TrustError::InvalidEnvelope(format!(
-                "invalid trust keys file {}: {error}",
-                path.display()
+        if !key_id.starts_with("rsa4096:") {
+            return Err(TrustError::InvalidKey(format!(
+                "key_id {key_id:?} must use the rsa4096: prefix"
+            )));
+        }
+        if keys.contains_key(&key_id) {
+            return Err(TrustError::InvalidKey(format!(
+                "duplicate trusted key_id {key_id}"
+            )));
+        }
+        let der = BASE64.decode(record.public_key.trim()).map_err(|_| {
+            TrustError::InvalidKey(format!(
+                "key {key_id} public_key is not valid standard base64 SPKI DER"
             ))
         })?;
-        if file.schema != TRUST_KEYS_SCHEMA {
-            return Err(TrustError::UnsupportedSchema {
-                expected: TRUST_KEYS_SCHEMA,
-                actual: file.schema,
-            });
+        let public_key = PublicKey::from_spki_der(&der)
+            .map_err(|error| TrustError::InvalidKey(format!("key {key_id}: {error}")))?;
+        if public_key.key_id() != key_id {
+            return Err(TrustError::InvalidKey(format!(
+                "key_id {key_id} does not match SHA-256 of public_key SPKI DER ({})",
+                public_key.key_id()
+            )));
         }
-        let mut keys = BTreeMap::new();
-        for record in file.keys {
-            let key_id = record.key_id.trim().to_string();
-            if key_id.is_empty() {
-                return Err(TrustError::InvalidKey(
-                    "trust keys entry has an empty key_id".to_string(),
-                ));
-            }
-            if !key_id.starts_with("rsa4096:") {
-                return Err(TrustError::InvalidKey(format!(
-                    "key_id {key_id:?} must use the rsa4096: prefix"
-                )));
-            }
-            if keys.contains_key(&key_id) {
-                return Err(TrustError::InvalidKey(format!(
-                    "duplicate trusted key_id {key_id}"
-                )));
-            }
-            let der = BASE64.decode(record.public_key.trim()).map_err(|_| {
+        if record.scopes.is_empty() {
+            return Err(TrustError::InvalidKey(format!(
+                "key {key_id} must list at least one scope (seeding, runner, import)"
+            )));
+        }
+        let mut scopes = BTreeSet::new();
+        for scope in &record.scopes {
+            let parsed = TrustScope::parse_policy_scope(scope).ok_or_else(|| {
                 TrustError::InvalidKey(format!(
-                    "key {key_id} public_key is not valid standard base64 SPKI DER"
+                    "key {key_id} has invalid scope {scope:?} (allowed: seeding, runner, import)"
                 ))
             })?;
-            let public_key = PublicKey::from_spki_der(&der)
-                .map_err(|error| TrustError::InvalidKey(format!("key {key_id}: {error}")))?;
-            if public_key.key_id() != key_id {
+            if !scopes.insert(parsed) {
                 return Err(TrustError::InvalidKey(format!(
-                    "key_id {key_id} does not match SHA-256 of public_key SPKI DER ({})",
-                    public_key.key_id()
+                    "key {key_id} lists duplicate scope {scope:?}"
                 )));
             }
-            if record.scopes.is_empty() {
-                return Err(TrustError::InvalidKey(format!(
-                    "key {key_id} must list at least one scope (seeding, runner, import)"
-                )));
-            }
-            let mut scopes = BTreeSet::new();
-            for scope in record.scopes {
-                let parsed = TrustScope::parse_policy_scope(&scope).ok_or_else(|| {
-                    TrustError::InvalidKey(format!(
-                        "key {key_id} has invalid scope {scope:?} (allowed: seeding, runner, import)"
-                    ))
-                })?;
-                if !scopes.insert(parsed) {
-                    return Err(TrustError::InvalidKey(format!(
-                        "key {key_id} lists duplicate scope {scope:?}"
-                    )));
-                }
-            }
-            let name = record
-                .name
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty());
-            keys.insert(
-                key_id.clone(),
-                TrustedKey {
-                    key_id,
-                    public_key,
-                    name,
-                    scopes,
-                },
-            );
         }
-        let mut revocations = BTreeMap::new();
-        for record in file.revoked {
-            let key_id = record.key_id.trim().to_string();
-            if key_id.is_empty() || !key_id.starts_with("rsa4096:") {
-                return Err(TrustError::InvalidEnvelope(format!(
-                    "revoked key_id {key_id:?} must be a non-empty rsa4096: key id"
-                )));
-            }
-            if revocations.contains_key(&key_id) {
-                return Err(TrustError::InvalidEnvelope(format!(
-                    "duplicate revocation for key_id {key_id}"
-                )));
-            }
-            let effective = DateTime::parse_from_rfc3339(record.effective.trim())
-                .map_err(|_| {
-                    TrustError::InvalidEnvelope(format!(
-                        "revocation for {key_id} has an invalid RFC3339 effective timestamp"
-                    ))
-                })?
-                .with_timezone(&Utc);
-            let reason = record.reason.trim().to_string();
-            if reason.is_empty() {
-                return Err(TrustError::InvalidEnvelope(format!(
-                    "revocation for {key_id} requires a reason"
-                )));
-            }
-            revocations.insert(
-                key_id.clone(),
-                Revocation {
-                    key_id,
-                    effective,
-                    reason,
-                },
-            );
+        let not_after = record
+            .not_after
+            .as_deref()
+            .map(|value| {
+                DateTime::parse_from_rfc3339(value.trim())
+                    .map(|parsed| parsed.with_timezone(&Utc))
+                    .map_err(|_| {
+                        TrustError::InvalidEnvelope(format!(
+                            "key {key_id} has an invalid RFC3339 not_after timestamp"
+                        ))
+                    })
+            })
+            .transpose()?;
+        let name = record
+            .name
+            .as_deref()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        keys.insert(
+            key_id.clone(),
+            TrustedKey {
+                key_id,
+                public_key,
+                name,
+                scopes,
+                not_after,
+            },
+        );
+    }
+    let mut revocations = BTreeMap::new();
+    for record in &file.revoked {
+        let key_id = record.key_id.trim().to_string();
+        if key_id.is_empty() || !key_id.starts_with("rsa4096:") {
+            return Err(TrustError::InvalidEnvelope(format!(
+                "revoked key_id {key_id:?} must be a non-empty rsa4096: key id"
+            )));
         }
-        Ok(Self { keys, revocations })
+        if revocations.contains_key(&key_id) {
+            return Err(TrustError::InvalidEnvelope(format!(
+                "duplicate revocation for key_id {key_id}"
+            )));
+        }
+        let effective = DateTime::parse_from_rfc3339(record.effective.trim())
+            .map_err(|_| {
+                TrustError::InvalidEnvelope(format!(
+                    "revocation for {key_id} has an invalid RFC3339 effective timestamp"
+                ))
+            })?
+            .with_timezone(&Utc);
+        let reason = record.reason.trim().to_string();
+        if reason.is_empty() {
+            return Err(TrustError::InvalidEnvelope(format!(
+                "revocation for {key_id} requires a reason"
+            )));
+        }
+        revocations.insert(
+            key_id.clone(),
+            Revocation {
+                key_id,
+                effective,
+                reason,
+            },
+        );
+    }
+    Ok(TrustKeys { keys, revocations })
+}
+
+impl TrustKeys {
+    pub fn load(path: &Path, required: bool) -> Result<Self, TrustError> {
+        match read_keys_file_model(path, required)? {
+            Some(file) => validate_keys_file_model(&file),
+            None => Ok(Self::default()),
+        }
     }
 
     pub fn key(&self, key_id: &str) -> Option<&TrustedKey> {
@@ -425,6 +510,84 @@ impl TrustKeys {
 
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
+    }
+
+    pub fn active_key_count(&self, now: DateTime<Utc>) -> usize {
+        self.keys
+            .values()
+            .filter(|key| {
+                !key.is_retired(now)
+                    && !self
+                        .revocations
+                        .get(&key.key_id)
+                        .is_some_and(|revocation| now >= revocation.effective)
+            })
+            .count()
+    }
+
+    pub fn lifecycle_entries(&self, now: DateTime<Utc>) -> Vec<KeyLifecycleEntry> {
+        let active_count = self.active_key_count(now);
+        let mut entries = Vec::new();
+        for key in self.keys.values() {
+            let revocation = self.revocations.get(&key.key_id);
+            let revoked_active = revocation.is_some_and(|record| now >= record.effective);
+            let retirement_scheduled = key.not_after.is_some_and(|value| now < value);
+            let state = if revoked_active {
+                KeyLifecycleState::Revoked
+            } else if key.is_retired(now) {
+                KeyLifecycleState::Retired
+            } else if revocation.is_some() {
+                KeyLifecycleState::ScheduledRevocation
+            } else if retirement_scheduled {
+                KeyLifecycleState::ScheduledRetirement
+            } else {
+                KeyLifecycleState::Active
+            };
+            let active = !revoked_active && !key.is_retired(now);
+            entries.push(KeyLifecycleEntry {
+                key_id: key.key_id.clone(),
+                name: key.name.clone(),
+                scopes: key.scope_names().into_iter().map(str::to_string).collect(),
+                public_key_present: true,
+                not_after: key.not_after.map(|value| value.to_rfc3339()),
+                revocation_effective: revocation.map(|value| value.effective.to_rfc3339()),
+                revocation_reason: revocation.map(|value| value.reason.clone()),
+                state,
+                active,
+                overlap: active && active_count > 1,
+            });
+        }
+        for revocation in self.revocations.values() {
+            if self.keys.contains_key(&revocation.key_id) {
+                continue;
+            }
+            let active = now < revocation.effective;
+            entries.push(KeyLifecycleEntry {
+                key_id: revocation.key_id.clone(),
+                name: None,
+                scopes: Vec::new(),
+                public_key_present: false,
+                not_after: None,
+                revocation_effective: Some(revocation.effective.to_rfc3339()),
+                revocation_reason: Some(revocation.reason.clone()),
+                state: if active {
+                    KeyLifecycleState::ScheduledRevocation
+                } else {
+                    KeyLifecycleState::Revoked
+                },
+                active: false,
+                overlap: false,
+            });
+        }
+        entries.sort_by(|left, right| left.key_id.cmp(&right.key_id));
+        entries
+    }
+
+    pub fn key_state(&self, key_id: &str, now: DateTime<Utc>) -> Option<KeyLifecycleState> {
+        self.lifecycle_entries(now)
+            .into_iter()
+            .find(|entry| entry.key_id == key_id)
+            .map(|entry| entry.state)
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &TrustedKey> {
@@ -639,6 +802,105 @@ impl TrustPolicy {
         )
     }
 
+    pub fn evaluate_arcalink(&self, link: &ArcLink, scope: TrustScope) -> PolicyOutcome {
+        let base = self.base_outcome(&link.item_id, scope);
+        let key_id = Some(link.publisher.key_id.clone()).filter(|value| !value.trim().is_empty());
+        let content_root = Some(link.content_root.clone()).filter(|value| !value.trim().is_empty());
+        if let Err(error) = validate_arcalink(link) {
+            return base.deny(
+                PolicyReason::MalformedDescriptor,
+                key_id,
+                content_root,
+                Some(error.to_string()),
+            );
+        }
+        let now = Utc::now();
+        if let Some(revocation) = self.keys.revocation(&link.publisher.key_id) {
+            if now >= revocation.effective {
+                return base.deny(
+                    PolicyReason::RevokedKey,
+                    key_id,
+                    content_root,
+                    Some(format!(
+                        "revoked since {}: {}",
+                        revocation.effective.to_rfc3339(),
+                        revocation.reason
+                    )),
+                );
+            }
+        }
+        let trusted = self.keys.key(&link.publisher.key_id);
+        let Some(trusted) = trusted else {
+            if self.requires_signature(scope) {
+                return base.deny(
+                    PolicyReason::UnknownKey,
+                    key_id,
+                    content_root,
+                    Some("publisher key is not in the trusted keys file".to_string()),
+                );
+            }
+            return base.allow(PolicyReason::UnknownKey, false, key_id, content_root, None);
+        };
+        if let Some(not_after) = trusted.not_after {
+            if now >= not_after {
+                return base.deny(
+                    PolicyReason::RetiredKey,
+                    key_id,
+                    content_root,
+                    Some(format!(
+                        "key was retired at {}; re-sign with an active key",
+                        not_after.to_rfc3339()
+                    )),
+                );
+            }
+        }
+        if !trusted.allows(scope) && self.requires_signature(scope) {
+            return base.deny(
+                PolicyReason::ScopeMismatch,
+                key_id,
+                content_root,
+                Some(format!(
+                    "key {} is not trusted for scope {}",
+                    trusted.key_id,
+                    scope.as_str()
+                )),
+            );
+        }
+        if let Some(max_age) = self.max_signature_age_secs {
+            let signed_at = match DateTime::parse_from_rfc3339(link.signed_at.trim()) {
+                Ok(value) => value.with_timezone(&Utc),
+                Err(_) => {
+                    return base.deny(
+                        PolicyReason::MalformedDescriptor,
+                        key_id,
+                        content_root,
+                        Some("signed_at is not a valid RFC3339 timestamp".to_string()),
+                    )
+                }
+            };
+            let age = now.signed_duration_since(signed_at).num_seconds();
+            if age > max_age as i64 {
+                return base.deny(
+                    PolicyReason::FreshnessStale,
+                    key_id,
+                    content_root,
+                    Some(format!(
+                        "signature age {age}s exceeds max_signature_age_secs {max_age}"
+                    )),
+                );
+            }
+        }
+        if let Err(error) = verify_arcalink_signature(link, &trusted.public_key) {
+            return base.deny(
+                PolicyReason::SignatureMismatch,
+                key_id,
+                content_root,
+                Some(error.to_string()),
+            );
+        }
+        base.allow(PolicyReason::Trusted, true, key_id, content_root, None)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn evaluate_sidecar_record(
         &self,
@@ -723,6 +985,19 @@ impl TrustPolicy {
                 ),
             };
         };
+        if let Some(not_after) = trusted.not_after {
+            if now >= not_after {
+                return base.deny(
+                    PolicyReason::RetiredKey,
+                    key_id,
+                    content_root,
+                    Some(format!(
+                        "key was retired at {}; re-sign with an active key",
+                        not_after.to_rfc3339()
+                    )),
+                );
+            }
+        }
         if !trusted.allows(scope) && self.requires_signature(scope) {
             return base.deny(
                 PolicyReason::ScopeMismatch,
@@ -881,9 +1156,14 @@ mod tests {
     use super::*;
     use crate::archive::{FileEntry, Lock};
     use crate::config::{Config, TrustConfig};
-    use crate::trust::sidecar::{build_lock_sidecar, write_lock_sidecar};
-    use crate::trust::test_support::{temp_root, test_key};
+    use crate::trust::arcalink::{build_arcalink, ArcLinkDetails, ArcLinkSource};
+    use crate::trust::quarantine::{quarantine_item, recover_item, QuarantineRequest, TrustStore};
+    use crate::trust::sidecar::{
+        build_lock_sidecar, lock_signing_envelope, read_lock_sidecar, write_lock_sidecar,
+    };
+    use crate::trust::test_support::{temp_root, test_key, test_key_second};
     use crate::trust::verify::verify_item_content_root;
+    use crate::trust::SigningDomain;
     use sha2::{Digest, Sha256};
     use std::fs;
 
@@ -957,6 +1237,29 @@ mod tests {
             require_current_revision: false,
             keys,
         }
+    }
+
+    fn key_record(
+        key: &crate::trust::SigningKey,
+        scopes: &[&str],
+        not_after: Option<&str>,
+    ) -> KeyRecord {
+        KeyRecord {
+            key_id: key.key_id().to_string(),
+            public_key: BASE64.encode(key.public_key().spki_der()),
+            name: Some("Test".to_string()),
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+            not_after: not_after.map(str::to_string),
+        }
+    }
+
+    fn keys_model(keys: Vec<KeyRecord>, revoked: Vec<RevokedRecord>) -> TrustKeys {
+        validate_keys_file_model(&KeysFile {
+            schema: 1,
+            keys,
+            revoked,
+        })
+        .unwrap()
     }
 
     fn keys_with_test_key(scopes: &[&str]) -> TrustKeys {
@@ -1350,5 +1653,427 @@ mod tests {
             assert!(!out.allowed && out.blocked);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotation_overlap_accepts_both_keys_and_retirement_fails_closed() {
+        let (root, lock) = signed_item();
+        let old = test_key();
+        let new = test_key_second();
+        let old_sidecar = read_lock_sidecar(&root, "demo").unwrap().unwrap();
+        let content_root = verify_item_content_root(&root, &lock).unwrap();
+        let new_sidecar = build_lock_sidecar(
+            &lock,
+            &content_root,
+            new,
+            Some("New"),
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+
+        let overlap_keys = keys_model(
+            vec![
+                key_record(old, &["seeding"], Some("2099-01-01T00:00:00Z")),
+                key_record(new, &["seeding"], Some("2099-06-01T00:00:00Z")),
+            ],
+            vec![],
+        );
+        assert_eq!(
+            overlap_keys
+                .lifecycle_entries(Utc::now())
+                .iter()
+                .filter(|entry| entry.active && entry.overlap)
+                .count(),
+            2
+        );
+        let overlap = policy(TrustMode::Strict, overlap_keys);
+
+        let out = overlap.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, true);
+        assert!(out.allowed && out.verified, "{out:?}");
+        assert_eq!(out.key_id.as_deref(), Some(old.key_id()));
+
+        write_lock_sidecar(&root, true, &new_sidecar).unwrap();
+        let out = overlap.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, true);
+        assert!(out.allowed && out.verified, "{out:?}");
+        assert_eq!(out.key_id.as_deref(), Some(new.key_id()));
+
+        write_lock_sidecar(&root, true, &old_sidecar).unwrap();
+        let retired = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![
+                    key_record(old, &["seeding"], Some("2000-01-01T00:00:00Z")),
+                    key_record(new, &["seeding"], Some("2099-01-01T00:00:00Z")),
+                ],
+                vec![],
+            ),
+        );
+        let out = retired.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::RetiredKey);
+        assert!(!out.allowed && out.blocked);
+        assert!(out.detail.unwrap().contains("retired"));
+
+        let future_revocation = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![key_record(old, &["seeding"], None)],
+                vec![RevokedRecord {
+                    key_id: old.key_id().to_string(),
+                    effective: "2099-01-01T00:00:00Z".to_string(),
+                    reason: "planned".to_string(),
+                }],
+            ),
+        );
+        let out = future_revocation.evaluate_lock_at(
+            &root,
+            &lock,
+            None,
+            TrustScope::Seeding,
+            None,
+            false,
+        );
+        assert!(out.allowed && out.verified, "{out:?}");
+
+        let past_revocation = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![key_record(old, &["seeding"], None)],
+                vec![RevokedRecord {
+                    key_id: old.key_id().to_string(),
+                    effective: "2000-01-01T00:00:00Z".to_string(),
+                    reason: "compromised".to_string(),
+                }],
+            ),
+        );
+        let out =
+            past_revocation.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::RevokedKey);
+        assert!(!out.allowed && out.blocked);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replay_of_older_signed_lock_fails_on_revision_source_content_and_freshness() {
+        let (root, lock) = signed_item();
+        let strict = policy(TrustMode::Strict, keys_with_test_key(&["seeding"]));
+
+        let mut changed_commit = lock.clone();
+        changed_commit.commit = "def456".to_string();
+        let out = strict.evaluate_lock_at(
+            &root,
+            &changed_commit,
+            None,
+            TrustScope::Seeding,
+            None,
+            false,
+        );
+        assert_eq!(out.reason, PolicyReason::RevisionMismatch);
+
+        let mut changed_repo = lock.clone();
+        changed_repo.repo = "other/repo".to_string();
+        let out =
+            strict.evaluate_lock_at(&root, &changed_repo, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::RevisionMismatch);
+
+        let mut changed_requested = lock.clone();
+        changed_requested.revision_requested = "v2".to_string();
+        let out = strict.evaluate_lock_at(
+            &root,
+            &changed_requested,
+            None,
+            TrustScope::Seeding,
+            None,
+            false,
+        );
+        assert_eq!(out.reason, PolicyReason::RevisionMismatch);
+
+        let mut changed_content = lock.clone();
+        changed_content.files[0].size = 4;
+        changed_content.total_bytes = 4;
+        let out = strict.evaluate_lock_at(
+            &root,
+            &changed_content,
+            None,
+            TrustScope::Seeding,
+            None,
+            false,
+        );
+        assert_eq!(out.reason, PolicyReason::ContentMismatch);
+
+        let content_root = verify_item_content_root(&root, &lock).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let fresh = build_lock_sidecar(&lock, &content_root, test_key(), None, &now).unwrap();
+        write_lock_sidecar(&root, true, &fresh).unwrap();
+        let mut fresh_policy = policy(TrustMode::Strict, keys_with_test_key(&["seeding"]));
+        fresh_policy.max_signature_age_secs = Some(3600);
+        let out =
+            fresh_policy.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert!(out.allowed && out.verified, "{out:?}");
+
+        let stale = build_lock_sidecar(
+            &lock,
+            &content_root,
+            test_key(),
+            None,
+            "2000-01-01T00:00:00Z",
+        )
+        .unwrap();
+        write_lock_sidecar(&root, true, &stale).unwrap();
+        let out =
+            fresh_policy.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::FreshnessStale);
+        assert!(!out.allowed && out.blocked);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arcalink_policy_checks_revoked_retired_scope_freshness_wrong_key_and_malformed() {
+        let (root, lock) = signed_item();
+        let old = test_key();
+        let new = test_key_second();
+        let details = ArcLinkDetails {
+            source: ArcLinkSource {
+                repo: "demo/tiny".to_string(),
+                revision: "abc123".to_string(),
+                url: "https://example.invalid/demo/tiny".to_string(),
+            },
+            license: "apache-2.0".to_string(),
+            gated: false,
+            redistributable: "unknown".to_string(),
+        };
+        let link = build_arcalink(
+            "demo",
+            &lock.files,
+            details,
+            old,
+            Some("Publisher"),
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+
+        let overlap = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![
+                    key_record(old, &["seeding"], None),
+                    key_record(new, &["seeding"], None),
+                ],
+                vec![],
+            ),
+        );
+        let out = overlap.evaluate_arcalink(&link, TrustScope::Seeding);
+        assert!(out.allowed && out.verified, "{out:?}");
+        assert_eq!(out.reason, PolicyReason::Trusted);
+
+        let retired = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![key_record(old, &["seeding"], Some("2000-01-01T00:00:00Z"))],
+                vec![],
+            ),
+        );
+        assert_eq!(
+            retired.evaluate_arcalink(&link, TrustScope::Seeding).reason,
+            PolicyReason::RetiredKey
+        );
+
+        let revoked = policy(
+            TrustMode::Strict,
+            keys_model(
+                vec![key_record(old, &["seeding"], None)],
+                vec![RevokedRecord {
+                    key_id: old.key_id().to_string(),
+                    effective: "2000-01-01T00:00:00Z".to_string(),
+                    reason: "compromised".to_string(),
+                }],
+            ),
+        );
+        assert_eq!(
+            revoked.evaluate_arcalink(&link, TrustScope::Seeding).reason,
+            PolicyReason::RevokedKey
+        );
+
+        let wrong_scope = policy(
+            TrustMode::Strict,
+            keys_model(vec![key_record(old, &["runner"], None)], vec![]),
+        );
+        assert_eq!(
+            wrong_scope
+                .evaluate_arcalink(&link, TrustScope::Seeding)
+                .reason,
+            PolicyReason::ScopeMismatch
+        );
+
+        let unknown = policy(TrustMode::Strict, TrustKeys::default());
+        assert_eq!(
+            unknown.evaluate_arcalink(&link, TrustScope::Seeding).reason,
+            PolicyReason::UnknownKey
+        );
+        let local = policy(TrustMode::LocalOnly, TrustKeys::default());
+        let out = local.evaluate_arcalink(&link, TrustScope::Serving);
+        assert!(out.allowed && !out.verified);
+        assert_eq!(out.reason, PolicyReason::UnknownKey);
+
+        let mut stale_policy = overlap.clone();
+        stale_policy.max_signature_age_secs = Some(1);
+        assert_eq!(
+            stale_policy
+                .evaluate_arcalink(&link, TrustScope::Seeding)
+                .reason,
+            PolicyReason::FreshnessStale
+        );
+
+        let mut tampered = link.clone();
+        tampered.source.revision = "def456".to_string();
+        assert_eq!(
+            overlap
+                .evaluate_arcalink(&tampered, TrustScope::Seeding)
+                .reason,
+            PolicyReason::SignatureMismatch
+        );
+
+        let mut malformed = link.clone();
+        malformed.algorithm = "ed25519".to_string();
+        assert_eq!(
+            overlap
+                .evaluate_arcalink(&malformed, TrustScope::Seeding)
+                .reason,
+            PolicyReason::MalformedDescriptor
+        );
+
+        let mut unsafe_path = link.clone();
+        unsafe_path.files[0].path = "../escape.txt".to_string();
+        let envelope = crate::trust::arcalink::arc_link_signing_envelope(&unsafe_path).unwrap();
+        unsafe_path.signature = old
+            .sign_canonical(SigningDomain::ArcLink, &envelope)
+            .unwrap();
+        assert_eq!(
+            overlap
+                .evaluate_arcalink(&unsafe_path, TrustScope::Seeding)
+                .reason,
+            PolicyReason::MalformedDescriptor
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tamper_matrix_modified_reordered_truncated_missing_and_unsafe_inputs() {
+        let root = temp_root("policy-matrix");
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+        write_file(&root, "01_modelli/demo/b.txt", b"hello");
+        let entries = vec![entry("a.txt", b"abc"), entry("b.txt", b"hello")];
+        let lock = demo_lock(entries);
+        let content_root = verify_item_content_root(&root, &lock).unwrap();
+        let sidecar = build_lock_sidecar(
+            &lock,
+            &content_root,
+            test_key(),
+            Some("Publisher"),
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+        write_lock_sidecar(&root, true, &sidecar).unwrap();
+        let strict = policy(TrustMode::Strict, keys_with_test_key(&["seeding"]));
+        let allowed = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, true);
+        assert!(allowed.allowed && allowed.verified, "{allowed:?}");
+
+        write_file(&root, "01_modelli/demo/a.txt", b"abd");
+        let modified = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, true);
+        assert_eq!(modified.reason, PolicyReason::ContentMismatch);
+        assert!(modified.blocked);
+        write_file(&root, "01_modelli/demo/a.txt", b"abc");
+
+        let mut reordered = read_lock_sidecar(&root, "demo").unwrap().unwrap();
+        reordered.payload.files.reverse();
+        write_lock_sidecar(&root, true, &reordered).unwrap();
+        let out = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::SignatureMismatch);
+        write_lock_sidecar(&root, true, &sidecar).unwrap();
+
+        let mut unsafe_sidecar = sidecar.clone();
+        unsafe_sidecar.payload.files[0].path = "../escape.txt".to_string();
+        let envelope = lock_signing_envelope(&unsafe_sidecar).unwrap();
+        unsafe_sidecar.signature = test_key()
+            .sign_canonical(SigningDomain::Lock, &envelope)
+            .unwrap();
+        write_lock_sidecar(&root, true, &unsafe_sidecar).unwrap();
+        let out = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::ContentMismatch);
+        write_lock_sidecar(&root, true, &sidecar).unwrap();
+
+        let sidecar_path = crate::trust::lock_sidecar_path(&root, "demo").unwrap();
+        let raw = fs::read_to_string(&sidecar_path).unwrap();
+        let mut missing_signature: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        missing_signature
+            .as_object_mut()
+            .unwrap()
+            .remove("signature");
+        fs::write(&sidecar_path, missing_signature.to_string()).unwrap();
+        let out = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::MalformedDescriptor);
+
+        fs::write(&sidecar_path, &raw[..raw.len() / 2]).unwrap();
+        let out = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, None, false);
+        assert_eq!(out.reason, PolicyReason::MalformedDescriptor);
+
+        fs::write(&sidecar_path, "{not json").unwrap();
+        assert!(crate::trust::read_lock_sidecar(&root, "demo").is_err());
+        write_lock_sidecar(&root, true, &sidecar).unwrap();
+
+        let mut unsafe_target = lock.clone();
+        unsafe_target.target = "../escape".to_string();
+        let out =
+            strict.evaluate_lock_at(&root, &unsafe_target, None, TrustScope::Seeding, None, true);
+        assert_eq!(out.reason, PolicyReason::ContentMismatch);
+        assert!(!out.allowed && out.blocked);
+
+        let lock_dir = root.join("00_meta/locks");
+        fs::create_dir_all(&lock_dir).unwrap();
+        fs::write(lock_dir.join("truncated.json"), r#"{"id":"truncated""#).unwrap();
+        assert!(Lock::load(&root, "truncated").is_err());
+        assert!(TrustMode::parse("unknown").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quarantine_blocks_until_explicit_recovery_restores_trust() {
+        let (root, lock) = signed_item();
+        let state = temp_root("policy-quarantine-state");
+        let strict = policy(TrustMode::Strict, keys_with_test_key(&["seeding"]));
+        let outcome = quarantine_item(&QuarantineRequest {
+            state_dir: &state,
+            volume_root: &root,
+            volume_id: Some("main"),
+            read_only: false,
+            enabled: true,
+            item_id: "demo",
+            target: "01_modelli/demo",
+            reason: "content_mismatch",
+            key_id: Some(test_key().key_id()),
+            content_root: None,
+            detail: Some("tampered"),
+        })
+        .unwrap();
+        assert!(outcome.renamed);
+        let store = TrustStore::load(&state).unwrap();
+        let blocked = store.get("demo");
+        let out = strict.evaluate_lock_at(&root, &lock, None, TrustScope::Seeding, blocked, false);
+        assert_eq!(out.reason, PolicyReason::Quarantined);
+        assert!(!out.allowed && out.blocked);
+
+        assert!(recover_item(&state, "demo", true).unwrap().is_some());
+        let store = TrustStore::load(&state).unwrap();
+        assert!(store.get("demo").is_none());
+        let out = strict.evaluate_lock_at(
+            &root,
+            &lock,
+            None,
+            TrustScope::Seeding,
+            store.get("demo"),
+            false,
+        );
+        assert!(out.allowed && out.verified, "{out:?}");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state);
     }
 }

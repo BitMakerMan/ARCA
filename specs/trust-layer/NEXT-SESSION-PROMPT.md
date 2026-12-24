@@ -10,70 +10,64 @@ order:
 1. `specs/trust-layer/progress.md`
 2. `specs/trust-layer/README.md`
 3. `specs/trust-layer/context.md`
-4. `specs/trust-layer/target-architecture.md` sections 2, 3, 5, 6, 9 and 10
-5. `specs/trust-layer/plan.md` Session 004
-6. `specs/trust-layer/sessions/SESSION-003.md`
-7. Relevant source: `src/trust/*` (especially `policy.rs`, `quarantine.rs`, `enforce.rs`,
-   `sidecar.rs`, `arcalink.rs`), `src/config.rs`, `src/engine.rs`, `src/server.rs`,
-   `src/import.rs`, `src/runner.rs`, `src/main.rs`, `src/sharing/manager.rs`,
-   `src/sharing/runtime/*`, `src/metainfo/persist.rs`
+4. `specs/trust-layer/target-architecture.md` sections 5, 6, 7, 8.1, 9 and 10
+5. `specs/trust-layer/plan.md` Session 005
+6. `specs/trust-layer/sessions/SESSION-004.md`
+7. Relevant source: `src/trust/*` (especially `policy.rs`, `lifecycle.rs`, `quarantine.rs`,
+   `enforce.rs`, `sidecar.rs`), `src/config.rs`, `src/sharing/manager.rs`,
+   `src/sharing/runtime/*`, `src/discovery/*`, `src/admin.rs`, `src/main.rs`, `src/server.rs`,
+   `docs/SHARING.md`, `docs/DISCOVERY.md`, `SECURITY.md`, `Cargo.toml`, `deny.toml`,
+   `specs/sharing-hardening/release-gate.md`
 
-Then execute **Session 004 — Key lifecycle, rotation, revocation and tamper matrix**.
+Then execute **Session 005 — Launch gate, dependency advisory triage and exposure controls**.
 
 ## Goal
 
-Make publisher key changes operationally safe and prove the tamper/replay matrix on top of the
-Session 003 policy/quarantine/enforcement primitives.
+Close the operational security gaps that do not require trust artifacts to be deployed, while
+keeping untrusted-peer exposure closed: confirm/enforce the launch gate, triage dependency
+advisories, add bounded global exposure/rate-limit posture and expose counts-only discovery
+observability.
 
-## Existing Session 003 primitives
+## Existing S001–S004 primitives
 
-- `[trust]` in `arca.toml` with `mode` (`local_only` default, `lan_trusted`, `strict`), `keys_file`
-  (relative to config dir; default resolves to `config/trust-keys.toml` in the portable layout),
-  `quarantine`, `require_for_sharing`/`require_for_runner` (default false for `local_only`
-  compatibility; strict modes always enforce), optional `max_signature_age_secs` (0/absent = no
-  cutoff) and `require_current_revision`.
-- Versioned `trust-keys.toml` (`schema = 1`): `[[keys]]` with `key_id`, base64 SPKI DER `public_key`
-  (RSA-4096, key id must match SHA-256), optional `name`, required `scopes`
-  (`seeding`/`runner`/`import`); `[[revoked]]` with `key_id`, RFC3339 `effective`, `reason`.
-  Revocations are active when `effective <= now`.
-- `TrustPolicy` structured outcomes/reasons (`trusted`, `unsigned`, `unknown_key`, `revoked_key`,
-  `signature_mismatch`, `content_mismatch`, `malformed_descriptor`, `quarantined`,
-  `freshness_stale`, `revision_mismatch`, `scope_mismatch`), legacy `local_only` compatibility and
-  D19 (never label hash-only integrity verified).
-- Enforcement at seeding start, completed swarm download publication before lock write, runner
-  install, import/engine update and public serving; D34 visibility (strict modes hide
-  unsigned/untrusted public routes, quarantined/revoked blocked every mode, admin sees all).
-- Quarantine `state/trust-state.json` + append-only `state/trust-audit.jsonl`, same-volume rename
-  `<target>.trust-bad-<stamp>` with fallback block/audit, explicit recovery
-  (`arcad trust recover <id> [--restore]`, admin `POST /api/admin/trust/recover`).
-- Basic launch gate: wide requires explicit `trust.mode = "strict"`; public DNS/DHT discovery blocked
-  under `local_only`; static/private LAN pilot path preserved.
+- Content root, canonical JSON, RSA-4096/RSA-PSS-SHA-256 primitives, signed lock sidecars and
+  `.arcalink` verification (S001–S002).
+- `[trust]` config and versioned `config/trust-keys.toml` (`schema = 1`) with multiple overlapping
+  keys, optional strict RFC3339 `not_after` retirement, `[[revoked]] effective`, structured
+  reasons (`revoked_key`, `retired_key`, etc.), policy enforcement at seeding/swarm completion/
+  runner/import-update/serving, D34 visibility, quarantine/audit and explicit recovery (S003–S004).
+- Additive lifecycle commands `trust key list/add/revoke/retire`, key lifecycle/audit helpers,
+  admin trust lifecycle endpoints/status, and full tamper/replay/freshness/relocation/quarantine
+  tests (S004). No persisted cross-process checkpoint format; streaming verification uses a 64 KiB
+  buffer.
+- Basic launch gate: `sharing.mode = "wide"` requires explicit `trust.mode = "strict"`; public
+  DNS-seed/DHT discovery blocked under `local_only`; static/private LAN pilot path preserved.
 
 ## Tasks
 
-- Implement key rotation with overlapping trusted keys and explicit retirement; verification accepts
-  both during the overlap and fails after retirement per policy.
-- Implement revocation records with effective metadata; revoked signatures fail closed for new
-  verification and are surfaced in status; document re-signing flow.
-- Add explicit recovery procedures (lost key, compromised key, quarantine inspection/restore) as
-  CLI/admin actions and documented runbook.
-- Ensure key files, backups and `.arcalink` never leak private material; test redaction and
-  permission checks (Unix mode; Windows guidance).
-- Build the tamper matrix: modified file, reordered file list, truncated lock/descriptor, wrong key,
-  revoked key, replay of an older signed lock, malicious path, missing signature, unknown mode,
-  malformed JSON; include optional `max_signature_age`/current-revision freshness cases (D35) and
-  target-relocation cases (D6).
-- Add bounded verification/checkpoint behavior for large items and tests for streaming memory
-  bounds.
-- Update docs/progress/plan/prompt/note.
+- Confirm and enforce the launch gate in config validation and start paths (D37): default sharing
+  off, wide/public discovery blocked for untrusted peers until trust gates pass, explicit errors and
+  docs.
+- Run `cargo audit`/RustSec (or document the tool cannot run offline), triage every finding into fix
+  or accepted risk with owner/rationale/evidence/expiry; update `deny.toml`/release notes and close
+  `security/dependency-audit` where evidence supports it.
+- Implement the exposure/rate-limit posture (D38): add bounded in-process global connection/rate
+  limits for the sharing listener and document/test the mandatory reverse-proxy/firewall contract
+  for any non-loopback/wide exposure; keep existing per-session limits.
+- Expose counts-only discovery observability on the admin plane: seed/DHT/PEX counts, failures,
+  timeouts, fallbacks, caps; fixed labels/series cap; no addresses/ids/hashes/secrets in metrics;
+  tests for shape/redaction/cardinality.
+- Add negative tests proving startup remains inert and banned modes/peers cannot start while the
+  gate is closed.
+- Update docs (`SHARING.md`, `DISCOVERY.md`, `SECURITY.md`, release notes) and
+  progress/plan/prompt/note.
 
 ## Constraints
 
 - Do not change manifest schema 1 or lock schema 1 in a breaking way.
 - Do not enable untrusted-peer/wide sharing by default or weaken the launch gate.
-- Do not add DHT announce wiring, rate-limit/proxy work, seed server, tracker, relay/hole punching,
-  v2/hybrid, anonymity transport, UI redesign, dependency audit or discovery metrics (Sessions
-  005–007).
+- Do not add DHT announce wiring/seed readiness (Session 006), UI/web/release-gate rewrites
+  (Session 007), seed server, tracker, relay/hole punching, v2/hybrid or anonymity transport.
 - Do not store private keys in archives, logs, metrics, config backups or git.
 - Keep old configs without `[trust]` loading with `local_only`; preserve existing tests and the
   documented `require_for_*` default deviation unless intentionally changed and recorded.
@@ -84,6 +78,6 @@ Session 003 policy/quarantine/enforcement primitives.
 
 ## Exit
 
-Rotation and revocation work end to end with tests; the full tamper matrix passes; recovery is
-documented and tested offline; the session note records evidence, deviations, compatibility check
-and next task.
+Launch gate is enforced and tested; dependency findings are triaged/fixed or accepted with expiry;
+exposure posture is explicit; discovery counters are observable without leaking data; the session
+note records evidence, deviations, compatibility check and next task.

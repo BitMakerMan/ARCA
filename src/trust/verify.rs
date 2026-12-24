@@ -21,7 +21,10 @@ pub fn resolve_item_root(archive_root: &Path, target: &str) -> Result<PathBuf, T
     Ok(archive_root.join(relative))
 }
 
-pub fn hash_file_streaming(path: &Path) -> Result<(u64, String), TrustError> {
+fn hash_file_streaming_inner<F: FnMut(usize)>(
+    path: &Path,
+    mut on_chunk: F,
+) -> Result<(u64, String), TrustError> {
     let mut handle = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; READ_BUFFER_BYTES];
@@ -31,12 +34,17 @@ pub fn hash_file_streaming(path: &Path) -> Result<(u64, String), TrustError> {
         if read == 0 {
             break;
         }
+        on_chunk(read);
         total = total
             .checked_add(read as u64)
             .ok_or_else(|| TrustError::InvalidContentRoot("file size overflow".to_string()))?;
         hasher.update(&buffer[..read]);
     }
     Ok((total, hex::encode(hasher.finalize())))
+}
+
+pub fn hash_file_streaming(path: &Path) -> Result<(u64, String), TrustError> {
+    hash_file_streaming_inner(path, |_| {})
 }
 
 pub fn verify_item_files(
@@ -193,6 +201,45 @@ mod tests {
         assert!(matches!(
             verify_item_content_root(&root, &lock),
             Err(TrustError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn large_file_streaming_verification_is_bounded_to_64k_chunks() {
+        assert_eq!(READ_BUFFER_BYTES, 64 * 1024);
+        let root = temp_root("large-stream");
+        let size: usize = 3 * 1024 * 1024 + 17;
+        let bytes: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        write_file(&root, "01_modelli/demo/big.bin", &bytes);
+        let entries = vec![entry("big.bin", &bytes)];
+        let lock = demo_lock(entries.clone());
+        let expected = from_entries(&entries).unwrap();
+
+        let path = root.join("01_modelli/demo/big.bin");
+        let mut chunks = 0usize;
+        let mut max_chunk = 0usize;
+        let mut total = 0u64;
+        let (observed_size, observed_sha) = hash_file_streaming_inner(&path, |read| {
+            chunks += 1;
+            max_chunk = max_chunk.max(read);
+            total += read as u64;
+        })
+        .unwrap();
+        assert_eq!(observed_size, size as u64);
+        assert_eq!(total, size as u64);
+        assert!(max_chunk <= READ_BUFFER_BYTES);
+        assert_eq!(max_chunk, READ_BUFFER_BYTES);
+        assert_eq!(chunks, size.div_ceil(READ_BUFFER_BYTES));
+        assert_eq!(observed_sha, entries[0].sha256);
+        assert_eq!(verify_item_content_root(&root, &lock).unwrap(), expected);
+
+        let mut tampered = bytes.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        write_file(&root, "01_modelli/demo/big.bin", &tampered);
+        assert!(matches!(
+            verify_item_content_root(&root, &lock),
+            Err(TrustError::Sha256Mismatch { .. })
         ));
     }
 

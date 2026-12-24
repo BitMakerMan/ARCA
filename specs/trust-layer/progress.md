@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 003 done (2026-12-24); Sessions 004–007 pending
+**Status:** In progress — Session 004 done (2026-12-24); Sessions 005–007 pending
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -12,7 +12,7 @@
 | 001 | Trust contract, content root, signing primitives | Done | Confirmed D1–D39; added `src/trust` content root, canonical JSON, RSA-4096 RSA-PSS/SHA-256 primitives, streaming verification and old-lock fixture tests; no behavior changes |
 | 002 | Signed lock sidecar, `.arcalink`, trust CLI | Done | Added atomic sidecar read/write, signed lock verification, `.arcalink` sign/verify, `arcad trust` CLI and additive `verify --hash` trust status; no policy modes or schema changes |
 | 003 | Trust policy, verification before use, quarantine | Done | Added `[trust]`/`trust-keys.toml`, structured policy evaluation, boundary enforcement (seeding, swarm completion, runner, import/update, serving), D34 visibility, quarantine/audit fallback, basic launch gate; old configs/tests remain compatible |
-| 004 | Key lifecycle, rotation/revocation, tamper matrix | Not started | Next session; depends on S003 |
+| 004 | Key lifecycle, rotation/revocation, tamper matrix | Done | Added additive `not_after` retirement, key lifecycle CLI/admin/audit, `retired_key` policy reason, `.arcalink` policy checks, full tamper matrix, bounded streaming test and recovery/rotation runbook; no persisted checkpoint format (recorded deviation) |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Not started | Can start after S001 contract confirmation; must close before untrusted exposure |
 | 006 | DHT announce wiring and seed readiness | Not started | Depends on S003 trust gating and S005 exposure controls |
 | 007 | Trust UX/admin/docs/release gate | Not started | Depends on all prior sessions |
@@ -52,6 +52,19 @@
 
 ## Session log
 
+- **Session 004 — Key lifecycle, rotation, revocation and tamper matrix (2026-12-24).** Added
+  `src/trust/lifecycle.rs` atomic public-only keys-file mutations (`add/list/revoke/retire`) with
+  strict validation and preservation/rejection of invalid content; optional strict RFC3339
+  `not_after` on `[[keys]]` for planned retirement and structured `retired_key` (plus existing
+  `[[revoked]] effective` scheduled revocation); multiple active keys overlap and lifecycle states
+  in `trust key list`, `trust inspect`/`verify` policy lines and admin trust status; key add/revoke/
+  retire/sign audit in `state/trust-audit.jsonl`; additive admin key endpoints and CLI commands;
+  `.arcalink` policy evaluation; full tamper/replay/freshness/relocation/quarantine matrix tests;
+  3 MiB bounded 64 KiB streaming test. Recorded deviation: no persisted cross-process checkpoint
+  format (bounded streaming, item-level restartable verification documented). Updated docs with
+  rotation/overlap/retirement/revocation/re-sign/lost/compromised-key/quarantine runbook and
+  RSA-4096-permission/no-external-audit boundary. No schema 1 change, no Sessions 005–007 work, no
+  commit. See `sessions/SESSION-004.md`.
 - **Session 000 — Specification and study (2026-12-24).** Created `specs/trust-layer/` with README,
   context, target architecture, plan, progress, risks, next-session prompt, session-note instructions
   and pre-created Session 001 note. Framed the trust artifacts (content root, signed lock sidecar,
@@ -124,6 +137,8 @@
 | Q17 | RSA-PSS salt length | D25, `target-architecture.md` §2.2, §6 | Resolved — fixed 32 bytes (SHA-256 digest length), explicit on sign and verify |
 | Q18 | Canonical JSON implementation | D31, `target-architecture.md` §2.2 | Resolved — small custom deterministic writer for the typed envelope, no new canonicalization crate, golden byte vectors |
 | Q19 | Trusted key material in keys file | D33, `target-architecture.md` §3 | Resolved — `[[keys]]` carries base64 SPKI DER `public_key`; loader requires RSA-4096 and validates `key_id` matches SHA-256(SPKI DER), fail-closed |
+| Q20 | Planned retirement vs revocation | S004, `target-architecture.md` §3/§6 | Resolved — additive optional `not_after` (strict RFC3339) on `[[keys]]` reports `scheduled_retirement`/`retired` and fails with `retired_key`; `[[revoked]] effective` remains revocation (`scheduled_revocation`/`revoked_key`) |
+| Q21 | Large-item checkpoint format | S004, `docs/CONFIGURATION.md` | Resolved — no persisted cross-process checkpoint format (SHA-256 midstate not serialized; untrusted checkpoint could bypass verification); bounded 64 KiB streaming and item-level restartable verification documented/tested |
 
 ## Blockers
 
@@ -143,6 +158,11 @@
 - Session 001 follow-up (resolved 2026-12-24): `.arcalink` carries `gated` as a boolean; D31 was
   amended to allow booleans (alongside strings/integers/arrays/objects, still no floats/null) and
   the typed canonical writer supports booleans with tests. Lock sidecar payloads contain no booleans.
+- Session 004 completed with no blocker. Deviations recorded: optional `not_after` added to
+  `[[keys]]` for planned retirement (keeping `[[revoked]] effective` for revocation); no persisted
+  cross-process checkpoint format (bounded 64 KiB streaming + item-level restartable verification
+  documented instead); keys-file lifecycle rewrites are atomic canonical TOML preserving records
+  but not comments/formatting.
 - Later gates depend on them:
   - Trust release gate (`RELEASE.md` Phase 2): required before untrusted-peer sharing.
   - `security/dependency-audit`: needs `cargo audit`/RustSec or a recorded environment limitation and
@@ -187,3 +207,12 @@
     (5.07 s); main unittests 746 passed, 0 failed, 0 ignored (5.81 s); offline with the shared
     RSA-4096 test key.
   - Session note: `sessions/SESSION-003.md`.
+- **Session 004 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 754 passed, 0 failed, 0 ignored
+    (7.47 s); main unittests 757 passed, 0 failed, 0 ignored (6.05 s); offline with shared
+    RSA-4096 test keys.
+  - Focused development run: `cargo test --lib trust::` → 71 passed, 0 failed (8.19 s).
+  - Session note: `sessions/SESSION-004.md`.

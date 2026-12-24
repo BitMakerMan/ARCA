@@ -569,6 +569,17 @@ mod tests {
 
         write_file(&root, "01_modelli/demo/a.txt", b"abd");
         assert!(verify_arcalink_for_item(&root, &lock, key, &link).is_err());
+
+        let raw = serde_json::to_string(&link).unwrap();
+        assert!(parse_arcalink(&raw[..raw.len() / 2]).is_err());
+
+        let mut reordered = link.clone();
+        reordered.files[0].path = "dir/a.txt".to_string();
+        assert!(verify_arcalink(&reordered, key).is_err());
+
+        let mut unsafe_path = link.clone();
+        unsafe_path.files[0].path = "../escape.txt".to_string();
+        assert!(verify_arcalink(&unsafe_path, key).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

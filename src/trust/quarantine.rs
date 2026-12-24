@@ -368,6 +368,30 @@ pub fn record_denial(
     append_audit(state_dir, &event)
 }
 
+pub fn append_lifecycle_audit(
+    state_dir: &Path,
+    action: &str,
+    item_id: Option<&str>,
+    key_id: Option<&str>,
+    reason: &str,
+    content_root: Option<&str>,
+    detail: Option<&str>,
+) -> Result<()> {
+    let event = TrustAuditEvent {
+        timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        action: action.to_string(),
+        item_id: item_id.unwrap_or("").to_string(),
+        reason: reason.to_string(),
+        key_id: key_id.map(str::to_string),
+        content_root: content_root.map(str::to_string),
+        target: None,
+        destination: None,
+        volume: None,
+        detail: detail.map(str::to_string),
+    };
+    append_audit(state_dir, &event)
+}
+
 pub fn recover_item(state_dir: &Path, item_id: &str, restore: bool) -> Result<Option<BlockedItem>> {
     let mut store = TrustStore::load(state_dir)?;
     let Some(entry) = store.remove(item_id) else {

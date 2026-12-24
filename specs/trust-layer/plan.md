@@ -131,23 +131,30 @@ no DHT announce, no UI redesign.
 
 ## Session 004 — Key lifecycle, rotation, revocation and tamper matrix
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** make publisher key changes operationally safe and prove the tamper/replay matrix.
 
-- [ ] Implement key rotation with overlapping trusted keys and explicit retirement; verification
+- [x] Implement key rotation with overlapping trusted keys and explicit retirement; verification
       accepts both during the overlap and fails after retirement per policy.
-- [ ] Implement revocation records with effective metadata; revoked signatures fail closed for new
+- [x] Implement revocation records with effective metadata; revoked signatures fail closed for new
       verification and are surfaced in status; document re-signing flow.
-- [ ] Add explicit recovery procedures (lost key, compromised key, quarantine inspection/restore) as
+- [x] Add explicit recovery procedures (lost key, compromised key, quarantine inspection/restore) as
       CLI/admin actions and documented runbook.
-- [ ] Ensure key files, backups and `.arcalink` never leak private material; test redaction and
+- [x] Ensure key files, backups and `.arcalink` never leak private material; test redaction and
       permission checks (Unix mode; Windows guidance).
-- [ ] Build the tamper matrix: modified file, reordered file list, truncated lock/descriptor, wrong
-      key, revoked key, replay of an older signed lock, malicious path, missing signature, unknown
-      mode, malformed JSON; include optional `max_signature_age`/current-revision freshness cases
-      (D35) and target-relocation cases (D6).
-- [ ] Add bounded verification/checkpoint behavior for large items and tests for streaming memory
+- [x] Build the tamper matrix: modified file, reordered file list, truncated lock/descriptor,
+      wrong key, revoked key, replay of an older signed lock, malicious path, missing signature,
+      unknown mode, malformed JSON; include optional `max_signature_age`/current-revision freshness
+      cases (D35) and target-relocation cases (D6).
+- [x] Add bounded verification/checkpoint behavior for large items and tests for streaming memory
       bounds.
-- [ ] Update docs/progress/plan/prompt/note.
+- [x] Update docs/progress/plan/prompt/note.
+
+**Notes:** Added optional strict RFC3339 `not_after` on `[[keys]]` for planned retirement
+(`retired_key`) while keeping `[[revoked]] effective` for revocation (`revoked_key`). No persisted
+cross-process checkpoint format was implemented; bounded 64 KiB streaming and item-level
+restartable verification are documented/tested as the recorded decision.
 
 **Exit:** rotation and revocation work end to end with tests; the full tamper matrix passes; recovery
 is documented and tested offline.

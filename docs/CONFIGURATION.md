@@ -354,6 +354,7 @@ key_id = "rsa4096:<sha256-spki-hex>"
 public_key = "<base64 SPKI DER public key>"
 name = "publisher label"          # optional
 scopes = ["seeding", "runner", "import"]
+not_after = "2027-01-01T00:00:00Z" # optional RFC3339 retirement time
 
 [[revoked]]
 key_id = "rsa4096:<sha256-spki-hex>"
@@ -364,21 +365,48 @@ reason = "compromised"
 Each `public_key` is standard base64 SPKI DER and must parse as RSA-4096. The
 loader derives `rsa4096:<hex SHA-256(SPKI DER)>` and rejects the file when it
 does not equal `key_id`; malformed base64/key material, unsupported schema,
-unknown scopes or fields, duplicate entries and private key material all fail
-closed. `scopes` lists the purposes the key is trusted for (`serving` public
-visibility accepts any non-empty trusted scope; `seeding`, `runner` and `import`
-are checked explicitly at their boundaries). A revocation is effective from its
-RFC3339 `effective` timestamp and includes a required reason. Missing or corrupt
-keys files fail policy loading when the mode requires signatures; a corrupt
-existing file also fails validation. Never put private keys in this file or any
-config backup.
+unknown scopes or fields, duplicate entries, invalid `not_after`/`effective`
+timestamps and private key material all fail closed. `scopes` lists the purposes
+the key is trusted for (`serving` public visibility accepts any non-empty
+trusted scope; `seeding`, `runner` and `import` are checked explicitly at their
+boundaries).
+
+Multiple `[[keys]]` records are supported and all active keys are accepted.
+That is how rotation overlap works: add the new key, re-sign items, then retire
+the old one. A key with `not_after <= now` is retired and fails new
+verification with structured reason `retired_key`; a `not_after` in the future
+is reported as `scheduled_retirement` and remains usable until effective.
+Revocation records behave similarly: `effective <= now` means `revoked` and
+fails closed with `revoked_key`; a future `effective` is
+`scheduled_revocation` and remains usable until then. Retired/revoked keys are
+listed with structured state by `arcad trust key list` and admin
+`GET /api/admin/trust`; active keys report overlap when more than one key is
+currently active. Missing or corrupt keys files fail policy loading when the
+mode requires signatures; a corrupt existing file also fails validation.
+
+Use `arcad trust key add/list/revoke/retire` or the additive admin endpoints
+`POST /api/admin/trust/keys/{add,revoke,retire}` to manage the file. Mutations
+validate the existing content first, preserve existing records, reject invalid
+or private-key content without rewriting it, and replace the file atomically
+using public material only; lifecycle actions and sign/re-sign operations are
+appended to `state/trust-audit.jsonl`. `--keys-file` lets `trust key` operate on
+a keys file directly when the configuration cannot load because the keys file
+is corrupt. Never put private keys in this file or any config backup.
+
+Streaming verification uses a fixed 64 KiB read buffer per file, so large items
+are verified without loading whole files into memory. A persisted cross-process
+checkpoint format is not implemented: SHA-256 midstate is not serialized and a
+forged checkpoint could bypass verification. Verification is bounded-memory,
+idempotent and restartable at item level; the content root and file list still
+bind the result.
 
 ### Policy enforcement
 
 Policy evaluation returns structured reasons (`trusted`, `unsigned`,
-`unknown_key`, `revoked_key`, `signature_mismatch`, `content_mismatch`,
-`malformed_descriptor`, `quarantined`, `freshness_stale`, `revision_mismatch`,
-`scope_mismatch`). Integrity hashes alone are never labelled verified.
+`unknown_key`, `revoked_key`, `retired_key`, `signature_mismatch`,
+`content_mismatch`, `malformed_descriptor`, `quarantined`, `freshness_stale`,
+`revision_mismatch`, `scope_mismatch`). Integrity hashes alone are never
+labelled verified.
 
 Enforcement points:
 
@@ -892,13 +920,19 @@ Trust metadata is additive and does not change manifest schema 1 or lock schema
   `rsa4096:<hex SHA-256 of the SPKI DER public key>`.
 
 Private keys are never stored in the archive, `00_meta`, the manifest, locks,
-`.arcalink`, logs or config backups. Back them up separately with restrictive
-permissions; losing a private key requires generating a new key and re-signing.
-Trust policy modes, trusted/revoked key records, enforcement boundaries and
-quarantine are configured by the additive `[trust]` section and
-`config/trust-keys.toml` described above. `verify --hash` still reports
-unsigned/signed/verified/mismatch/invalid status without changing its integrity
-behavior.
+`.arcalink`, logs, metrics or config backups. On Unix, `trust key generate`
+creates the private key with mode `0600`; on Windows restrict it with an
+operator-managed ACL giving access only to the Arca service account. Back them
+up separately with the same restrictive permissions and explicit warning:
+private key backups are sensitive material and must never enter an archive,
+`.arcalink` or repository. Losing a private key requires generating a new key,
+adding it to the keys file and re-signing (see [CLI.md](CLI.md#trust)); there is
+no recovery backdoor. Trust policy modes, trusted/revoked/retired key records,
+enforcement boundaries and quarantine are configured by the additive `[trust]`
+section and `config/trust-keys.toml` described above. `verify --hash` still
+reports unsigned/signed/verified/mismatch/invalid status without changing its
+integrity behavior. The trust boundary is RSA-4096 key material and its file
+permissions; this is not an external security audit.
 
 ## Security notes
 

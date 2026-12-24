@@ -417,6 +417,67 @@ enum TrustKeyCommand {
     /// Export the SPKI DER public key from a private key
     #[command(name = "export-public", alias = "export")]
     ExportPublic(TrustKeyExportArgs),
+    /// List trusted keys, overlap, retirement and revocation state
+    List(TrustKeyListArgs),
+    /// Add a public key to the trust keys policy file
+    Add(TrustKeyAddArgs),
+    /// Add a revocation record for a publisher key
+    Revoke(TrustKeyRevokeArgs),
+    /// Schedule or record retirement of a trusted key
+    Retire(TrustKeyRetireArgs),
+}
+
+#[derive(Args)]
+struct TrustKeyListArgs {
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyAddArgs {
+    /// Publisher public key file (SPKI DER)
+    #[arg(long)]
+    public_key: PathBuf,
+    /// Comma-separated scopes: seeding, runner, import
+    #[arg(long, value_delimiter = ',', required = true)]
+    scopes: Vec<String>,
+    /// Informational publisher label
+    #[arg(long)]
+    name: Option<String>,
+    /// Optional retirement timestamp (RFC3339); the key is retired from this time
+    #[arg(long)]
+    not_after: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyRevokeArgs {
+    /// Publisher key id (rsa4096:<sha256-spki-hex>)
+    key_id: String,
+    /// Reason for the revocation (required)
+    #[arg(long)]
+    reason: String,
+    /// RFC3339 effective timestamp (default: now)
+    #[arg(long)]
+    effective: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct TrustKeyRetireArgs {
+    /// Publisher key id (rsa4096:<sha256-spki-hex>)
+    key_id: String,
+    /// RFC3339 retirement timestamp (default: now)
+    #[arg(long, alias = "not-after")]
+    effective: Option<String>,
+    /// Trust keys policy file (default: from the configuration)
+    #[arg(long)]
+    keys_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1530,9 +1591,34 @@ fn print_trust_status(status: &trust::TrustStatus) {
     }
 }
 
+fn print_policy_outcome(outcome: &trust::PolicyOutcome) {
+    println!(
+        "Policy: {} (allowed: {}, verified: {}, mode: {})",
+        outcome.reason.as_str(),
+        outcome.allowed,
+        outcome.verified,
+        outcome.mode.as_str()
+    );
+    if let Some(detail) = &outcome.detail {
+        println!("Policy detail: {detail}");
+    }
+}
+
+fn evaluate_item_policy(
+    config: &Config,
+    root: &Path,
+    lock: &crate::archive::Lock,
+) -> Result<trust::PolicyOutcome> {
+    let policy = trust::TrustPolicy::from_config(config)
+        .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+    let store = trust::TrustStore::load(config.state_dir()).ok();
+    let blocked = store.as_ref().and_then(|store| store.get(&lock.id));
+    Ok(policy.evaluate_lock_at(root, lock, None, trust::TrustScope::Serving, blocked, false))
+}
+
 fn cmd_trust(cli: &Cli, args: &TrustArgs) -> Result<()> {
     match &args.command {
-        TrustCommand::Key(args) => cmd_trust_key(args),
+        TrustCommand::Key(args) => cmd_trust_key(cli, args),
         TrustCommand::Sign(args) => cmd_trust_sign(cli, args),
         TrustCommand::Verify(args) => cmd_trust_verify(cli, args),
         TrustCommand::Inspect(args) => cmd_trust_inspect(cli, args),
@@ -1589,7 +1675,7 @@ fn cmd_trust_recover(cli: &Cli, args: &TrustRecoverArgs) -> Result<()> {
     }
 }
 
-fn cmd_trust_key(args: &TrustKeyArgs) -> Result<()> {
+fn cmd_trust_key(cli: &Cli, args: &TrustKeyArgs) -> Result<()> {
     match &args.command {
         TrustKeyCommand::Generate(args) => {
             if args.output.exists() && !args.force {
@@ -1635,7 +1721,158 @@ fn cmd_trust_key(args: &TrustKeyArgs) -> Result<()> {
             println!("Public key (SPKI DER): {}", args.output.display());
             Ok(())
         }
+        TrustKeyCommand::List(args) => cmd_trust_key_list(cli, args),
+        TrustKeyCommand::Add(args) => cmd_trust_key_add(cli, args),
+        TrustKeyCommand::Revoke(args) => cmd_trust_key_revoke(cli, args),
+        TrustKeyCommand::Retire(args) => cmd_trust_key_retire(cli, args),
     }
+}
+
+fn trust_key_management_paths(cli: &Cli, keys_file: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    match Config::load(&cli.config) {
+        Ok(config) => Ok((
+            keys_file
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| config.trust.keys_file.clone()),
+            config.state_dir().to_path_buf(),
+        )),
+        Err(error) => match keys_file {
+            Some(path) => {
+                let state_dir = cli
+                    .config
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("state");
+                Ok((path.to_path_buf(), state_dir))
+            }
+            None => Err(error.context(
+                "cannot load configuration to resolve trust key paths; pass --keys-file to manage a keys file directly",
+            )),
+        },
+    }
+}
+
+fn print_key_lifecycle_entry(entry: &trust::KeyLifecycleEntry) {
+    println!("Key: {}", entry.key_id);
+    println!("  State: {}", entry.state.as_str());
+    println!("  Active: {}", if entry.active { "yes" } else { "no" });
+    println!("  Overlap: {}", if entry.overlap { "yes" } else { "no" });
+    if let Some(name) = &entry.name {
+        println!("  Name: {name}");
+    }
+    if !entry.scopes.is_empty() {
+        println!("  Scopes: {}", entry.scopes.join(", "));
+    }
+    if let Some(not_after) = &entry.not_after {
+        println!("  Retires at: {not_after}");
+    }
+    if let Some(effective) = &entry.revocation_effective {
+        println!("  Revoked effective: {effective}");
+    }
+    if let Some(reason) = &entry.revocation_reason {
+        println!("  Revocation reason: {reason}");
+    }
+}
+
+fn cmd_trust_key_list(cli: &Cli, args: &TrustKeyListArgs) -> Result<()> {
+    let (keys_file, _) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entries = trust::list_keys(&keys_file, chrono::Utc::now())
+        .map_err(|error| anyhow::anyhow!("cannot read trust keys file: {error}"))?;
+    if entries.is_empty() {
+        println!("No trusted keys in {}.", keys_file.display());
+        return Ok(());
+    }
+    println!("Trust keys file: {}", keys_file.display());
+    for entry in &entries {
+        print_key_lifecycle_entry(entry);
+    }
+    Ok(())
+}
+
+fn cmd_trust_key_add(cli: &Cli, args: &TrustKeyAddArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let public_key = trust::PublicKey::load_spki_der_file(&args.public_key)
+        .map_err(|error| anyhow::anyhow!("cannot load public key: {error}"))?;
+    let mut scopes = Vec::new();
+    for raw in &args.scopes {
+        let scope = trust::TrustScope::parse_policy_scope(raw).ok_or_else(|| {
+            anyhow::anyhow!("invalid scope {raw:?} (allowed: seeding, runner, import)")
+        })?;
+        scopes.push(scope);
+    }
+    let entry = trust::add_key(
+        &keys_file,
+        &public_key,
+        args.name.as_deref(),
+        &scopes,
+        args.not_after.as_deref(),
+    )
+    .map_err(|error| anyhow::anyhow!("cannot add public key: {error}"))?;
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_add",
+        None,
+        Some(&entry.key_id),
+        "key_added",
+        None,
+        Some(&format!(
+            "scopes={:?} not_after={:?} name={:?}",
+            entry.scopes, entry.not_after, entry.name
+        )),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
+}
+
+fn cmd_trust_key_revoke(cli: &Cli, args: &TrustKeyRevokeArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entry = trust::revoke_key(
+        &keys_file,
+        &args.key_id,
+        args.effective.as_deref(),
+        &args.reason,
+    )
+    .map_err(|error| anyhow::anyhow!("cannot revoke key: {error}"))?;
+    let detail = entry
+        .revocation_effective
+        .as_deref()
+        .map(|effective| format!("effective {effective}"));
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_revoke",
+        None,
+        Some(&entry.key_id),
+        &args.reason,
+        None,
+        detail.as_deref(),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
+}
+
+fn cmd_trust_key_retire(cli: &Cli, args: &TrustKeyRetireArgs) -> Result<()> {
+    let (keys_file, state_dir) = trust_key_management_paths(cli, args.keys_file.as_deref())?;
+    let entry = trust::retire_key(&keys_file, &args.key_id, args.effective.as_deref())
+        .map_err(|error| anyhow::anyhow!("cannot retire key: {error}"))?;
+    let detail = entry
+        .not_after
+        .as_deref()
+        .map(|when| format!("retired at {when}"));
+    trust::append_lifecycle_audit(
+        &state_dir,
+        "key_retire",
+        None,
+        Some(&entry.key_id),
+        "retired",
+        None,
+        detail.as_deref(),
+    )?;
+    println!("Trust keys file: {}", keys_file.display());
+    print_key_lifecycle_entry(&entry);
+    Ok(())
 }
 
 fn cmd_trust_sign(cli: &Cli, args: &TrustSignArgs) -> Result<()> {
@@ -1650,6 +1887,10 @@ fn cmd_trust_sign(cli: &Cli, args: &TrustSignArgs) -> Result<()> {
     }
     let key = trust::SigningKey::load_pkcs8_pem_file(&args.key)?;
     let signed_at = args.signed_at.clone().unwrap_or_else(trust::signed_at_now);
+    let replacing = trust::read_lock_sidecar(&root, &lock.id)
+        .ok()
+        .flatten()
+        .is_some();
     let (sidecar, path) = trust::sign_item(
         &root,
         writable,
@@ -1657,6 +1898,19 @@ fn cmd_trust_sign(cli: &Cli, args: &TrustSignArgs) -> Result<()> {
         &key,
         args.name.as_deref(),
         &signed_at,
+    )?;
+    trust::append_lifecycle_audit(
+        config.state_dir(),
+        if replacing { "resign" } else { "sign" },
+        Some(&sidecar.item_id),
+        Some(&sidecar.publisher.key_id),
+        "signed",
+        Some(&sidecar.content_root),
+        Some(if replacing {
+            "re-signed item with a new signature"
+        } else {
+            "signed item"
+        }),
     )?;
     println!("Item: {}", sidecar.item_id);
     println!("Key id: {}", sidecar.publisher.key_id);
@@ -1675,6 +1929,20 @@ fn cmd_trust_verify(cli: &Cli, args: &TrustVerifyArgs) -> Result<()> {
         .transpose()?;
     let status = trust::lock_trust_status(&root, &lock, public_key.as_ref())?;
     print_trust_status(&status);
+    let outcome = evaluate_item_policy(&config, &root, &lock)?;
+    print_policy_outcome(&outcome);
+    if outcome.blocked || (outcome.mode.requires_signatures() && !outcome.allowed) {
+        bail!(
+            "trust policy denied item {}: {}{}",
+            lock.id,
+            outcome.reason.as_str(),
+            outcome
+                .detail
+                .as_deref()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default()
+        );
+    }
     match status.state {
         trust::TrustState::Unsigned | trust::TrustState::Verified => Ok(()),
         trust::TrustState::Signed => {
@@ -1720,6 +1988,19 @@ fn cmd_trust_inspect(cli: &Cli, args: &TrustInspectArgs) -> Result<()> {
             match trust::sidecar::validate_lock_sidecar_format(&sidecar) {
                 Ok(_) => println!("Format: ok"),
                 Err(error) => println!("Format: invalid ({error})"),
+            }
+            if let Ok(policy) = trust::TrustPolicy::from_config(&config) {
+                if let Some(state) = policy
+                    .keys()
+                    .key_state(&sidecar.publisher.key_id, chrono::Utc::now())
+                {
+                    println!("Key state: {}", state.as_str());
+                } else {
+                    println!("Key state: unknown");
+                }
+                if let Ok(outcome) = evaluate_item_policy(&config, &root, &lock) {
+                    print_policy_outcome(&outcome);
+                }
             }
         }
     }
@@ -2240,6 +2521,83 @@ mod trust_cli_tests {
                     hash: true,
                     trust_public_key: Some(_),
                     ..
+                })),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_trust_key_lifecycle_commands() {
+        assert!(matches!(
+            Cli::try_parse_from(["arcad", "trust", "key", "list"]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::List(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "add",
+                "--public-key",
+                "publisher.spki",
+                "--scopes",
+                "seeding,runner,import",
+                "--name",
+                "Publisher",
+                "--not-after",
+                "2027-01-01T00:00:00Z"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Add(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "revoke",
+                "rsa4096:demo",
+                "--reason",
+                "compromised"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Revoke(_)
+                    })
+                })),
+                ..
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "arcad",
+                "trust",
+                "key",
+                "retire",
+                "rsa4096:demo",
+                "--effective",
+                "2027-01-01T00:00:00Z"
+            ]),
+            Ok(Cli {
+                command: Some(Command::Trust(TrustArgs {
+                    command: TrustCommand::Key(TrustKeyArgs {
+                        command: TrustKeyCommand::Retire(_)
+                    })
                 })),
                 ..
             })
