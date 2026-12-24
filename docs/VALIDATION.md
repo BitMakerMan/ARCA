@@ -5,6 +5,40 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.7.0 — 2026-12-24
+
+- **Code:** `release/0.7.0`, crate version `0.7.0`
+- **Environment:** Windows 11 x86_64 with Rust 1.100.1 and Node 26.13.0; Linux
+  x86_64 in Docker 27.4.0 with `rust:1.100-slim-bookworm` (glibc 2.36) and
+  `ollama/ollama:0.40.25`
+- **Local gates (Windows):** `cargo fmt --all -- --check`, `cargo clippy
+  --locked --all-targets -- -D warnings`, `cargo test --locked --all-targets`
+  (666 passed), `node --check` on both web scripts. `cargo build --locked
+  --release` produced `arcad 0.7.0` in 2m07s.
+- **Local gates (Linux):** `cargo test --locked --all-targets` (667 passed) and
+  `cargo build --locked --release` in `rust:1.100-slim-bookworm`; the binary
+  printed `arcad 0.7.0`.
+- **Windows server smoke:** the 0.7.0 release binary served the production
+  archive read-only on an isolated `0.0.0.0:18090` with separate state;
+  `/health` reported version `0.7.0`, 66 items and 66 complete. The process was
+  stopped after the Linux checks.
+- **Archived response headers:** the two regression tests cover GET, HEAD and
+  Range for `.html`, `.svg` and `.pdf` on `/files/`, `/{repo}/resolve/...` and
+  `/datasets/.../resolve/...`. On an isolated fixture, all 27 combinations
+  returned `Content-Security-Policy: sandbox; default-src 'none'` with the
+  expected status and `Content-Range`, and `huggingface_hub` 2.8.0 downloaded a
+  PDF, an HTML page and an SVG as both a model and a dataset.
+- **Runner pull (Linux):** against the 0.7.0 Windows server on
+  `host.docker.internal:18090`, `arcad runner pull arca://qwen2.5-coder:1.5b
+  --models-dir /models --verify` downloaded 986.1 MB across five blobs, wrote
+  the manifest last and reported the per-blob hashes. A container with
+  `--network none` and the same volume then answered `ARCA LINUX RUNNER OK`, and
+  `ollama list` showed `arca/qwen2.5-coder:1.5b` with id `d7372fd82851`.
+- **OCI pull (Linux):** `ollama pull --insecure
+  host.docker.internal:18090/arca/qwen2.5-coder:1.5b` verified every digest,
+  wrote the model and answered `ARCA LINUX OCI OK`; after Arca was stopped, a
+  second container with `--network none` answered `ARCA LINUX OCI OFFLINE OK`.
+
 ## 0.6.0 WIP re-release — 2026-12-24
 
 The 2026-12-20 publication was withdrawn. Version `0.6.0` was rebuilt from

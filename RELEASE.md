@@ -101,15 +101,13 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The version for this release is **0.6.0**. It consolidates operational and
-security configuration in the admin **Settings** area: Access & security,
-Hugging Face, Download engine, AI providers, Sharing, Documentation and a
-visible Advanced section. Secrets are write-only and report their source, the
-access and Advanced editors validate the whole TOML behind a base hash and a
-timestamped backup, and the CLI and console share one `state/control.json`.
-The target was selected on 2026-12-20. The crate version in `Cargo.toml` and
-`Cargo.lock` and the release tag must match; the release workflow checks this
-and refuses a tag that does not.
+The version for this release is **0.7.0**. It adds the `arcad runner pull`
+client for complete Ollama bundles, the read-only OCI `/v2` endpoint, resumed
+blob downloads, the manual update check in the admin console, and the archive
+response-header and Italian-status fixes. The manifest, lock, job and public wire
+contracts are unchanged. The target was selected on 2026-12-24. The crate
+version in `Cargo.toml` and `Cargo.lock` and the release tag must match; the
+release workflow checks this and refuses a tag that does not.
 
 **Recorded exception (2026-12-24).** The 2026-12-20 `v0.6.0` publication was
 withdrawn before this re-release because it predates the WIP status, git ZIP
@@ -120,8 +118,9 @@ in [docs/VALIDATION.md](docs/VALIDATION.md). The immutability rule above applies
 to the new assets.
 
 Linux and Raspberry Pi support became official in 0.2.6; that tag and its
-assets are final and do not move. The manifest, lock and public wire contracts
-do not change in 0.6.0. The 0.5.0 line remains the release that reorganized the
+assets are final and do not move. 0.7.0 keeps the manifest, lock and public wire
+contracts unchanged and remains a pull-only local registry. The 0.6.0 line
+consolidated configuration in the admin Settings area; 0.5.0 reorganized the
 admin workflow and added volume analytics; 0.4.0 introduced volume management,
 the global sharing switch and the review-first **Add & download** flow.
 

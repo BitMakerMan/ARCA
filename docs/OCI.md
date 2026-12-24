@@ -121,5 +121,8 @@ verified the manifest and every layer digest, wrote the model, and
 `/api/generate` returned `ARCA OCI OK`. After Arca was stopped and the Ollama
 daemon restarted, `/api/generate` still returned `ARCA OFFLINE OK` from the local
 store. The host kept its internet connection during that check, so this is not an
-air-gap claim. Commands, headers and the token checks are recorded in
+air-gap claim. The 0.7.0 release also repeated the pull on Linux x86_64 in
+Docker with `ollama/ollama:0.40.25`, then answered from a `--network none`
+container after Arca was stopped. Commands, headers and the token checks are
+recorded in
 [VALIDATION.md](VALIDATION.md#oci-v2-pull-2026-12-24).

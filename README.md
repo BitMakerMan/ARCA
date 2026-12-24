@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml/badge.svg)](https://github.com/BitMakerMan/ARCA/actions/workflows/ci.yml)
 [![Status: WIP](https://img.shields.io/badge/status-WIP-orange)](https://github.com/BitMakerMan/ARCA)
-[![Release](https://img.shields.io/badge/release-v0.6.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.7.0-blue)](https://github.com/BitMakerMan/ARCA/releases/latest)
 
 > [!WARNING]
 > **Work in progress (WIP).** Arca is pre-1.0 and not production-ready. Its
@@ -637,7 +637,7 @@ installer remain on the roadmap.
 | [docs/RUNNER.md](docs/RUNNER.md) | Pull an archived Ollama bundle into a local store |
 | [docs/OCI.md](docs/OCI.md) | Read-only OCI `/v2` endpoint for stock Ollama clients |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.6.0 and 0.5.0, operator surface and known limitations |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.7.0, 0.6.0 and 0.5.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
@@ -651,7 +651,7 @@ operator surface can still change. Peer-to-peer sharing is **experimental** and
 must stay disabled until further notice; everything else described here works
 without it.
 
-The current release line is **0.6.0**. It includes the empty-start portable
+The current release line is **0.7.0**. It includes the empty-start portable
 layout, manifest and lock contracts, native Hugging Face downloads, local import
 and archive adoption, bulk import from a read-only source scan, multi-volume
 serving, the Hugging Face-compatible API, the read-only public server with inline
@@ -660,17 +660,22 @@ queue, documentation pipeline, the folder browser, Linux and Raspberry Pi
 systemd packaging, and an opt-in sharing runtime with manifest-based
 redistribution guardrails.
 
-The **0.6.0** line consolidates configuration in **Settings**: access and
-security, Hugging Face access, download engine, AI providers, sharing,
-documentation and a visible Advanced section. Tokens are write-only and report
-their source, the Hugging Face token and endpoint apply without a restart, and
-the CLI reads the same `state/control.json` as the console. Common sharing keys
-have a structured form, raw `[sharing]` TOML stays in Advanced, and Overview
-opens with a setup checklist. The **0.5.0** line reorganized the admin console
-around the real workflow and turned **Volumes** into a capacity view with a
-volume filter in the public catalog. The **0.4.0** line added volume management,
-the global sharing switch (off by default) and the review-first Add & download
-flow.
+The **0.7.0** line adds the Ollama runner path: `arcad runner pull` verifies and
+writes a complete bundle into the local Ollama store and resumes an interrupted
+blob, and the read-only OCI `/v2` endpoint serves the current release to a stock
+Ollama client. It also adds the manual update check, applies the archived-file
+sandbox CSP on every file route, and uses the singular Italian status for one
+completed item. The **0.6.0** line consolidates configuration in **Settings**:
+access and security, Hugging Face access, download engine, AI providers,
+sharing, documentation and a visible Advanced section. Tokens are write-only and
+report their source, the Hugging Face token and endpoint apply without a
+restart, and the CLI reads the same `state/control.json` as the console. Common
+sharing keys have a structured form, raw `[sharing]` TOML stays in Advanced, and
+Overview opens with a setup checklist. The **0.5.0** line reorganized the admin
+console around the real workflow and turned **Volumes** into a capacity view
+with a volume filter in the public catalog. The **0.4.0** line added volume
+management, the global sharing switch (off by default) and the review-first Add
+& download flow.
 
 The current program is a **versioned, pull-only local registry** between
 upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
@@ -692,12 +697,13 @@ history and papers are not implemented yet.
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): the 0.6.0 WIP re-release asset and
-live-server verification, the earlier Settings browser run, the 0.5.0 Windows
-E2E and 69-check browser run plus the full Rust suite, and the earlier 0.4.0
-admin run, Linux x86_64, Docker interoperability, crash-recovery, native arm64
-smoke and 0.3.0 network-flow records. The physical Raspberry Pi, 10 TB disk,
-power-loss, restore and 72-hour soak gates remain open and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.7.0 release build and runner
+records, the 0.6.0 WIP re-release asset and live-server verification, the earlier
+Settings browser run, the 0.5.0 Windows E2E and 69-check browser run plus the
+full Rust suite, and the earlier 0.4.0 admin run, Linux x86_64, Docker
+interoperability, crash-recovery, native arm64 smoke and 0.3.0 network-flow
+records. The physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour
+soak gates remain open and are not claimed.
 
 Not implemented yet:
 

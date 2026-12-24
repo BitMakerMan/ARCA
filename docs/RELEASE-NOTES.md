@@ -1,7 +1,64 @@
 # Release notes
 
-> **WIP preview.** Arca 0.6.x is pre-1.0 and not production-ready. P2P sharing
+> **WIP preview.** Arca 0.7.x is pre-1.0 and not production-ready. P2P sharing
 > is experimental: keep it off until further notice.
+
+## Arca 0.7.0
+
+Arca 0.7.0 connects the archive to Ollama. A complete Ollama bundle can be
+pulled into a local store with the new `arcad runner pull` client, or served
+read-only to a stock OCI client through `/v2`; the admin console gains a manual
+update check. The manifest, lock, job and public wire contracts are unchanged.
+
+### Runner pull
+
+`arcad runner pull arca://<item>[:<tag>]` reads the public read-only API,
+verifies the exact manifest and every config and layer SHA-256 against the lock,
+and writes the bundle into a local Ollama store. Blobs are written before the
+manifest, blobs already present are reused, and an interrupted layer resumes
+with a `Range` request. `--dry-run` prints the plan, `--json` prints a
+machine-readable report, `--verify` re-hashes existing blobs, and
+`--models-dir`, `--name` and `--tag` control the destination. Only the current
+release is pullable. See `docs/RUNNER.md`.
+
+### Read-only OCI `/v2`
+
+Stock OCI clients can read complete Ollama bundles for the current release.
+`GET /v2/` is anonymous. Manifest `GET`/`HEAD` by tag or digest returns the
+archived bytes with `Docker-Content-Digest`; blob `GET`/`HEAD` supports
+`Range`/`206` and only serves files referenced by the manifest. A configured
+runner token still protects manifests and blobs; Ollama 0.40.25 has no static
+token option, so token-protected instances use `arcad runner pull` or a reverse
+proxy. See `docs/OCI.md`.
+
+### Update check
+
+The admin console can ask the server for the latest published GitHub release,
+compare it semantically with the running `arcad`, and show an admin-only banner
+and an **Updates** card under **Settings > Advanced**. The card links to the
+release page, the matching archive, its SHA-256 sidecar and `SHA256SUMS`, and
+documents the manual upgrade steps. Results are cached for 24 hours in
+`state/update.json` with ETag support, and an offline check keeps the last known
+result. Arca never downloads, replaces or runs the binary: release assets are
+checksummed but unsigned.
+
+### Fixes
+
+- Every route that serves archived bytes applies the sandbox CSP in
+  `serve_item_path()`, including the Hugging Face-compatible `/{repo}/resolve/...`
+  and `/datasets/{repo}/resolve/...` forms. GET, HEAD and Range keep their
+  status, bytes and headers for HTML, SVG and PDF.
+- One completed item shows the singular Italian status "Completato"; the plural
+  filter label stays "Completi".
+- Every CI action is pinned to a full commit SHA with the version in a comment,
+  and a regression test rejects tags or branches.
+
+### Upgrade
+
+Replace the binary and restart. Configuration, manifest, lock and job files are
+compatible with 0.6.0. The runner writes only the selected local Ollama store,
+`/v2` is read-only, and neither starts a new inbound service; peer-to-peer
+sharing remains off by default.
 
 ## Arca 0.6.0
 

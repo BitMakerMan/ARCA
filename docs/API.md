@@ -71,7 +71,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
