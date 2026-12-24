@@ -2468,6 +2468,14 @@ const MAPPING_OUTCOMES: [&str; 7] = [
     "conflict",
 ];
 
+const DISCOVERY_ENDPOINT_SOURCES: [&str; 3] = ["dns_seed", "dht", "pex"];
+
+const DISCOVERY_FAILURE_SOURCES: [&str; 2] = ["dns_seed", "dht"];
+
+const DISCOVERY_ANNOUNCE_OUTCOMES: [&str; 2] = ["allowed", "refused"];
+
+const GLOBAL_CONNECTION_REJECTION_REASONS: [&str; 2] = ["concurrency", "rate"];
+
 fn session_state_label(state: &str) -> &'static str {
     match state {
         "idle" => "idle",
@@ -2699,6 +2707,163 @@ fn render_sharing_metrics_with_cap(status: &SharingStatus, cap: usize) -> String
         ));
     }
 
+    let discovery = &status.discovery;
+    writer.family(
+        "arca_sharing_discovery_lookups_total",
+        "Discovery lookups started since runtime start.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_lookups_total {}",
+        discovery.lookups
+    ));
+
+    let endpoint_counts = [
+        discovery.seed_endpoints,
+        discovery.dht_endpoints,
+        discovery.pex_accepted,
+    ];
+    writer.family(
+        "arca_sharing_discovery_endpoints_total",
+        "Discovery endpoints accepted by bounded source.",
+        MetricKind::Counter,
+    );
+    for (source, count) in DISCOVERY_ENDPOINT_SOURCES.iter().zip(endpoint_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_endpoints_total{{source=\"{source}\"}} {count}"
+        ));
+    }
+
+    let failure_counts = [discovery.seed_failures, discovery.dht_failures];
+    writer.family(
+        "arca_sharing_discovery_failures_total",
+        "Discovery stage failures by bounded source.",
+        MetricKind::Counter,
+    );
+    for (source, count) in DISCOVERY_FAILURE_SOURCES.iter().zip(failure_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_failures_total{{source=\"{source}\"}} {count}"
+        ));
+    }
+
+    writer.family(
+        "arca_sharing_discovery_pex_dropped_total",
+        "PEX endpoints discarded by validation, dedupe or cap.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_pex_dropped_total {}",
+        discovery.pex_dropped
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_dht_fallbacks_total",
+        "DHT lookups that used configured bootstrap fallback.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_dht_fallbacks_total {}",
+        discovery.dht_fallbacks
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_stage_timeouts_total",
+        "Discovery stage deadlines that expired.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_stage_timeouts_total {}",
+        discovery.stage_timeouts
+    ));
+
+    writer.family(
+        "arca_sharing_discovery_caps_hit_total",
+        "Discovery results that reached an endpoint or PEX cap.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_caps_hit_total {}",
+        discovery.caps_hit
+    ));
+
+    let announce_counts = [discovery.announce_allowed, discovery.announce_refused];
+    writer.family(
+        "arca_sharing_discovery_announces_total",
+        "Discovery lookups by bounded announce gate outcome.",
+        MetricKind::Counter,
+    );
+    for (outcome, count) in DISCOVERY_ANNOUNCE_OUTCOMES.iter().zip(announce_counts) {
+        writer.sample(format!(
+            "arca_sharing_discovery_announces_total{{outcome=\"{outcome}\"}} {count}"
+        ));
+    }
+
+    let duration_micros = u64::try_from(discovery.total_duration.as_micros()).unwrap_or(u64::MAX);
+    writer.family(
+        "arca_sharing_discovery_duration_microseconds_total",
+        "Accumulated end-to-end discovery lookup duration in microseconds.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_discovery_duration_microseconds_total {duration_micros}"
+    ));
+
+    let global = &status.global_limits;
+    writer.family(
+        "arca_sharing_global_connections",
+        "Active sharing connections across all sessions.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connections {}",
+        global.active_connections
+    ));
+
+    writer.family(
+        "arca_sharing_global_connections_max",
+        "Configured global concurrent sharing connection cap.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connections_max {}",
+        global.max_connections
+    ));
+
+    writer.family(
+        "arca_sharing_global_connection_rate_limit",
+        "Configured global sharing connection attempts/accepts per second.",
+        MetricKind::Gauge,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connection_rate_limit {}",
+        global.connection_rate_per_sec
+    ));
+
+    writer.family(
+        "arca_sharing_global_connection_attempts_total",
+        "Global sharing connection attempts and accepted inbound connections.",
+        MetricKind::Counter,
+    );
+    writer.sample(format!(
+        "arca_sharing_global_connection_attempts_total {}",
+        global.connection_attempts
+    ));
+
+    let rejection_counts = [global.rejected_concurrency, global.rejected_rate];
+    writer.family(
+        "arca_sharing_global_connection_rejections_total",
+        "Global sharing connections rejected by bounded reason.",
+        MetricKind::Counter,
+    );
+    for (reason, count) in GLOBAL_CONNECTION_REJECTION_REASONS
+        .iter()
+        .zip(rejection_counts)
+    {
+        writer.sample(format!(
+            "arca_sharing_global_connection_rejections_total{{reason=\"{reason}\"}} {count}"
+        ));
+    }
+
     writer.finish()
 }
 
@@ -2919,6 +3084,7 @@ mod usage_tests {
 #[cfg(test)]
 mod metrics_tests {
     use super::*;
+    use crate::discovery::stats::DiscoveryStatsSnapshot;
     use crate::sharing::manager::{
         ReachabilityReport, SessionReachabilityStatus, ShareItemStatus, ShareSessionStatus,
     };
@@ -2927,7 +3093,9 @@ mod metrics_tests {
     use crate::sharing::reachability::{
         MappingMetricsSnapshot, ReachabilityStatsSnapshot, ReachabilityView,
     };
-    use crate::sharing::runtime::{RuntimeStatsSnapshot, SessionProgressSnapshot};
+    use crate::sharing::runtime::{
+        GlobalLimitStatsSnapshot, RuntimeStatsSnapshot, SessionProgressSnapshot,
+    };
 
     fn progress(state: &str, pieces: u64, peers: [u64; 6]) -> SessionProgressSnapshot {
         SessionProgressSnapshot {
@@ -3043,6 +3211,36 @@ mod metrics_tests {
                     ..MappingMetricsSnapshot::default()
                 },
             },
+            discovery: DiscoveryStatsSnapshot {
+                lookups: 9,
+                seed_endpoints: 4,
+                seed_failures: 2,
+                dht_endpoints: 5,
+                dht_failures: 1,
+                dht_fallbacks: 3,
+                pex_accepted: 7,
+                pex_dropped: 2,
+                caps_hit: 4,
+                announce_allowed: 1,
+                announce_refused: 6,
+                stage_timeouts: 2,
+                total_duration: std::time::Duration::from_micros(123_456),
+                ..DiscoveryStatsSnapshot::default()
+            },
+            global_limits: GlobalLimitStatsSnapshot {
+                active_connections: 3,
+                max_connections: 128,
+                connection_rate_per_sec: 64,
+                connection_attempts: 12,
+                rejected_concurrency: 2,
+                rejected_rate: 4,
+            },
+            exposure: crate::sharing::manager::ExposureReport {
+                listen_loopback: false,
+                reverse_proxy_or_firewall_required: true,
+                wide: true,
+                reachability_enabled: true,
+            },
         }
     }
 
@@ -3060,7 +3258,7 @@ mod metrics_tests {
     }
 
     #[test]
-    fn renderer_emits_twelve_families_with_bounded_labels() {
+    fn renderer_emits_bounded_families_with_bounded_labels() {
         let text = render_sharing_metrics(&status_fixture());
         let families: Vec<&str> = text
             .lines()
@@ -3080,8 +3278,22 @@ mod metrics_tests {
             "arca_sharing_metadata_fetches",
             "arca_sharing_reachability_outcomes",
             "arca_sharing_mapping_outcomes",
+            "arca_sharing_discovery_lookups",
+            "arca_sharing_discovery_endpoints",
+            "arca_sharing_discovery_failures",
+            "arca_sharing_discovery_pex_dropped",
+            "arca_sharing_discovery_dht_fallbacks",
+            "arca_sharing_discovery_stage_timeouts",
+            "arca_sharing_discovery_caps_hit",
+            "arca_sharing_discovery_announces",
+            "arca_sharing_discovery_duration_microseconds",
+            "arca_sharing_global_connections",
+            "arca_sharing_global_connections_max",
+            "arca_sharing_global_connection_rate_limit",
+            "arca_sharing_global_connection_attempts",
+            "arca_sharing_global_connection_rejections",
         ];
-        assert_eq!(families.len(), 12, "families: {families:?}");
+        assert_eq!(families.len(), 26, "families: {families:?}");
         for name in expected {
             assert!(families.contains(&name), "missing family {name}");
         }
@@ -3134,6 +3346,30 @@ mod metrics_tests {
         {
             assert!(MAPPING_OUTCOMES.contains(&label_value(line, "outcome")));
         }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_endpoints_total{"))
+        {
+            assert!(DISCOVERY_ENDPOINT_SOURCES.contains(&label_value(line, "source")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_failures_total{"))
+        {
+            assert!(DISCOVERY_FAILURE_SOURCES.contains(&label_value(line, "source")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_discovery_announces_total{"))
+        {
+            assert!(DISCOVERY_ANNOUNCE_OUTCOMES.contains(&label_value(line, "outcome")));
+        }
+        for line in samples
+            .iter()
+            .filter(|line| line.starts_with("arca_sharing_global_connection_rejections_total{"))
+        {
+            assert!(GLOBAL_CONNECTION_REJECTION_REASONS.contains(&label_value(line, "reason")));
+        }
     }
 
     #[test]
@@ -3180,6 +3416,25 @@ mod metrics_tests {
             "arca_sharing_mapping_outcomes_total{outcome=\"delete_ok\"} 4",
             "arca_sharing_mapping_outcomes_total{outcome=\"delete_fail\"} 5",
             "arca_sharing_mapping_outcomes_total{outcome=\"conflict\"} 1",
+            "arca_sharing_discovery_lookups_total 9",
+            "arca_sharing_discovery_endpoints_total{source=\"dns_seed\"} 4",
+            "arca_sharing_discovery_endpoints_total{source=\"dht\"} 5",
+            "arca_sharing_discovery_endpoints_total{source=\"pex\"} 7",
+            "arca_sharing_discovery_failures_total{source=\"dns_seed\"} 2",
+            "arca_sharing_discovery_failures_total{source=\"dht\"} 1",
+            "arca_sharing_discovery_pex_dropped_total 2",
+            "arca_sharing_discovery_dht_fallbacks_total 3",
+            "arca_sharing_discovery_stage_timeouts_total 2",
+            "arca_sharing_discovery_caps_hit_total 4",
+            "arca_sharing_discovery_announces_total{outcome=\"allowed\"} 1",
+            "arca_sharing_discovery_announces_total{outcome=\"refused\"} 6",
+            "arca_sharing_discovery_duration_microseconds_total 123456",
+            "arca_sharing_global_connections 3",
+            "arca_sharing_global_connections_max 128",
+            "arca_sharing_global_connection_rate_limit 64",
+            "arca_sharing_global_connection_attempts_total 12",
+            "arca_sharing_global_connection_rejections_total{reason=\"concurrency\"} 2",
+            "arca_sharing_global_connection_rejections_total{reason=\"rate\"} 4",
         ] {
             assert!(text.contains(expected), "missing {expected} in:\n{text}");
         }
@@ -3200,5 +3455,22 @@ mod metrics_tests {
             assert!(!text.contains(value), "leaked {value} in:\n{text}");
         }
         assert!(text.contains("arca_sharing_sessions{state=\"other\"} 1"));
+    }
+
+    #[test]
+    fn renderer_handles_saturated_durations_and_unknown_values_without_growing_labels() {
+        let mut status = status_fixture();
+        status.discovery.total_duration = std::time::Duration::from_secs(u64::MAX);
+        status.discovery.lookups = u64::MAX;
+        status.sessions[0].progress.state = "x\"} evil=1".to_string();
+        status.sessions[1].progress.state = "UPPER".to_string();
+        let text = render_sharing_metrics(&status);
+        assert!(text
+            .contains("arca_sharing_discovery_duration_microseconds_total 18446744073709551615"));
+        assert!(text.contains("arca_sharing_discovery_lookups_total 18446744073709551615"));
+        assert!(text.contains("arca_sharing_sessions{state=\"other\"} 2"));
+        assert!(!text.contains("evil"));
+        assert!(!text.contains("UPPER"));
+        assert!(sample_lines(&text).len() <= SHARING_METRIC_SERIES_CAP);
     }
 }

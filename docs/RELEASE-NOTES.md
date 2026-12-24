@@ -7,6 +7,35 @@
 > history. Their GitHub releases, assets and tags were withdrawn; those binaries
 > are no longer distributed. 0.7.0 is currently the only published release.
 
+## Unreleased — trust-layer hardening (Sessions 001–005)
+
+> In-progress work on the trust layer; not a release-gate claim. P2P sharing
+> remains experimental and off by default.
+
+- **Launch gate and inert startup**: sharing stays disabled by default with
+  `trust.mode = "local_only"`; wide mode and public DNS-seed/DHT discovery are
+  rejected in configuration and runtime start paths, while static/private LAN
+  peers remain the pilot path.
+- **Global sharing bounds**: additive `global_max_connections` (default 128) and
+  `global_connection_rate_per_sec` (default 64) cap concurrent connections and
+  new connection attempts/accepts across all sessions and metadata downloads;
+  per-session bounds remain.
+- **Exposure contract**: Arca remains plain-HTTP/trusted-LAN by default. Any
+  non-loopback or wide exposure requires a TLS-terminating/authenticating
+  reverse proxy or firewall and must keep `/api/admin/*` off untrusted networks.
+  See `docs/SHARING.md`.
+- **Discovery observability**: counts-only discovery counters (lookups, seed/
+  DHT/PEX endpoints, failures, fallbacks, timeouts, caps, PEX drops, announce
+  outcomes, duration) are exposed in admin status JSON and as 14 additional
+  fixed OpenMetrics signals (26 total) with the existing whitelist and
+  100-series cap; no addresses, item ids, hashes or secrets.
+- **Dependency advisory triage**: `cargo-audit 0.23.0` scanned `Cargo.lock` on
+  2026-12-24 (RustSec DB 1691 advisories). `rsa 0.9.10`'s RUSTSEC-2023-0071 was
+  fixed by upgrading to `rsa 0.10.0`; `ringbuf 0.4.8` (RUSTSEC-2026-0293 via
+  `librqbit-utp 0.7.0`, `u8` elements whose `Drop` cannot panic) and the
+  unmaintained `chrono 0.4.46` warning are recorded as time-boxed accepted risks
+  in `deny.toml` with expiry `2027-03-24`. `cargo deny --locked check` passes.
+
 ## Arca 0.7.0
 
 Arca 0.7.0 connects the archive to Ollama. A complete Ollama bundle can be

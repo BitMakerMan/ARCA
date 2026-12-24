@@ -318,12 +318,24 @@ Face token, engine/provider, optional sharing, first import.
 Sharing has an additive, optional `[sharing]` block. It is disabled by default
 and is not required to archive or serve models. **It is experimental: do not
 enable it until further notice.** Enabling an item and starting a session are
-separate explicit actions; no listener or discovery traffic starts before both.
-A persisted global switch in `state/sharing.json` is a third permission and is
-off by default; a schema 1 file upgrades fail-closed. Keys, discovery,
-reachability, limits and the licence gate are documented in
+separate explicit actions; no listener or discovery traffic starts before both,
+and startup stays inert. A persisted global switch in `state/sharing.json` is a
+third permission and is off by default; a schema 1 file upgrades fail-closed.
+Keys, discovery, reachability, limits and the licence gate are documented in
 [SHARING.md](SHARING.md#configuration). The token and volume rules above still
 apply.
+
+Process-wide sharing bounds are additive keys with validated clamps:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `global_max_connections` | integer | `128` | Cap on concurrent peer connections across all sharing sessions and metadata downloads in the process; clamped `1..=4096`. |
+| `global_connection_rate_per_sec` | integer | `64` | Cap on new sharing connection attempts and accepted inbound connections per second across all sessions; clamped `1..=65536`. Per-session `max_connections`, `upload_slots` and byte-rate limits remain. |
+
+Any non-loopback or wide exposure requires the mandatory
+reverse-proxy/firewall contract in
+[SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract); Arca
+remains plain-HTTP and trusted-LAN by default.
 
 
 ## [trust]
@@ -438,13 +450,19 @@ restarts; recovery requires an explicit `arcad trust recover <id>` (or the admin
 
 ### Launch gate
 
-While the trust gate is closed (`trust.mode = "local_only"`), configuration
-validation rejects `sharing.mode = "wide"` and public DNS-seed/DHT discovery
-when sharing is enabled; static/private `sharing.peers` remain the supported
-pilot path. `sharing.mode = "wide"` requires explicit `trust.mode = "strict"`.
-The sharing start path repeats the gate check, and live discovery endpoints are
-skipped while the gate is closed. Existing explicit static-LAN tests continue to
-use static peers only.
+Defaults keep the gate closed: `sharing.enabled = false`,
+`trust.mode = "local_only"`, the persisted master switch off, and no sharing
+listener or discovery traffic at startup. While the trust gate is closed,
+configuration validation rejects `sharing.mode = "wide"` and public DNS-seed/DHT
+discovery when sharing is enabled; static/private `sharing.peers` remain the
+supported pilot path. `sharing.mode = "wide"` requires explicit
+`trust.mode = "strict"`. The runtime start paths (`share start` and metadata
+downloads) repeat the guard, and live discovery endpoints are skipped while the
+gate is closed. Explicit config/state opt-in (`sharing.enabled`, an explicit
+`lan_trusted`/`strict` trust mode and the persisted switch) is required to open
+discovery; nothing auto-starts. Opening wide/strict remains gated on later
+announce/seed and release-gate evidence. Existing explicit static-LAN tests
+continue to use static peers only.
 
 ## [[volumes]]
 

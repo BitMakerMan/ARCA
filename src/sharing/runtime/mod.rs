@@ -1,12 +1,16 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod driver;
+pub mod global;
 pub mod limits;
 pub mod orchestrator;
 pub mod policy;
 pub mod provider;
 pub mod stats;
 
+pub use global::{
+    GlobalConnectionGate, GlobalConnectionPermit, GlobalLimitStatsSnapshot, GlobalRejection,
+};
 pub use limits::RuntimeLimits;
 pub use orchestrator::{SessionHandle, SessionOutcome, SharingRuntime};
 pub use policy::{PolicyDecision, PolicyDenial, ShareMode, SharingPolicy};

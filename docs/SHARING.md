@@ -24,6 +24,8 @@ peers = ["192.0.2.10:6881"]    # optional static peers (manual/bootstrap)
 max_sessions = 4
 max_connections = 64
 upload_slots = 8
+global_max_connections = 128       # process-wide cap across all sharing sessions
+global_connection_rate_per_sec = 64 # new sharing connection attempts/accepts per second
 # download_rate_bytes = 1048576
 # upload_rate_bytes = 1048576
 
@@ -84,11 +86,20 @@ sharing boundaries:
   place; Arca never deletes the source or silently re-baselines a lock or
   manifest. Recovery is explicit only (`arcad trust recover <id> [--restore]`
   or admin `POST /api/admin/trust/recover`).
-- **Launch gate.** `sharing.mode = "wide"` requires explicit
-  `trust.mode = "strict"`; live discovery endpoints are skipped while the gate
-  is closed. Existing static-LAN tests and pilots use explicit static peers.
-  Opening wider modes still depends on the staged trust/exposure/release gates;
-  this configuration enforcement is not a claim that those gates have passed.
+- **Launch gate.** The default state stays closed: `sharing.enabled = false`,
+  `trust.mode = "local_only"`, the global switch in `state/sharing.json` off, and
+  no listener, discovery query or sharing network access at startup.
+  Configuration validation rejects `sharing.mode = "wide"` unless
+  `trust.mode = "strict"` and rejects public DNS-seed/DHT discovery while
+  `local_only`; explicit static/private `sharing.peers` remain the pilot path.
+  The runtime start paths (`share start` and metadata downloads) repeat the
+  guard, and live discovery endpoints are skipped while the gate is closed.
+  Opening discovery or wider modes requires explicit config/state opt-in
+  (`sharing.enabled`, an explicit `lan_trusted`/`strict` trust mode and the
+  persisted master switch); nothing auto-starts. Static/private LAN and
+  `lan_trusted` remain the staged pilot, while wide/strict opening still depends
+  on the later announce/seed and release-gate evidence. This configuration
+  enforcement is not a claim that those later gates have passed.
 
 Policy outcomes use structured reasons (`unsigned`, `unknown_key`,
 `revoked_key`, `retired_key`, `signature_mismatch`, `content_mismatch`,
@@ -327,6 +338,14 @@ The admin **Sharing** tab shows live peer and endpoint detail for each session
 The runtime enforces, per session and process:
 
 - max sessions, connections and upload slots from `[sharing]`;
+- **process-wide global connection controls** shared across every session and
+  metadata download: `global_max_connections` (default `128`, clamped
+  `1..=4096`) caps concurrent active peer connections in the process, and
+  `global_connection_rate_per_sec` (default `64`, clamped `1..=65536`) caps new
+  connection attempts and accepted inbound connections per second. Connections
+  above either bound are rejected/closed at the gate; slots are released on
+  disconnect or session stop. Per-session `max_connections` still applies, so
+  the effective bound is the tighter of the per-session and global limits;
 - optional download/upload byte rates (per-block pacing, not bursty batches);
 - optional disk budget and free-space checks before a download;
 - bounded peer I/O tasks, outbound channels, request pipeline and pending
@@ -335,6 +354,10 @@ The runtime enforces, per session and process:
   pause/stop or peer I/O;
 - peer timeouts, 3-strike/10-minute bans, hash mismatch penalties and
   disconnect-storm handling.
+
+These in-process limits bound the sharing runtime but are not a substitute for
+the exposure contract below. The HTTP public/admin planes remain trusted-LAN
+surfaces without a process-wide HTTP request limiter.
 
 One live session can own the `sharing.listen` address at a time. Starting a
 second item while a session is active fails with a bind error; stop the active
@@ -352,8 +375,13 @@ endpoint `/api/admin/sharing/status` returns the same counts plus
 `master_enabled`, `config_enabled`, `sessions_active`, and, for each live
 session, up to 32 peer details (address, state, quality, verified blocks,
 timeouts and choking flags) and up to 32 known endpoints (address and source) for
-the admin console. `enabled` mirrors `master_enabled` for older clients. Those lists are admin-only and bounded; normal logs never
-include peer lists, addresses or file contents.
+the admin console. It also includes counts-only `discovery` totals (shared
+across live discovery instances), `global_limits` connection counters/limits and
+an `exposure` summary (`listen_loopback`,
+`reverse_proxy_or_firewall_required`, `wide`, `reachability_enabled`).
+`enabled` mirrors `master_enabled` for older clients. Those detail lists are
+admin-only and bounded; normal logs never include peer lists, addresses or file
+contents.
 
 The CLI status process reads the persisted opt-ins and its own (usually empty)
 runtime; when the HTTP server is running, use `/api/admin/sharing/status` for
@@ -366,7 +394,7 @@ live status when it stops.
 `Content-Type: application/openmetrics-text; version=1.0.0; charset=utf-8`.
 The body has one `# HELP`/`# TYPE` pair per signal and ends with `# EOF`.
 
-The export is a fixed set of **12 count-only signals**:
+The export is a fixed set of **26 count-only signals**:
 
 | Signal | Type | Labels |
 |---|---|---|
@@ -382,6 +410,20 @@ The export is a fixed set of **12 count-only signals**:
 | `arca_sharing_metadata_fetches_total` | counter | `outcome` = `started`, `succeeded`, `failed` |
 | `arca_sharing_reachability_outcomes_total` | counter | `outcome` = `mapped`, `direct`, `unreachable`, `skipped`, `gateway_missing` |
 | `arca_sharing_mapping_outcomes_total` | counter | `outcome` = `add_ok`, `add_fail`, `renew_ok`, `renew_fail`, `delete_ok`, `delete_fail`, `conflict` |
+| `arca_sharing_discovery_lookups_total` | counter | none |
+| `arca_sharing_discovery_endpoints_total` | counter | `source` = `dns_seed`, `dht`, `pex` |
+| `arca_sharing_discovery_failures_total` | counter | `source` = `dns_seed`, `dht` |
+| `arca_sharing_discovery_pex_dropped_total` | counter | none |
+| `arca_sharing_discovery_dht_fallbacks_total` | counter | none |
+| `arca_sharing_discovery_stage_timeouts_total` | counter | none |
+| `arca_sharing_discovery_caps_hit_total` | counter | none |
+| `arca_sharing_discovery_announces_total` | counter | `outcome` = `allowed`, `refused` |
+| `arca_sharing_discovery_duration_microseconds_total` | counter | none |
+| `arca_sharing_global_connections` | gauge | none |
+| `arca_sharing_global_connections_max` | gauge | none |
+| `arca_sharing_global_connection_rate_limit` | gauge | none |
+| `arca_sharing_global_connection_attempts_total` | counter | none |
+| `arca_sharing_global_connection_rejections_total` | counter | `reason` = `concurrency`, `rate` |
 
 Label values come only from fixed whitelists. A session state outside the
 whitelist is exported as `other`; the renderer never echoes an arbitrary state
@@ -395,6 +437,34 @@ source: it retains item and session ids, optional external reachability endpoint
 addresses, and (since 0.3.0) bounded peer and endpoint detail lists. It never
 includes file contents or secrets, but it does expose peer addresses, so treat
 it as sensitive and keep it off public proxies.
+
+## Exposure and reverse-proxy/firewall contract
+
+Arca remains **plain HTTP and trusted-LAN by default**. The HTTP server defaults
+to `127.0.0.1:8080`, the admin plane is loopback-only or token-protected, and
+sharing starts only after the config, persisted master switch and item/session
+opt-ins. The default sharing listener (`0.0.0.0:6881`) is non-loopback and
+firewall-gated: nothing binds it until a session starts.
+
+Any non-loopback or wide exposure requires this contract:
+
+1. Keep the admin plane on loopback or behind an admin token; never expose
+   `/api/admin/*` (including status JSON and metrics) to untrusted networks
+   without a firewall/authenticating proxy.
+2. Terminate TLS and authenticate at a reverse proxy or network firewall. Arca
+   has no TLS or proxy code and does not speak HTTPS itself; do not publish
+   plain HTTP to the Internet.
+3. Firewall the sharing listener port to the intended LAN/peer set. In-process
+   global connection and rate limits are defense in depth, not a substitute for
+   firewall or proxy controls.
+4. Keep discovery/reachability off unless explicitly needed; `wide` and public
+   DHT/seed discovery stay behind the launch gate and trust policy.
+5. Treat the admin status JSON as sensitive because it contains bounded peer
+   and endpoint addresses; the OpenMetrics export remains counts-only.
+
+The configuration exposes `exposure.listen_loopback` and
+`exposure.reverse_proxy_or_firewall_required` in status JSON so operators can
+verify when the contract applies.
 
 ## Safe retry
 

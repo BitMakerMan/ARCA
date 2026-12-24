@@ -30,6 +30,8 @@ peers = []
 max_sessions = 4
 max_connections = 64
 upload_slots = 8
+global_max_connections = 128
+global_connection_rate_per_sec = 64
 
 # Discovery and reachability keep their defaults when omitted. See
 # docs/SHARING.md before enabling the DNS seed or port mapping.
@@ -71,6 +73,8 @@ pub struct SharingView {
     pub max_sessions: usize,
     pub max_connections: usize,
     pub upload_slots: usize,
+    pub global_max_connections: usize,
+    pub global_connection_rate_per_sec: u64,
     pub download_rate_bytes: Option<u64>,
     pub upload_rate_bytes: Option<u64>,
     pub peers: Vec<String>,
@@ -110,6 +114,8 @@ pub fn view(path: &Path, _config: &Config) -> Result<SharingView> {
         max_sessions: sharing.max_sessions,
         max_connections: sharing.max_connections,
         upload_slots: sharing.upload_slots,
+        global_max_connections: sharing.global_max_connections,
+        global_connection_rate_per_sec: sharing.global_connection_rate_per_sec,
         download_rate_bytes: sharing.download_rate_bytes,
         upload_rate_bytes: sharing.upload_rate_bytes,
         peers: sharing.peers.clone(),
@@ -179,6 +185,11 @@ pub fn save_structured(path: &Path, patch: &Value, base_sha256: &str) -> Result<
         ("max_sessions", "sharing.max_sessions"),
         ("max_connections", "sharing.max_connections"),
         ("upload_slots", "sharing.upload_slots"),
+        ("global_max_connections", "sharing.global_max_connections"),
+        (
+            "global_connection_rate_per_sec",
+            "sharing.global_connection_rate_per_sec",
+        ),
     ] {
         if let Some(value) = patch.get(key) {
             let value = value

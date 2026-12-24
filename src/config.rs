@@ -88,6 +88,14 @@ pub struct SharingConfig {
     pub max_connections: usize,
     #[serde(default = "default_sharing_upload_slots")]
     pub upload_slots: usize,
+    /// Global cap on concurrent peer connections across all sharing sessions
+    /// and metadata fetches in this process.
+    #[serde(default = "default_sharing_global_max_connections")]
+    pub global_max_connections: usize,
+    /// Global cap on new sharing connection attempts/accepts per second across
+    /// all sessions in this process.
+    #[serde(default = "default_sharing_global_connection_rate_per_sec")]
+    pub global_connection_rate_per_sec: u64,
     #[serde(default)]
     pub download_rate_bytes: Option<u64>,
     #[serde(default)]
@@ -110,6 +118,8 @@ impl Default for SharingConfig {
             max_sessions: default_sharing_max_sessions(),
             max_connections: default_sharing_max_connections(),
             upload_slots: default_sharing_upload_slots(),
+            global_max_connections: default_sharing_global_max_connections(),
+            global_connection_rate_per_sec: default_sharing_global_connection_rate_per_sec(),
             download_rate_bytes: None,
             upload_rate_bytes: None,
             discovery: DiscoveryConfig::default(),
@@ -272,6 +282,34 @@ fn default_sharing_max_connections() -> usize {
 
 fn default_sharing_upload_slots() -> usize {
     8
+}
+
+fn default_sharing_global_max_connections() -> usize {
+    128
+}
+
+fn default_sharing_global_connection_rate_per_sec() -> u64 {
+    64
+}
+
+impl SharingConfig {
+    /// Whether the configured sharing listener binds only a loopback address.
+    /// An empty listener (disabled) is not considered loopback.
+    pub fn listen_is_loopback(&self) -> bool {
+        self.listen
+            .trim()
+            .parse::<SocketAddr>()
+            .map(|addr| addr.ip().is_loopback())
+            .unwrap_or(false)
+    }
+
+    /// Arca is trusted-LAN/plain-HTTP by default. Any non-loopback listener,
+    /// wide sharing mode or reachability mapping requires the documented
+    /// reverse-proxy/firewall exposure contract.
+    pub fn requires_reverse_proxy_or_firewall(&self) -> bool {
+        let non_loopback_listener = !self.listen.trim().is_empty() && !self.listen_is_loopback();
+        non_loopback_listener || self.mode.eq_ignore_ascii_case("wide") || self.reachability.enabled
+    }
 }
 
 #[allow(dead_code)]
@@ -669,11 +707,38 @@ impl Config {
         Ok(())
     }
 
-    fn validate_launch_gate(&self) -> Result<()> {
-        let trust_mode = crate::trust::policy::TrustMode::parse(&self.trust.mode)
+    /// Enforce the launch gate in both configuration validation and runtime
+    /// start paths (D13/D37). The gate stays closed under the default
+    /// `trust.mode = local_only`: wide mode and public DNS-seed/DHT discovery
+    /// require an explicit trust-mode opt-in, while static/private peers remain
+    /// available as the pilot path.
+    pub fn enforce_launch_gate(&self) -> Result<()> {
+        self.validate_launch_gate()
+    }
+
+    /// Runtime start-path guard. A sharing action in `wide` mode never starts
+    /// without explicit `trust.mode = strict`, even if the configuration flag
+    /// was constructed outside `Config::load`; public discovery remains
+    /// blocked by the normal gate whenever sharing is enabled.
+    pub fn enforce_runtime_launch_gate(&self) -> Result<()> {
+        let trust_mode = crate::trust::policy::TrustMode::parse(self.trust.mode.trim())
             .map_err(|error| anyhow::anyhow!("{error}"))?;
+        if self.sharing.mode.trim().eq_ignore_ascii_case("wide")
+            && trust_mode != crate::trust::policy::TrustMode::Strict
+        {
+            anyhow::bail!(
+                "launch gate: sharing.mode = wide requires explicit trust.mode = strict while untrusted-peer sharing is gated"
+            );
+        }
+        self.enforce_launch_gate()
+    }
+
+    fn validate_launch_gate(&self) -> Result<()> {
+        let trust_mode = crate::trust::policy::TrustMode::parse(self.trust.mode.trim())
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let sharing_mode = self.sharing.mode.trim().to_ascii_lowercase();
         if self.sharing.enabled
-            && self.sharing.mode == "wide"
+            && sharing_mode == "wide"
             && trust_mode != crate::trust::policy::TrustMode::Strict
         {
             anyhow::bail!(
@@ -776,6 +841,9 @@ impl Config {
         sharing.max_sessions = sharing.max_sessions.clamp(1, 64);
         sharing.max_connections = sharing.max_connections.clamp(1, 1024);
         sharing.upload_slots = sharing.upload_slots.clamp(1, 64);
+        sharing.global_max_connections = sharing.global_max_connections.clamp(1, 4096);
+        sharing.global_connection_rate_per_sec =
+            sharing.global_connection_rate_per_sec.clamp(1, 65_536);
         let mut peers = Vec::new();
         let mut seen = HashSet::new();
         for peer in &sharing.peers {
@@ -872,6 +940,9 @@ mod tests {
         assert_eq!(seed.refresh_secs, 300);
         assert_eq!(seed.max_endpoints, 64);
         assert_eq!(seed.default_port, 6881);
+        assert_eq!(cfg.sharing.global_max_connections, 128);
+        assert_eq!(cfg.sharing.global_connection_rate_per_sec, 64);
+        assert_eq!(cfg.trust.mode, "local_only");
 
         assert!(cfg.sharing.discovery.dht.enabled);
         assert_eq!(
@@ -1318,5 +1389,110 @@ mode = "strict"
         .unwrap();
         assert_eq!(cfg.sharing.mode, "wide");
         assert_eq!(cfg.trust.mode, "strict");
+    }
+
+    #[test]
+    fn launch_gate_requires_strict_for_wide_and_allows_explicit_lan_trusted_opt_in() {
+        let err = load(
+            r#"
+[sharing]
+enabled = true
+mode = "wide"
+
+[sharing.discovery.dns_seed]
+enabled = false
+
+[sharing.discovery.dht]
+enabled = false
+
+[trust]
+mode = "lan_trusted"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("launch gate"), "{err}");
+        assert!(err.contains("trust.mode = strict"), "{err}");
+
+        let cfg = load(
+            r#"
+[sharing]
+enabled = true
+mode = "lan"
+
+[sharing.discovery.dns_seed]
+enabled = true
+host = "seed.example"
+
+[sharing.discovery.dht]
+enabled = true
+
+[trust]
+mode = "lan_trusted"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.trust.mode, "lan_trusted");
+        assert!(cfg.sharing.discovery.dns_seed.enabled);
+        assert!(cfg.sharing.discovery.dht.enabled);
+        cfg.enforce_launch_gate().unwrap();
+    }
+
+    #[test]
+    fn sharing_global_limits_are_bounded_and_keep_defaults() {
+        let cfg = load("").unwrap();
+        assert_eq!(cfg.sharing.global_max_connections, 128);
+        assert_eq!(cfg.sharing.global_connection_rate_per_sec, 64);
+
+        let cfg = load(
+            r#"
+[sharing]
+global_max_connections = 0
+global_connection_rate_per_sec = 0
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sharing.global_max_connections, 1);
+        assert_eq!(cfg.sharing.global_connection_rate_per_sec, 1);
+
+        let cfg = load(
+            r#"
+[sharing]
+global_max_connections = 999999
+global_connection_rate_per_sec = 99999999
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sharing.global_max_connections, 4096);
+        assert_eq!(cfg.sharing.global_connection_rate_per_sec, 65_536);
+    }
+
+    #[test]
+    fn default_exposure_is_loopback_http_with_proxy_contract_for_non_loopback_sharing() {
+        let cfg = load("").unwrap();
+        assert!(cfg.server.bind_is_loopback());
+        assert!(!cfg.sharing.enabled);
+        assert!(!cfg.sharing.listen_is_loopback());
+        assert!(cfg.sharing.requires_reverse_proxy_or_firewall());
+
+        let cfg = load(
+            r#"
+[sharing]
+listen = "127.0.0.1:6881"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.sharing.listen_is_loopback());
+        assert!(!cfg.sharing.requires_reverse_proxy_or_firewall());
+
+        let cfg = load(
+            r#"
+[sharing]
+listen = "127.0.0.1:6881"
+mode = "wide"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.sharing.requires_reverse_proxy_or_firewall());
     }
 }

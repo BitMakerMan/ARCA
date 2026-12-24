@@ -106,6 +106,22 @@ fn limits() -> RuntimeLimits {
     }
 }
 
+#[test]
+fn runtime_global_limits_are_wired_from_limits() {
+    let runtime = SharingRuntime::new(RuntimeLimits {
+        global_max_connections: 9,
+        global_connection_rate_per_sec: 5,
+        ..limits()
+    });
+    let snapshot = runtime.global_limits();
+    assert_eq!(snapshot.active_connections, 0);
+    assert_eq!(snapshot.max_connections, 9);
+    assert_eq!(snapshot.connection_rate_per_sec, 5);
+    assert_eq!(snapshot.connection_attempts, 0);
+    assert_eq!(snapshot.rejected_concurrency, 0);
+    assert_eq!(snapshot.rejected_rate, 0);
+}
+
 fn endpoint_source(addr: Option<std::net::SocketAddr>) -> Box<dyn EndpointSource> {
     match addr {
         Some(addr) => Box::new(StaticEndpoints::new(vec![Endpoint::new(

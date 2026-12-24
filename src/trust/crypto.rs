@@ -2,12 +2,14 @@ use crate::trust::canonical_json::{to_canonical_bytes, JsonValue};
 use crate::trust::TrustError;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use rsa::pkcs8::spki::DecodePublicKey;
-use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
+use rsa::pkcs8::{
+    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding,
+};
 use rsa::pss::{Signature, SigningKey as PssSigningKey, VerifyingKey as PssVerifyingKey};
-use rsa::signature::{RandomizedSigner, SignatureEncoding, Verifier};
+use rsa::sha2::Sha256 as PssSha256;
+use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey as RsaPublicKey};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::Path;
@@ -74,7 +76,7 @@ impl PublicKey {
     }
 
     fn from_rsa_public(inner: RsaPublicKey) -> Result<Self, TrustError> {
-        let actual = inner.n().bits();
+        let actual = inner.n().bit_width() as usize;
         if actual != RSA_KEY_BITS {
             return Err(TrustError::InvalidKeySize {
                 expected: RSA_KEY_BITS,
@@ -122,7 +124,7 @@ impl PublicKey {
             TrustError::InvalidSignature("malformed RSA-PSS signature bytes".to_string())
         })?;
         let verifying_key =
-            PssVerifyingKey::<Sha256>::new_with_salt_len(self.inner.clone(), RSA_PSS_SALT_LEN);
+            PssVerifyingKey::<PssSha256>::new_with_salt_len(self.inner.clone(), RSA_PSS_SALT_LEN);
         let input = signing_input(domain, payload);
         verifying_key
             .verify(&input, &signature)
@@ -141,7 +143,7 @@ impl PublicKey {
 }
 
 pub struct SigningKey {
-    private: RsaPrivateKey,
+    private: PrivateKey,
     public: PublicKey,
 }
 
@@ -156,14 +158,14 @@ impl fmt::Debug for SigningKey {
 
 impl SigningKey {
     pub fn generate() -> Result<Self, TrustError> {
-        let mut rng = rand_core::OsRng;
-        let private = RsaPrivateKey::new(&mut rng, RSA_KEY_BITS)
+        let mut rng = getrandom::SysRng;
+        let private = PrivateKey::new(&mut rng, RSA_KEY_BITS)
             .map_err(|error| TrustError::Crypto(format!("key generation failed: {error}")))?;
         Self::from_private_key(private)
     }
 
     pub fn from_pkcs8_pem(pem: &str) -> Result<Self, TrustError> {
-        let private = RsaPrivateKey::from_pkcs8_pem(pem).map_err(|_| {
+        let private = PrivateKey::from_pkcs8_pem(pem).map_err(|_| {
             TrustError::InvalidKey("cannot parse PKCS#8 PEM private key".to_string())
         })?;
         Self::from_private_key(private)
@@ -174,15 +176,15 @@ impl SigningKey {
         Self::from_pkcs8_pem(&pem)
     }
 
-    fn from_private_key(private: RsaPrivateKey) -> Result<Self, TrustError> {
-        let actual = private.n().bits();
+    fn from_private_key(private: PrivateKey) -> Result<Self, TrustError> {
+        let actual = private.n().bit_width() as usize;
         if actual != RSA_KEY_BITS {
             return Err(TrustError::InvalidKeySize {
                 expected: RSA_KEY_BITS,
                 actual,
             });
         }
-        let public = PublicKey::from_rsa_public(RsaPublicKey::from(&private))?;
+        let public = PublicKey::from_rsa_public(private.to_public_key())?;
         Ok(Self { private, public })
     }
 
@@ -210,10 +212,9 @@ impl SigningKey {
     pub fn sign_bytes(&self, domain: SigningDomain, payload: &[u8]) -> Result<String, TrustError> {
         let input = signing_input(domain, payload);
         let signing_key =
-            PssSigningKey::<Sha256>::new_with_salt_len(self.private.clone(), RSA_PSS_SALT_LEN);
-        let mut rng = rand_core::OsRng;
+            PssSigningKey::<PssSha256>::new_with_salt_len(self.private.clone(), RSA_PSS_SALT_LEN);
         let signature: Signature = signing_key
-            .try_sign_with_rng(&mut rng, &input)
+            .try_sign(&input)
             .map_err(|error| TrustError::Crypto(format!("signing failed: {error}")))?;
         Ok(BASE64.encode(signature.to_bytes()))
     }
@@ -447,8 +448,8 @@ mod tests {
             PublicKey::from_spki_der(b"not der"),
             Err(TrustError::InvalidKey(_))
         ));
-        let mut rng = rand_core::OsRng;
-        let small = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let mut rng = getrandom::SysRng;
+        let small = PrivateKey::new(&mut rng, 2048).unwrap();
         let pem = small.to_pkcs8_pem(LineEnding::LF).unwrap();
         assert!(matches!(
             SigningKey::from_pkcs8_pem(&pem),

@@ -1,3 +1,4 @@
+use super::global::{GlobalConnectionGate, GlobalConnectionPermit};
 use super::stats::{EndpointDetail, PeerDetail, RuntimeStats, SessionProgress};
 use super::{
     EndpointSource, SessionOutcome, ShareMode, CONTROL_CANCEL, CONTROL_PAUSE, CONTROL_STOP,
@@ -124,6 +125,7 @@ pub(crate) struct DriverSetup {
     pub stats: Arc<RuntimeStats>,
     pub progress: Arc<SessionProgress>,
     pub reachability: Option<Arc<ReachabilityHandle>>,
+    pub global_gate: Arc<GlobalConnectionGate>,
 }
 
 enum PeerEvent {
@@ -134,6 +136,7 @@ enum PeerEvent {
 struct PeerTask {
     tx: mpsc::Sender<Message>,
     handle: JoinHandle<()>,
+    _global_permit: GlobalConnectionPermit,
 }
 
 impl Drop for PeerTask {
@@ -261,6 +264,7 @@ pub(crate) async fn run(
         stats,
         progress,
         reachability,
+        global_gate,
     } = setup;
 
     if let Some(reachability) = &reachability {
@@ -285,6 +289,7 @@ pub(crate) async fn run(
                 swarm_key,
                 local_peer_id,
                 transport,
+                global_gate.clone(),
                 accept_tx,
             )))
         }
@@ -343,6 +348,7 @@ pub(crate) async fn run(
             &stats,
             &control,
             &notify,
+            &global_gate,
         )
         .await
         {
@@ -407,7 +413,7 @@ pub(crate) async fn run(
                 update_progress(&session, &progress, "running");
             }
             accepted = accept_rx.recv(), if accept_enabled => {
-                if let Some((connection, addr)) = accepted {
+                if let Some((connection, addr, global_permit)) = accepted {
                     adopt_inbound(
                         &mut session,
                         connection,
@@ -418,6 +424,7 @@ pub(crate) async fn run(
                         upload_limiter.clone(),
                         Instant::now(),
                         &stats,
+                        global_permit,
                     )
                     .await;
                     update_progress(&session, &progress, "running");
@@ -632,15 +639,23 @@ async fn accept_loop(
     swarm_key: [u8; 20],
     local_peer_id: [u8; 20],
     transport: TransportConfig,
-    tx: mpsc::Sender<(Connection, SocketAddr)>,
+    global_gate: Arc<GlobalConnectionGate>,
+    tx: mpsc::Sender<(Connection, SocketAddr, GlobalConnectionPermit)>,
 ) {
     loop {
         match listeners
             .accept(&[swarm_key], local_peer_id, &transport)
             .await
         {
-            Ok((connection, addr)) => {
-                if tx.send((connection, addr)).await.is_err() {
+            Ok((mut connection, addr)) => {
+                let permit = match global_gate.try_acquire(Instant::now()) {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        connection.close().await;
+                        continue;
+                    }
+                };
+                if tx.send((connection, addr, permit)).await.is_err() {
                     break;
                 }
             }
@@ -662,6 +677,7 @@ async fn connect_pending(
     stats: &Arc<RuntimeStats>,
     control: &AtomicU8,
     notify: &Notify,
+    global_gate: &Arc<GlobalConnectionGate>,
 ) -> bool {
     let capacity = session.config().max_peers.min(max_connections.max(1));
     if peers.len() >= capacity {
@@ -676,6 +692,10 @@ async fn connect_pending(
         if connected.contains(&endpoint.addr) {
             continue;
         }
+        let global_permit = match global_gate.try_acquire(Instant::now()) {
+            Ok(permit) => permit,
+            Err(_) => break,
+        };
         let result = {
             let attempt = session.connect_peer(connector, endpoint.addr, local_peer_id, now);
             tokio::pin!(attempt);
@@ -700,9 +720,11 @@ async fn connect_pending(
                     event_tx,
                     upload_limiter.clone(),
                     stats,
+                    global_permit,
                 );
             }
             Err(_) => {
+                drop(global_permit);
                 stats.connect_failed();
                 continue;
             }
@@ -722,6 +744,7 @@ async fn adopt_inbound(
     upload_limiter: Option<Arc<RateLimiter>>,
     now: Instant,
     stats: &Arc<RuntimeStats>,
+    global_permit: GlobalConnectionPermit,
 ) {
     let capacity = session.config().max_peers.min(max_connections.max(1));
     if peers.len() >= capacity {
@@ -733,7 +756,15 @@ async fn adopt_inbound(
     match session.add_peer(now, addr, peer_key, supports_extensions) {
         Ok(peer) => {
             let connection = PeerConnection::from_connection(peer, addr, connection);
-            spawn_peer(session, connection, peers, event_tx, upload_limiter, stats);
+            spawn_peer(
+                session,
+                connection,
+                peers,
+                event_tx,
+                upload_limiter,
+                stats,
+                global_permit,
+            );
         }
         Err(_) => connection.close().await,
     }
@@ -746,6 +777,7 @@ fn spawn_peer(
     event_tx: &mpsc::Sender<PeerEvent>,
     upload_limiter: Option<Arc<RateLimiter>>,
     stats: &Arc<RuntimeStats>,
+    global_permit: GlobalConnectionPermit,
 ) {
     let peer = connection.peer();
     let (tx, rx) = mpsc::channel(64);
@@ -764,6 +796,7 @@ fn spawn_peer(
         PeerTask {
             tx: tx.clone(),
             handle,
+            _global_permit: global_permit,
         },
     );
     let messages = session.initial_messages(peer).unwrap_or_default();

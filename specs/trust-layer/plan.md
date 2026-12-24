@@ -164,26 +164,36 @@ is documented and tested offline.
 
 ## Session 005 — Launch gate, dependency advisory triage and exposure controls
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** close the operational security gaps that do not require trust artifacts to be deployed,
 while keeping untrusted-peer exposure closed.
 
-- [ ] Confirm and enforce the launch gate in config validation and start paths (D37): default
+- [x] Confirm and enforce the launch gate in config validation and start paths (D37): default
       sharing off, wide/public discovery blocked for untrusted peers until trust gates pass;
       explicit errors and docs.
-- [ ] Run `cargo audit`/RustSec (or document the tool cannot run offline), triage every finding into
+- [x] Run `cargo audit`/RustSec (or document the tool cannot run offline), triage every finding into
       fix or accepted risk with owner/rationale/evidence/expiry; update `deny.toml`/release notes
       and close `security/dependency-audit` where evidence supports it.
-- [ ] Implement the exposure/rate-limit posture (D38): add bounded in-process global
+- [x] Implement the exposure/rate-limit posture (D38): add bounded in-process global
       connection/rate limits for the sharing listener and document/test the mandatory
       reverse-proxy/firewall contract for any non-loopback/wide exposure; keep existing per-session
       limits.
-- [ ] Expose counts-only discovery observability on the admin plane: seed/DHT/PEX counts, failures,
+- [x] Expose counts-only discovery observability on the admin plane: seed/DHT/PEX counts, failures,
       timeouts, fallbacks, caps; fixed labels/series cap; no addresses/ids/hashes/secrets in metrics;
       tests for shape/redaction/cardinality.
-- [ ] Add negative tests proving startup remains inert and banned modes/peers cannot start while the
+- [x] Add negative tests proving startup remains inert and banned modes/peers cannot start while the
       gate is closed.
-- [ ] Update docs (`SHARING.md`, `DISCOVERY.md`, `SECURITY.md`, release notes) and
-      progress/plan/prompt/note.
+- [x] Update docs (`SHARING.md`, `DISCOVERY.md`, `CONFIGURATION.md`, `SECURITY.md`, release notes)
+      and progress/plan/prompt/note.
+
+**Notes:** Real `cargo-audit 0.23.0` scan (network available; tools installed under `/tmp/arca-tools`)
+fixed RUSTSEC-2023-0071 by upgrading `rsa` 0.9.10 -> 0.10.0; RUSTSEC-2026-0293 (ringbuf 0.4.8 via
+librqbit-utp 0.7.0) and RUSTSEC-2026-0543 (chrono unmaintained warning) are time-boxed accepted risks
+in `deny.toml` (owner/evidence/expiry 2027-03-24); `cargo deny --locked check` passes and
+`security/dependency-audit` is closed. Global bounds use additive
+`global_max_connections=128` and `global_connection_rate_per_sec=64`; discovery stats are wired
+through one manager-owned handle and exposed in status JSON plus 26 total OpenMetrics signals.
 
 **Exit:** launch gate is enforced and tested; dependency findings are triaged/fixed or accepted with
 expiry; exposure posture is explicit; discovery counters are observable without leaking data.

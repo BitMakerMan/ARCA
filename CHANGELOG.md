@@ -8,6 +8,39 @@ versioning.
 > binaries are no longer distributed. 0.7.0 is currently the only published
 > release.
 
+## Unreleased — trust-layer hardening (Sessions 001–005)
+
+### Security
+
+- **Launch gate hardened and tested**: default `sharing.enabled = false` and
+  `trust.mode = "local_only"`, inert startup, and config + runtime rejection of
+  wide/public DNS-seed/DHT discovery while the gate is closed; explicit
+  static/private LAN peers remain the pilot path. Negative tests cover inert
+  startup and blocked start/metadata paths.
+- **Global sharing bounds**: additive `sharing.global_max_connections` (default
+  `128`) and `sharing.global_connection_rate_per_sec` (default `64`) cap
+  concurrent connections and connection attempts/accepts across all sessions
+  and metadata downloads in the process; per-session limits stay intact.
+- **Exposure posture**: plain-HTTP/trusted-LAN remains the default; the
+  mandatory reverse-proxy/firewall contract for any non-loopback or wide
+  exposure is documented in `docs/SHARING.md` and `SECURITY.md`, with an
+  `exposure` summary in admin sharing status.
+- **Dependency advisory triage** (`cargo-audit 0.23.0`, RustSec advisory database
+  1691 advisories, 2026-12-24): RUSTSEC-2023-0071 in `rsa 0.9.10` is fixed by
+  upgrading to `rsa 0.10.0`; `RUSTSEC-2026-0293` (`ringbuf 0.4.8` via
+  `librqbit-utp 0.7.0`) and the unmaintained `chrono 0.4.46` warning remain
+  time-boxed accepted risks in `deny.toml` with owner/evidence/expiry
+  `2027-03-24`. `cargo deny --locked check` passes.
+
+### Added
+
+- **Counts-only discovery observability**: admin sharing status JSON now exposes
+  the shared cumulative `discovery` snapshot and `global_limits`;
+  `GET /api/admin/sharing/metrics` grew from 12 to 26 fixed, whitelisted
+  count-only signals covering discovery lookups/endpoints/failures/timeouts/
+  fallbacks/caps/PEX/announce/duration and global connection bounds. No peer
+  addresses, item ids, hashes or secrets; 100-series cap retained.
+
 ## 0.7.0 - 2026-12-24
 
 ### Added

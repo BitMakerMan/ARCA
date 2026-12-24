@@ -61,7 +61,17 @@ Arca is designed for a trusted local network and a single administrator.
 - Keep the default bind on `127.0.0.1:8080` unless you deliberately expose the
   server to a LAN.
 - When exposing Arca, set a runner token and a distinct admin token.
-- Terminate TLS in a reverse proxy. Arca itself speaks plain HTTP.
+- Terminate TLS in a reverse proxy. Arca itself speaks plain HTTP and has no
+  built-in TLS/proxy code. The default bind is loopback (`127.0.0.1:8080`).
+- **Exposure contract for sharing.** The sharing listener is off and unbound
+  until an explicit session starts; its default `0.0.0.0:6881` is non-loopback
+  and firewall-gated. Any non-loopback or wide exposure requires a
+  TLS-terminating/authenticating reverse proxy or firewall in front, a firewall
+  limited to the intended peer set, the admin plane kept on loopback or behind
+  an admin token, and `/api/admin/*` (including status JSON and metrics) never
+  exposed to untrusted networks. In-process global connection/rate bounds are
+  defense in depth, not a replacement for the proxy/firewall contract. See
+  `docs/SHARING.md#exposure-and-reverse-proxyfirewall-contract`.
 - Run the process as a dedicated user with read access to the volumes and write
   access only to the configuration directory.
 - On Linux, use the provided systemd unit. It runs as the unprivileged `arca`
@@ -80,14 +90,20 @@ Arca is designed for a trusted local network and a single administrator.
   are not yet cryptographically signed by a maintainer key.
 - **Peer-to-peer sharing is experimental.** Keep it off until further notice.
   It is opt-in and inert at startup: it binds no port and makes no network
-  request until an item is enabled and a session is started. The info hash is
-  the swarm capability; MSE/PE encryption is not peer authentication. Keep
-  discovery and wide-network reachability off unless you need them. Do not
-  share with untrusted peers until the Trust release gates pass.
+  request until config, the persisted switch, an item opt-in and a session are
+  all set. The info hash is the swarm capability; MSE/PE encryption is not peer
+  authentication. Keep discovery and wide-network reachability off unless you
+  need them. Do not share with untrusted peers until the Trust release gates
+  pass. Discovery counts are exposed counts-only through the admin plane
+  (status JSON and OpenMetrics) with fixed labels, a 100-series cap and no
+  peer addresses, item ids, info hashes or secrets.
 - **Trust policy and key lifecycle.** The additive `[trust]` section with
   default `mode = "local_only"` preserves legacy local/static pilot behavior
   while blocking wide/public discovery and rejecting `sharing.mode = "wide"`
-  unless explicit `trust.mode = "strict"` is configured. `lan_trusted` and
+  unless explicit `trust.mode = "strict"` is configured. The launch gate is
+  enforced in configuration validation and again in sharing start/metadata
+  paths; startup stays inert (no listener or discovery traffic) until config,
+  persisted-switch and item/session opt-ins. `lan_trusted` and
   `strict` require a valid RSA-4096 signature from a trusted, non-revoked,
   non-retired key in `config/trust-keys.toml` before seeding, completed swarm
   download publication, import/update, runner install and public serving.
@@ -130,13 +146,26 @@ No system can be guaranteed 100% secure. The current known residual risks are:
   reduce that surface but do not make it impossible.
 - The `?token=` form of the runner token can leak through browser history,
   proxy logs and copied links. Use the `Authorization` header for scripts.
-- `ringbuf 0.4.8` carries RUSTSEC-2026-0293. It is used through `librqbit-utp`
-  with `u8` elements, whose `Drop` cannot panic, so the vulnerable path is not
-  reachable here. `cargo-deny` records the exception and the reason.
-- `chrono 0.4.46` is unmaintained (RUSTSEC-2026-0543). There is no fixed release;
-  the dependency predates the sharing stack and is tracked for migration.
-- Rate limiting and resource-exhaustion protection are not global. A trusted-LAN
-  deployment is assumed; do not expose Arca directly to the Internet.
+- Dependency advisory triage (RustSec/cargo-audit 0.23.0, 1691 advisories,
+  2026-12-24; `cargo deny --locked check` passes):
+  - RUSTSEC-2023-0071 (rsa 0.9.10 Marvin timing sidechannel) was **fixed** by
+    upgrading `rsa` to 0.10.0 and adapting the trust signing/verification code.
+  - `ringbuf 0.4.8` carries RUSTSEC-2026-0293 (double-free/use-after-free when a
+    consumed element's `Drop` panics). It is used through `librqbit-utp 0.7.0`
+    (the latest release, which requires `ringbuf ^0.4.7`) with `u8` elements,
+    whose `Drop` cannot panic, so the vulnerable path is not reachable here.
+    `deny.toml` records owner role, evidence and expiry `2027-03-24`; remove the
+    exception once a fixed `librqbit-utp` release is available.
+  - `chrono 0.4.46` is unmaintained (RUSTSEC-2026-0543) with no fixed upgrade;
+    the dependency predates the sharing stack and migration to jiff/time is
+    tracked separately. `deny.toml` records owner role, evidence and expiry
+    `2027-03-24`.
+- Sharing has process-wide in-process bounds (`global_max_connections` and
+  `global_connection_rate_per_sec`) across all sessions and metadata downloads,
+  in addition to per-session limits. The HTTP public/admin planes have no
+  process-wide request rate limiter: a trusted-LAN deployment is assumed; do
+  not expose Arca directly to the Internet and use the reverse-proxy/firewall
+  exposure contract for any non-loopback/wide deployment.
 - BitTorrent MSE/PE encryption obfuscates traffic but does not authenticate
   peers. The info hash acts as the swarm capability.
 - Release artifacts carry SHA-256 checksums but are not signed with a maintainer

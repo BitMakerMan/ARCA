@@ -1,6 +1,7 @@
 use crate::config::SharingConfig;
 use crate::discovery::dht::AnnounceInput;
 use crate::discovery::pipeline::LiveDiscovery;
+use crate::discovery::stats::DiscoveryStats;
 use crate::discovery::Endpoint;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -66,7 +67,14 @@ pub struct LiveEndpoints {
 
 impl LiveEndpoints {
     pub fn from_config(sharing: &SharingConfig) -> Result<Option<Self>> {
-        let discovery = match LiveDiscovery::from_config(sharing)? {
+        Self::from_config_with_stats(sharing, DiscoveryStats::default())
+    }
+
+    pub fn from_config_with_stats(
+        sharing: &SharingConfig,
+        stats: DiscoveryStats,
+    ) -> Result<Option<Self>> {
+        let discovery = match LiveDiscovery::from_config_with_stats(sharing, stats)? {
             Some(discovery) => discovery,
             None => return Ok(None),
         };

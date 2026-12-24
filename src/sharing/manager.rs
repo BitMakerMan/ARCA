@@ -1,5 +1,6 @@
 use crate::archive::{FileEntry, Lock, Manifest, ManifestItem};
 use crate::config::{Config, VolumeConfig};
+use crate::discovery::stats::{DiscoveryStats, DiscoveryStatsSnapshot};
 use crate::discovery::{Endpoint, Source};
 use crate::metainfo::{lock_status, normalize_path, MetainfoStats, MetainfoStatus};
 use crate::sharing::metadata::{
@@ -13,9 +14,9 @@ use crate::sharing::reachability::{
     SystemMappingBuilder,
 };
 use crate::sharing::runtime::{
-    CombinedEndpoints, LiveEndpoints, ProvisionalSessionRequest, RuntimeLimits,
-    RuntimeStatsSnapshot, SessionHandle, SessionOutcome, SessionProgressSnapshot, SessionRequest,
-    ShareMode, SharingRuntime, StaticEndpoints,
+    CombinedEndpoints, GlobalLimitStatsSnapshot, LiveEndpoints, ProvisionalSessionRequest,
+    RuntimeLimits, RuntimeStatsSnapshot, SessionHandle, SessionOutcome, SessionProgressSnapshot,
+    SessionRequest, ShareMode, SharingRuntime, StaticEndpoints,
 };
 use crate::sharing::session::SessionConfig;
 use crate::sharing::state::{ItemMode, SharingState};
@@ -77,6 +78,17 @@ pub struct SharingStatus {
     pub stats: RuntimeStatsSnapshot,
     pub metadata: MetadataStatsSnapshot,
     pub reachability: ReachabilityReport,
+    pub discovery: DiscoveryStatsSnapshot,
+    pub global_limits: GlobalLimitStatsSnapshot,
+    pub exposure: ExposureReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExposureReport {
+    pub listen_loopback: bool,
+    pub reverse_proxy_or_firewall_required: bool,
+    pub wide: bool,
+    pub reachability_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +135,7 @@ pub struct SharingManager {
     /// target during the fetch window.
     pending_downloads: Mutex<HashMap<String, String>>,
     metadata_stats: MetadataStats,
+    discovery_stats: DiscoveryStats,
     reachability_policy: ReachabilityPolicy,
     reachability_builder: Arc<dyn MappingBuilder>,
     reachability_stats: Arc<ReachabilityStats>,
@@ -178,6 +191,7 @@ impl SharingManager {
             handles: Mutex::new(HashMap::new()),
             pending_downloads: Mutex::new(HashMap::new()),
             metadata_stats: MetadataStats::new(),
+            discovery_stats: DiscoveryStats::default(),
             reachability_policy,
             reachability_builder,
             reachability_stats: Arc::new(ReachabilityStats::default()),
@@ -203,6 +217,7 @@ impl SharingManager {
                     handles: Mutex::new(HashMap::new()),
                     pending_downloads: Mutex::new(HashMap::new()),
                     metadata_stats: MetadataStats::new(),
+                    discovery_stats: DiscoveryStats::default(),
                     reachability_policy,
                     reachability_builder: Arc::new(SystemMappingBuilder::default()),
                     reachability_stats: Arc::new(ReachabilityStats::default()),
@@ -353,6 +368,17 @@ impl SharingManager {
             stats: self.runtime.stats(),
             metadata: self.metadata_stats.snapshot(),
             reachability,
+            discovery: self.discovery_stats.snapshot(),
+            global_limits: self.runtime.global_limits(),
+            exposure: ExposureReport {
+                listen_loopback: self.config.sharing.listen_is_loopback(),
+                reverse_proxy_or_firewall_required: self
+                    .config
+                    .sharing
+                    .requires_reverse_proxy_or_firewall(),
+                wide: self.wide(),
+                reachability_enabled: self.reachability_policy.enabled,
+            },
         }
     }
 
@@ -636,6 +662,7 @@ impl SharingManager {
 
     async fn start_one(&self, id: &str, state: &SharingState) -> Result<(String, Vec<String>)> {
         self.require_master()?;
+        self.config.enforce_runtime_launch_gate()?;
         let item = state
             .item(id)
             .ok_or_else(|| anyhow!("item {id} is not in the sharing state"))?;
@@ -669,11 +696,6 @@ impl SharingManager {
             }
         }
 
-        if self.wide() && !self.config.trust.mode.trim().eq_ignore_ascii_case("strict") {
-            anyhow::bail!(
-                "launch gate: wide sharing requires explicit trust.mode = strict while untrusted-peer sharing is gated"
-            );
-        }
         let manifest_item = Manifest::load(&volume.root)
             .ok()
             .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == id));
@@ -803,6 +825,7 @@ impl SharingManager {
         target: &str,
     ) -> Result<MetadataDownloadReport> {
         self.require_master()?;
+        self.config.enforce_runtime_launch_gate()?;
         let info_hash = parse_info_hash(input)?;
         let id = id.trim();
         if id.is_empty() {
@@ -994,6 +1017,7 @@ impl SharingManager {
 
     fn endpoints(&self) -> Result<Box<dyn crate::sharing::runtime::EndpointSource>> {
         self.require_master()?;
+        self.config.enforce_runtime_launch_gate()?;
         let mut static_peers = Vec::new();
         for peer in &self.config.sharing.peers {
             let addr = peer
@@ -1002,7 +1026,10 @@ impl SharingManager {
             static_peers.push(Endpoint::new(addr, Source::Static));
         }
         let live = if self.trust_gate_open() {
-            LiveEndpoints::from_config(&self.config.sharing)?
+            LiveEndpoints::from_config_with_stats(
+                &self.config.sharing,
+                self.discovery_stats.clone(),
+            )?
         } else {
             None
         };
@@ -1210,6 +1237,8 @@ fn limits_from_config(config: &Config) -> RuntimeLimits {
         max_sessions: sharing.max_sessions,
         max_connections: sharing.max_connections,
         upload_slots: sharing.upload_slots,
+        global_max_connections: sharing.global_max_connections,
+        global_connection_rate_per_sec: sharing.global_connection_rate_per_sec,
         download_rate_bytes: sharing.download_rate_bytes,
         upload_rate_bytes: sharing.upload_rate_bytes,
         ..RuntimeLimits::default()
@@ -2280,6 +2309,103 @@ mod tests {
         assert_eq!(status.reachability.stats.sessions_started, 0);
         assert_eq!(status.reachability.mapping.add_succeeded, 0);
         assert!(manager.runtime().is_opted_in("demo"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn startup_with_enabled_sharing_binds_no_listener_and_runs_no_discovery() {
+        let root = temp_dir("inert-listener");
+        let mut config = config(&root);
+        config.sharing.global_max_connections = 7;
+        config.sharing.global_connection_rate_per_sec = 3;
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = probe.local_addr().unwrap();
+        drop(probe);
+        config.sharing.listen = listen.to_string();
+        let manager = SharingManager::new(Arc::new(config)).unwrap();
+        let status = manager.status();
+        assert!(status.config_enabled);
+        assert!(!status.master_enabled);
+        assert!(status.sessions.is_empty());
+        assert_eq!(
+            status.discovery,
+            crate::discovery::stats::DiscoveryStatsSnapshot::default()
+        );
+        assert_eq!(status.global_limits.active_connections, 0);
+        assert_eq!(status.global_limits.max_connections, 7);
+        assert_eq!(status.global_limits.connection_rate_per_sec, 3);
+        assert_eq!(status.global_limits.connection_attempts, 0);
+        assert!(status.exposure.listen_loopback);
+        assert!(!status.exposure.reverse_proxy_or_firewall_required);
+        let rebound = TcpListener::bind(listen).await;
+        assert!(
+            rebound.is_ok(),
+            "sharing must not bind its listener during manager construction"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn launch_gate_runtime_rejects_public_discovery_while_local_only() {
+        for case in ["dns", "dht"] {
+            let root = temp_dir(&format!("launch-gate-{case}"));
+            let mut config = config(&root);
+            config.sharing.mode = "lan".to_string();
+            config.trust.mode = "local_only".to_string();
+            if case == "dns" {
+                config.sharing.discovery.dns_seed.enabled = true;
+                config.sharing.discovery.dns_seed.host = "seed.example".to_string();
+            } else {
+                config.sharing.discovery.dht.enabled = true;
+            }
+            let manager = SharingManager::new(Arc::new(config)).unwrap();
+            master_on(&manager);
+            let err = manager
+                .download_metadata(VALID_HASH, "demo", "01_modelli/demo")
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("launch gate"), "{case}: {err}");
+            if case == "dns" {
+                assert!(err.contains("DNS seed"), "{case}: {err}");
+            } else {
+                assert!(err.contains("DHT"), "{case}: {err}");
+            }
+
+            manager.enable("demo", ItemMode::Download, false).unwrap();
+            let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+            assert!(!results[0].started, "{case}");
+            assert!(
+                results[0].error.contains("launch gate"),
+                "{}",
+                results[0].error
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_discovery_stats_are_shared_accumulated_and_serialized() {
+        let root = temp_dir("discovery-stats");
+        let mut config = config(&root);
+        config.trust.mode = "lan_trusted".to_string();
+        config.sharing.discovery.pex.enabled = false;
+        let manager = SharingManager::new(Arc::new(config)).unwrap();
+        master_on(&manager);
+        let before = manager.status();
+        assert_eq!(before.discovery.lookups, 0);
+        let source = manager.endpoints().unwrap();
+        let found = source.endpoints(&[7u8; 20]).await.unwrap();
+        assert!(found.is_empty());
+        let after = manager.status();
+        assert_eq!(after.discovery.lookups, 1);
+        assert_eq!(after.global_limits.connection_attempts, 0);
+        let json = serde_json::to_value(&after).unwrap();
+        assert_eq!(json["discovery"]["lookups"], 1);
+        assert_eq!(json["global_limits"]["max_connections"], 128);
+        assert_eq!(json["global_limits"]["connection_rate_per_sec"], 64);
+        assert_eq!(json["exposure"]["wide"], false);
+        assert_eq!(json["exposure"]["reachability_enabled"], false);
         let _ = std::fs::remove_dir_all(&root);
     }
 

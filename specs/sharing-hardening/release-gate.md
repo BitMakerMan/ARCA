@@ -16,7 +16,7 @@ the end of Session 006. It does not replace the per-session notes.
 | Interop | **Pass (required cells)** | Pinned 16/16 matrix; optional client-forced encryption observation is out-of-matrix |
 | Soak/scale | **Pass with accepted risk** | Full 30-minute D18 run inside ceilings; request-queue depth is not exported |
 | Crash/restart | **Pass** | Six D19 kill points 6/6; two recovery defects fixed |
-| Security | **Pass with accepted risk** | Path/amplification/malformed-input review and fuzz coverage; dependency advisory scan not executed |
+| Security | **Pass with time-boxed advisories** | Path/amplification/malformed-input review, fuzz coverage and a real RustSec scan (trust-layer S005, 2026-12-24) with triaged findings |
 | Observability | **Pass with accepted limitation** | Fixed 12-signal OpenMetrics renderer with cap/redaction tests; status JSON retains ids/endpoints |
 | Docs/release | **Pass on Linux; Windows CI unobserved** | Docs, changelog, release notes, gate report, bounded workflow layout |
 
@@ -104,7 +104,7 @@ Evidence: [SESSION-005](sessions/SESSION-005.md), `tools/crash/`,
 
 ## 5. Security
 
-**Result: pass with the accepted risk `security/dependency-audit`.**
+**Result: pass with time-boxed dependency advisory exceptions.**
 
 Reviewed within this hardening scope:
 
@@ -124,13 +124,20 @@ Reviewed within this hardening scope:
 - **MSE/PE semantics:** documented as obfuscation, not authentication or
   anonymity; `require` fails closed and never downgrades to plaintext.
 
-Honest limitation: no RustSec advisory scan was executed because `cargo audit`
-is not installed in this environment. Cargo resolves exact versions from
-`Cargo.lock`, but that is not a vulnerability scan. This is recorded as an
-accepted risk below, not claimed as a pass.
+Dependency advisory triage (closed 2026-12-24 in trust-layer Session 005):
+`cargo-audit 0.23.0` scanned `Cargo.lock` against the RustSec advisory database
+(1691 advisories loaded) and reported two vulnerabilities and one warning.
+RUSTSEC-2023-0071 (rsa 0.9.10 Marvin Attack) was fixed by upgrading `rsa` to
+0.10.0 and adapting `src/trust/crypto.rs`. `RUSTSEC-2026-0293` (ringbuf 0.4.8
+via `librqbit-utp` 0.7.0, the latest release, with `u8` elements whose `Drop`
+cannot panic) and `RUSTSEC-2026-0543` (chrono 0.4.46 unmaintained warning, no
+fixed upgrade) remain time-boxed accepted risks in `deny.toml` with owner role,
+evidence and expiry `2027-03-24`. Re-scan after the upgrade reports only
+ringbuf (vulnerability) and chrono (warning); `/tmp/arca-tools/bin/cargo-deny
+--locked check` passes advisories, bans, licences and sources.
 
 Evidence: [SESSION-002](sessions/SESSION-002.md), [SESSION-005](sessions/SESSION-005.md),
-`docs/SHARING.md`, `Cargo.lock`.
+`deny.toml`, `Cargo.lock`, trust-layer `sessions/SESSION-005.md`.
 
 ## 6. Observability
 
@@ -151,6 +158,11 @@ Evidence: [SESSION-002](sessions/SESSION-002.md), [SESSION-005](sessions/SESSION
 - Unit tests assert exactly 12 families, bounded label values, a hard series
   cap, OpenMetrics shape, numeric values taken from the snapshots, and no
   ids/addresses/content in the output.
+- Trust-layer Session 005 (2026-12-24) extended the same renderer to **26 fixed
+  count-only signals** by adding discovery counters and global connection
+  limits, keeping fixed label whitelists, the 100-series cap and redaction
+  tests; see `specs/trust-layer/sessions/SESSION-005.md` and
+  `docs/SHARING.md#admin-openmetrics-endpoint`.
 - The existing `/api/admin/sharing/status` JSON is unchanged. It retains item
   and session ids plus optional external reachability endpoint addresses for
   operator display; it never includes file contents or secrets. That is the
@@ -185,13 +197,16 @@ Evidence: `src/admin.rs` (`render_sharing_metrics`, `metrics_tests`),
 | Gate | Owner role | Rationale | Evidence | Expiry |
 |---|---|---|---|---|
 | soak/request-queue-depth | release engineering | The foreground CLI does not export live per-session request-queue depth. Request pressure is bounded at the synthetic peer (≤8 in flight) and the full run stayed bounded in memory/CPU/FDs. | [soak summary](../../tools/soak/results/soak-20261218T004649Z.json), [timeseries](../../tools/soak/results/soak-20261218T004649Z.timeseries.json) | 2026-03-18 |
-| security/dependency-audit | security review | No `cargo audit`/RustSec database is available in the offline environment, so no advisory scan was executed. Dependencies resolve from `Cargo.lock`; this is not a vulnerability scan. | `cargo audit` unavailable; [Cargo.lock](../../Cargo.lock) | 2026-03-18 |
 | release/windows-ci-observation | release engineering | The Linux local gates pass, but Windows CI and a Windows target/std were not available to observe. The CI matrix still defines the Windows leg; no green result is claimed here. | `.github/workflows/ci.yml`, [SESSION-006](sessions/SESSION-006.md) | 2026-03-18 |
 | interop (optional/out-of-matrix) | interop review | qBittorrent with client-forced encryption stalled against Arca `require` in an exploratory run. It is not one of the 16 required cells; Arca's encryption mode is the required axis. Review only, not a required-cell waiver. | [SESSION-003](sessions/SESSION-003.md) | 2026-03-18 |
 
 The status JSON retaining ids and optional external endpoints is an accepted
 operator-plane limitation, not a metrics gate failure; it is documented in
 [docs/SHARING.md](../../docs/SHARING.md#admin-openmetrics-endpoint).
+
+`security/dependency-audit` is **closed** (2026-12-24, trust-layer Session 005):
+a real RustSec scan and `cargo deny --locked check` were executed and every
+finding was fixed or recorded with owner/evidence/expiry in `deny.toml`.
 
 ## Finding triage
 
@@ -203,7 +218,10 @@ operator-plane limitation, not a metrics gate failure; it is documented in
 | Foreground shutdown did not wait for reachability cleanup | Session 005 crash matrix | **Fixed** — `stop_and_wait` + SIGTERM handling; regression test |
 | No live per-session request-queue depth export | Session 004 soak | **Accepted risk** — `soak/request-queue-depth` |
 | qBittorrent client-forced encryption stall | Session 003 exploratory | **Out-of-matrix / optional** — not a required cell, review 2026-03-18 |
-| Dependency advisory scan not executed | Session 006 security review | **Accepted risk** — `security/dependency-audit` |
+| Dependency advisory scan not executed | Session 006 security review | **Closed** — real scan in trust-layer S005 |
+| rsa Marvin Attack | RustSec RUSTSEC-2023-0071 | **Fixed** — upgraded `rsa` 0.9.10 to 0.10.0 |
+| ringbuf Drop-panic double free | RustSec RUSTSEC-2026-0293 | **Accepted risk** — unreachable `u8` path via `librqbit-utp` 0.7.0; `deny.toml`, expires 2027-03-24 |
+| chrono unmaintained | RustSec RUSTSEC-2026-0543 | **Accepted warning** — no fixed release; `deny.toml`, expires 2027-03-24 |
 | Windows CI not observed in this environment | Session 006 release check | **Accepted risk** — `release/windows-ci-observation` |
 | Status JSON retains ids and optional external endpoints | Session 006 observability review | **Accepted operator-plane limitation** — metrics export is address-free |
 

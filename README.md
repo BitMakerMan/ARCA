@@ -576,7 +576,11 @@ The compatible routes and their exact behavior are documented in
 - **Runner and admin tokens are separate.** If both are enabled, admin requests
   need both credentials. See [docs/API.md](docs/API.md).
 - **Arca serves plain HTTP.** There is no built-in TLS. Do not expose it to the
-  Internet without a TLS-terminating reverse proxy and authentication.
+  Internet without a TLS-terminating reverse proxy and authentication. The HTTP
+  server defaults to loopback (`127.0.0.1:8080`); any non-loopback sharing or
+  wide exposure requires the reverse-proxy/firewall contract in
+  [docs/SHARING.md](docs/SHARING.md#exposure-and-reverse-proxyfirewall-contract),
+  with the admin plane kept off untrusted networks.
 - **Licenses still apply.** Model licenses, dataset terms, and gated-repository
   rules remain in force on a LAN. Arca does not bypass gating. Sharing blocks
   items marked non-redistributable, blocks gated/conditional/undeclared items
@@ -589,9 +593,12 @@ The compatible routes and their exact behavior are documented in
 - **The LLM cannot write the archive.** It produces proposals; code validates
   them and a human approves them.
 - **Sharing is opt-in and off by default.** Enabling it is a per-item operator
-  action; no listener or discovery traffic starts otherwise. Sharing with
-  untrusted peers is not supported until the Trust layer in
-  [RELEASE.md](RELEASE.md) is complete.
+  action; no listener or discovery traffic starts otherwise. The launch gate
+  stays closed under the default `trust.mode = "local_only"` (wide mode and
+  public DNS-seed/DHT discovery are rejected; static/private peers are the
+  pilot path). Sharing has process-wide connection/rate bounds and counts-only
+  discovery metrics on the admin plane. Sharing with untrusted peers is not
+  supported until the Trust layer in [RELEASE.md](RELEASE.md) is complete.
 
 ## Build from source
 

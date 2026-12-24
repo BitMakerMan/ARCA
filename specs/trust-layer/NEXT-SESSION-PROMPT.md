@@ -10,74 +10,75 @@ order:
 1. `specs/trust-layer/progress.md`
 2. `specs/trust-layer/README.md`
 3. `specs/trust-layer/context.md`
-4. `specs/trust-layer/target-architecture.md` sections 5, 6, 7, 8.1, 9 and 10
-5. `specs/trust-layer/plan.md` Session 005
-6. `specs/trust-layer/sessions/SESSION-004.md`
-7. Relevant source: `src/trust/*` (especially `policy.rs`, `lifecycle.rs`, `quarantine.rs`,
-   `enforce.rs`, `sidecar.rs`), `src/config.rs`, `src/sharing/manager.rs`,
-   `src/sharing/runtime/*`, `src/discovery/*`, `src/admin.rs`, `src/main.rs`, `src/server.rs`,
-   `docs/SHARING.md`, `docs/DISCOVERY.md`, `SECURITY.md`, `Cargo.toml`, `deny.toml`,
-   `specs/sharing-hardening/release-gate.md`
+4. `specs/trust-layer/target-architecture.md` sections 8.2, 8.3, 9, 10 and 12
+5. `specs/trust-layer/plan.md` Session 006
+6. `specs/trust-layer/sessions/SESSION-005.md`
+7. Relevant source: `src/sharing/runtime/provider.rs`, `src/sharing/runtime/driver.rs`,
+   `src/sharing/manager.rs`, `src/sharing/session/*`, `src/discovery/{dht,pipeline,stats}.rs`,
+   `src/config.rs`, `src/admin.rs`, `docs/DISCOVERY.md`, `docs/SHARING.md`,
+   `docs/CONFIGURATION.md`, `SECURITY.md`
 
-Then execute **Session 005 — Launch gate, dependency advisory triage and exposure controls**.
+Then execute **Session 006 — Bootstrap exposure: DHT announce and seed readiness**.
 
 ## Goal
 
-Close the operational security gaps that do not require trust artifacts to be deployed, while
-keeping untrusted-peer exposure closed: confirm/enforce the launch gate, triage dependency
-advisories, add bounded global exposure/rate-limit posture and expose counts-only discovery
-observability.
+Prepare wide/bootstrap exposure so it cannot run ahead of trust and verification, without
+implementing a production seed server: wire session-aware DHT announce inputs gated by
+shared + verified + mode-permitted + effective listener port, bound announce frequency, test every
+branch and counts/privacy, and document the seed operator readiness contract.
 
-## Existing S001–S004 primitives
+## Existing S001–S005 primitives
 
-- Content root, canonical JSON, RSA-4096/RSA-PSS-SHA-256 primitives, signed lock sidecars and
-  `.arcalink` verification (S001–S002).
-- `[trust]` config and versioned `config/trust-keys.toml` (`schema = 1`) with multiple overlapping
-  keys, optional strict RFC3339 `not_after` retirement, `[[revoked]] effective`, structured
-  reasons (`revoked_key`, `retired_key`, etc.), policy enforcement at seeding/swarm completion/
-  runner/import-update/serving, D34 visibility, quarantine/audit and explicit recovery (S003–S004).
-- Additive lifecycle commands `trust key list/add/revoke/retire`, key lifecycle/audit helpers,
-  admin trust lifecycle endpoints/status, and full tamper/replay/freshness/relocation/quarantine
-  tests (S004). No persisted cross-process checkpoint format; streaming verification uses a 64 KiB
-  buffer.
-- Basic launch gate: `sharing.mode = "wide"` requires explicit `trust.mode = "strict"`; public
-  DNS-seed/DHT discovery blocked under `local_only`; static/private LAN pilot path preserved.
+- Content root, canonical JSON, RSA-4096/RSA-PSS-SHA-256 primitives, signed lock sidecars,
+  `.arcalink`, trust policy (`local_only` default; `lan_trusted`/`strict`), verification before use,
+  quarantine/audit, key lifecycle/rotation/retirement/revocation and tamper matrix (S001–S004).
+- `rsa` upgraded to 0.10.0 in S005 (fixes RUSTSEC-2023-0071); remaining ringbuf/chrono advisories
+  are time-boxed in `deny.toml`; `security/dependency-audit` is closed.
+- Launch gate enforced in config validation and runtime start/metadata/endpoint paths; default
+  `sharing.enabled=false`, `trust.mode=local_only`, startup inert; wide requires strict; public
+  DNS-seed/DHT blocked under `local_only`; static/private LAN pilot preserved.
+- Process-wide global connection bounds in `src/sharing/runtime/global.rs`:
+  `sharing.global_max_connections` (default 128) and `sharing.global_connection_rate_per_sec`
+  (default 64), shared across sessions/metadata downloads; per-session limits remain.
+- Shared manager-owned `DiscoveryStats` exposed counts-only in admin status JSON (`discovery`,
+  `global_limits`, `exposure`) and 26 fixed OpenMetrics signals (`arca_sharing_*`) with whitelisted
+  labels/100-series cap.
+- The live provider still calls `AnnounceInput::lookup()` (`runtime/provider.rs`), so DHT announce is
+  not wired yet — this is the Session 006 gap.
 
 ## Tasks
 
-- Confirm and enforce the launch gate in config validation and start paths (D37): default sharing
-  off, wide/public discovery blocked for untrusted peers until trust gates pass, explicit errors and
-  docs.
-- Run `cargo audit`/RustSec (or document the tool cannot run offline), triage every finding into fix
-  or accepted risk with owner/rationale/evidence/expiry; update `deny.toml`/release notes and close
-  `security/dependency-audit` where evidence supports it.
-- Implement the exposure/rate-limit posture (D38): add bounded in-process global connection/rate
-  limits for the sharing listener and document/test the mandatory reverse-proxy/firewall contract
-  for any non-loopback/wide exposure; keep existing per-session limits.
-- Expose counts-only discovery observability on the admin plane: seed/DHT/PEX counts, failures,
-  timeouts, fallbacks, caps; fixed labels/series cap; no addresses/ids/hashes/secrets in metrics;
-  tests for shape/redaction/cardinality.
-- Add negative tests proving startup remains inert and banned modes/peers cannot start while the
-  gate is closed.
-- Update docs (`SHARING.md`, `DISCOVERY.md`, `SECURITY.md`, release notes) and
-  progress/plan/prompt/note.
+- Replace `AnnounceInput::lookup()` in the live provider with session-aware announce input:
+  shared + verified (trust) + mode-permitted + effective listener port.
+- Announce only from seed sessions for trusted/verified items; download-only lookups and startup
+  never announce; bound announce frequency and avoid announce-on-every-refresh hot loops.
+- Add tests for each gate branch (shared/unshared, verified/unverified, lan/wide, port zero,
+  trust denied) and for counts/log privacy.
+- Document the seed operator readiness contract per `peer-discovery` D20: authoritative DNS,
+  A/AAAA/TXT `v1`, TTL/refresh rotation, liveness removal, no swarm key/credentials/extra leakage,
+  private LAN seed pilot and failure fallback.
+- Confirm production seed server/crawler remains a separate future spec; no implementation here.
+- Update operator docs (`DISCOVERY.md`, `SHARING.md`, `CONFIGURATION.md`, `SECURITY.md` as needed)
+  and progress/plan/prompt/note.
 
 ## Constraints
 
+- Do not implement Session 007 (web UI trust UX, final release-gate assembly, `RELEASE.md` Ed25519
+  wording), a production seed server/crawler, tracker, relay/hole punching, v2/hybrid or anonymity
+  transport.
 - Do not change manifest schema 1 or lock schema 1 in a breaking way.
-- Do not enable untrusted-peer/wide sharing by default or weaken the launch gate.
-- Do not add DHT announce wiring/seed readiness (Session 006), UI/web/release-gate rewrites
-  (Session 007), seed server, tracker, relay/hole punching, v2/hybrid or anonymity transport.
+- Do not enable untrusted-peer/wide sharing by default or weaken the launch gate; keep `local_only`
+  default and static/private pilot behavior.
+- Do not add addresses, item ids, swarm keys/info hashes or secrets to logs/metrics; keep counts-only
+  labels fixed and the series cap.
 - Do not store private keys in archives, logs, metrics, config backups or git.
-- Keep old configs without `[trust]` loading with `local_only`; preserve existing tests and the
-  documented `require_for_*` default deviation unless intentionally changed and recorded.
 - Run `cargo fmt --all`, `cargo fmt --all -- --check`,
-  `cargo clippy --all-targets -- -D warnings` and `cargo test --all-targets` before declaring the
-  session done.
+  `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets` and, if available,
+  `cargo deny --locked check` before declaring the session done.
 - Do not commit unless the user asks; do not touch production or interrupt an active download.
 
 ## Exit
 
-Launch gate is enforced and tested; dependency findings are triaged/fixed or accepted with expiry;
-exposure posture is explicit; discovery counters are observable without leaking data; the session
-note records evidence, deviations, compatibility check and next task.
+DHT announce is gated by trust/verified/mode/port with tests; seed readiness contract is documented;
+bootstrap cannot expose untrusted/unverified items; no seed server added; the session note records
+evidence, deviations, compatibility check and next task.

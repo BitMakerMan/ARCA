@@ -1353,9 +1353,9 @@ mod tests {
             assert!(error.contains(expected), "{expected}: {error}");
         }
 
-        let mut rng = rand_core::OsRng;
-        let small = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let public = rsa::RsaPublicKey::from(&small);
+        let mut rng = getrandom::SysRng;
+        let small = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
+        let public = small.to_public_key();
         use rsa::pkcs8::EncodePublicKey as _;
         let small_der = public.to_public_key_der().unwrap();
         let small_b64 = BASE64.encode(small_der.as_bytes());

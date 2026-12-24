@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 004 done (2026-12-24); Sessions 005–007 pending
+**Status:** In progress — Session 005 done (2026-12-24); Sessions 006–007 pending
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -13,8 +13,8 @@
 | 002 | Signed lock sidecar, `.arcalink`, trust CLI | Done | Added atomic sidecar read/write, signed lock verification, `.arcalink` sign/verify, `arcad trust` CLI and additive `verify --hash` trust status; no policy modes or schema changes |
 | 003 | Trust policy, verification before use, quarantine | Done | Added `[trust]`/`trust-keys.toml`, structured policy evaluation, boundary enforcement (seeding, swarm completion, runner, import/update, serving), D34 visibility, quarantine/audit fallback, basic launch gate; old configs/tests remain compatible |
 | 004 | Key lifecycle, rotation/revocation, tamper matrix | Done | Added additive `not_after` retirement, key lifecycle CLI/admin/audit, `retired_key` policy reason, `.arcalink` policy checks, full tamper matrix, bounded streaming test and recovery/rotation runbook; no persisted checkpoint format (recorded deviation) |
-| 005 | Launch gate, dependency triage, exposure, discovery metrics | Not started | Can start after S001 contract confirmation; must close before untrusted exposure |
-| 006 | DHT announce wiring and seed readiness | Not started | Depends on S003 trust gating and S005 exposure controls |
+| 005 | Launch gate, dependency triage, exposure, discovery metrics | Done | Launch gate enforced/tested with inert-startup negatives; real cargo-audit scan triaged (rsa 0.10 fixes RUSTSEC-2023-0071; ringbuf/chrono time-boxed accepted in deny.toml); global connection/rate bounds; documented/tested exposure contract; 26 counts-only OpenMetrics signals + status JSON discovery/global/exposure views |
+| 006 | DHT announce wiring and seed readiness | Not started | S003 trust gating and S005 exposure controls/observability now ready |
 | 007 | Trust UX/admin/docs/release gate | Not started | Depends on all prior sessions |
 
 ## Baseline observations
@@ -52,6 +52,22 @@
 
 ## Session log
 
+- **Session 005 — Launch gate, dependency advisory triage and exposure controls (2026-12-24).** Confirmed
+  and enforced the launch gate in config validation and runtime start/metadata/endpoint paths (`wide`
+  requires strict; public DNS-seed/DHT blocked under `local_only`; static/private peers preserved) and
+  added inert-startup/blocked-path negative tests. Ran a real `cargo-audit` 0.23.0 RustSec scan (DB
+  1691 advisories): fixed RUSTSEC-2023-0071 by upgrading `rsa` 0.9.10 to 0.10.0 (adapted crypto
+  primitives; PKCS#8/SPKI/key IDs/signatures remain compatible), accepted RUSTSEC-2026-0293
+  (`ringbuf 0.4.8` via `librqbit-utp 0.7.0`, unreachable `u8` Drop path) and unmaintained-warning
+  RUSTSEC-2026-0543 (`chrono 0.4.46`) in `deny.toml` with owner/evidence/expiry `2027-03-24`;
+  `cargo deny --locked check` passes and the `security/dependency-audit` accepted risk is closed in
+  `specs/sharing-hardening/release-gate.md`. Added process-wide `global_max_connections` (default 128)
+  and `global_connection_rate_per_sec` (default 64) limits shared across sessions/metadata downloads via
+  RAII permits and deterministic gate tests, plus the documented/tested plain-HTTP trusted-LAN
+  reverse-proxy/firewall exposure contract. Wired one shared `DiscoveryStats` through live discovery
+  into admin status JSON (`discovery`, `global_limits`, `exposure`) and extended OpenMetrics from 12 to
+  26 fixed count-only signals with whitelisted labels/100-series cap and redaction/saturation tests. No
+  Session 006/007 work, schema change or commit. See `sessions/SESSION-005.md`.
 - **Session 004 — Key lifecycle, rotation, revocation and tamper matrix (2026-12-24).** Added
   `src/trust/lifecycle.rs` atomic public-only keys-file mutations (`add/list/revoke/retire`) with
   strict validation and preservation/rejection of invalid content; optional strict RFC3339
@@ -139,6 +155,8 @@
 | Q19 | Trusted key material in keys file | D33, `target-architecture.md` §3 | Resolved — `[[keys]]` carries base64 SPKI DER `public_key`; loader requires RSA-4096 and validates `key_id` matches SHA-256(SPKI DER), fail-closed |
 | Q20 | Planned retirement vs revocation | S004, `target-architecture.md` §3/§6 | Resolved — additive optional `not_after` (strict RFC3339) on `[[keys]]` reports `scheduled_retirement`/`retired` and fails with `retired_key`; `[[revoked]] effective` remains revocation (`scheduled_revocation`/`revoked_key`) |
 | Q21 | Large-item checkpoint format | S004, `docs/CONFIGURATION.md` | Resolved — no persisted cross-process checkpoint format (SHA-256 midstate not serialized; untrusted checkpoint could bypass verification); bounded 64 KiB streaming and item-level restartable verification documented/tested |
+| Q22 | Global sharing connection/rate bounds | S005, `src/sharing/runtime/global.rs`, `docs/CONFIGURATION.md` | Resolved — process-wide gate shared by all sessions/metadata downloads: `global_max_connections=128` (1..=4096) and `global_connection_rate_per_sec=64` (1..=65536) over a deterministic one-second attempt/accept window; RAII permits; per-session limits remain |
+| Q23 | Dependency advisory triage | S005, `deny.toml`, `specs/sharing-hardening/release-gate.md` | Resolved — real cargo-audit 0.23.0 scan; RUSTSEC-2023-0071 fixed by `rsa 0.10.0`; RUSTSEC-2026-0293 (ringbuf) and RUSTSEC-2026-0543 (chrono warning) time-boxed accepted risks with owner/evidence/expiry `2027-03-24`; `security/dependency-audit` closed |
 
 ## Blockers
 
@@ -163,10 +181,15 @@
   cross-process checkpoint format (bounded 64 KiB streaming + item-level restartable verification
   documented instead); keys-file lifecycle rewrites are atomic canonical TOML preserving records
   but not comments/formatting.
+- Session 005 completed with no blocker. The environment had network access, so `cargo-audit`
+  and `cargo-deny` were installed under `/tmp/arca-tools` and run; RUSTSEC-2023-0071 was fixed by
+  moving to `rsa 0.10.0`, and remaining ringbuf/chrono findings are recorded with expiry in
+  `deny.toml`. Global limits use a fixed one-second window (documented) and cover inbound accepts
+  plus outbound connect attempts; discovery duration is exported as integer microseconds.
 - Later gates depend on them:
   - Trust release gate (`RELEASE.md` Phase 2): required before untrusted-peer sharing.
-  - `security/dependency-audit`: needs `cargo audit`/RustSec or a recorded environment limitation and
-    triage.
+  - `security/dependency-audit`: closed 2026-12-24 by Session 005 with real scan evidence;
+    ringbuf/chrono remain time-boxed `deny.toml` exceptions expiring 2027-03-24.
   - Windows CI observation remains an accepted risk until CI is observed.
 - No production seed server implementation exists; it remains a separate future spec per
   `specs/peer-discovery` D20. Session 006 covers only announce gating and seed readiness contract.
@@ -216,3 +239,24 @@
     RSA-4096 test keys.
   - Focused development run: `cargo test --lib trust::` → 71 passed, 0 failed (8.19 s).
   - Session note: `sessions/SESSION-004.md`.
+- **Session 005 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 765 passed, 0 failed, 0 ignored
+    (28.15 s); main unittests 768 passed, 0 failed, 0 ignored (47.89 s); offline.
+  - `cargo install cargo-audit --locked --root /tmp/arca-tools` → success (exit 0;
+    cargo-audit 0.23.0 installed outside the repo).
+  - `/tmp/arca-tools/bin/cargo-audit audit --file Cargo.lock` before upgrade → exit 1:
+    2 vulnerabilities (RUSTSEC-2026-0293 ringbuf 0.4.8, RUSTSEC-2023-0071 rsa 0.9.10) and
+    1 warning (RUSTSEC-2026-0543 chrono 0.4.46 unmaintained); RustSec DB 1691 advisories.
+  - `/tmp/arca-tools/bin/cargo-audit audit --file Cargo.lock` after `rsa 0.10.0` (final) → exit 1:
+    1 vulnerability (RUSTSEC-2026-0293 ringbuf 0.4.8) and 1 warning (RUSTSEC-2026-0543
+    chrono 0.4.46) scanning 350 crate dependencies; rsa advisory cleared.
+  - `cargo tree -i ringbuf` → `ringbuf v0.4.8 -> librqbit-utp v0.7.0 -> arcad`;
+    `cargo tree -i chrono` → `arcad` + `librqbit-dht v9.1.0`.
+  - `cargo install cargo-deny --locked --root /tmp/arca-tools` → success (exit 0;
+    cargo-deny 0.22.3).
+  - `/tmp/arca-tools/bin/cargo-deny --locked check` → success (exit 0;
+    `advisories ok, bans ok, licenses ok, sources ok`).
+  - Session note: `sessions/SESSION-005.md`.

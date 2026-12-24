@@ -181,10 +181,18 @@ pub struct LiveDiscovery {
 
 impl LiveDiscovery {
     pub fn from_config(sharing: &SharingConfig) -> Result<Option<Self>> {
+        Self::from_config_with_stats(sharing, DiscoveryStats::default())
+    }
+
+    /// Build live discovery using the process-wide stats handle owned by the
+    /// sharing manager, so per-session lookups accumulate into one snapshot.
+    pub fn from_config_with_stats(
+        sharing: &SharingConfig,
+        stats: DiscoveryStats,
+    ) -> Result<Option<Self>> {
         if !sharing.enabled {
             return Ok(None);
         }
-        let stats = DiscoveryStats::default();
         let seed = HickorySeedResolver::from_config(&sharing.discovery.dns_seed)?;
         let pipeline = DiscoveryPipeline::new(
             seed,

@@ -103,8 +103,20 @@ deadline.
 ## Read the counters
 
 The discovery module exposes `DiscoveryStats`, with a copyable
-`DiscoveryStats::snapshot()`, to a future admin plane. The counters are
-process-wide and cumulative:
+`DiscoveryStats::snapshot()`. The sharing manager owns one shared instance and
+passes it into every live discovery session, so counters are process-wide and
+cumulative across sessions. They are exposed counts-only through:
+
+- admin status JSON at `GET /api/admin/sharing/status` under `sharing.discovery`;
+- the counts-only OpenMetrics export at `GET /api/admin/sharing/metrics` as
+  `arca_sharing_discovery_*` signals (`lookups`, `endpoints` by bounded
+  `source`, `failures` by bounded `source`, `pex_dropped`,
+  `dht_fallbacks`, `stage_timeouts`, `caps_hit`, `announces` by bounded
+  `outcome`, and accumulated `duration_microseconds`).
+
+There are no peer addresses, item ids, info hashes, file names or secrets in
+these counters or metrics, and label values come only from fixed whitelists
+with the OpenMetrics renderer's 100-series cap. The counters are:
 
 | Counter | Meaning |
 |---|---|
@@ -149,11 +161,20 @@ Discovery treats every source as best-effort and untrusted:
 
 ## Privacy and security
 
-- Nothing runs before `sharing.enabled` is true. There is no mandatory network
-  call at startup.
+- Nothing runs before `sharing.enabled` is true; startup binds no listener and
+  makes no discovery network call. There is no mandatory network call at startup.
+- The launch gate stays closed by default (`trust.mode = "local_only"`): public
+  DNS-seed and DHT discovery are rejected in configuration and at runtime start
+  paths, and live discovery endpoints are skipped while the gate is closed.
+  Static/private `sharing.peers` remain the pilot path; opening discovery needs
+  an explicit trust-mode opt-in and the persisted sharing switch.
 - No credentials or tokens are sent to seeds, DHT nodes or PEX peers.
 - Seed answers are hints only, never trusted; piece hashes remain the integrity
   root.
-- Announce only happens for items reported as both shared and verified, and only
-  when the sharing layer permits the current mode. A lookup never announces.
-- `mode = "wide"` broadens the network scope and should be a deliberate choice.
+- In this cut the live provider uses lookup-only discovery (`AnnounceInput::lookup()`);
+  no DHT announce is wired. The announce counters remain counts-only and will
+  be exercised when announce wiring lands in a later session.
+- `mode = "wide"` broadens the network scope, requires explicit
+  `trust.mode = "strict"`, and requires the reverse-proxy/firewall contract
+  documented in [SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract)
+  for any non-loopback exposure. Arca stays plain-HTTP/trusted-LAN by default.
