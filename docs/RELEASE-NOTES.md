@@ -3,6 +3,10 @@
 > **WIP preview.** Arca 0.7.x is pre-1.0 and not production-ready. P2P sharing
 > is experimental: keep it off until further notice.
 
+> **Historical note (2026-12-24).** Notes for versions before 0.7.0 are kept as
+> history. Their GitHub releases, assets and tags were withdrawn; those binaries
+> are no longer distributed. 0.7.0 is currently the only published release.
+
 ## Arca 0.7.0
 
 Arca 0.7.0 connects the archive to Ollama. A complete Ollama bundle can be
@@ -206,8 +210,9 @@ proposals close the reference group. The old `sources` tab is folded into
   `import`.
 - A running process does not hot-reload `arca.toml`. Restart `arcad` to mount a
   new or changed volume.
-- The `v0.4.0` and `v0.3.0` tags, release notes and assets are not moved or
-  replaced.
+- The `v0.4.0` and `v0.3.0` tags, release notes and assets were left in place
+  when 0.5.0 shipped. They were withdrawn with the other pre-0.7.0 releases on
+  2026-12-24.
 
 ## Operator surface
 
