@@ -26,6 +26,8 @@ const TEST_TIMEOUT_SECS: u64 = 900;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
+        .route("/update", get(update_status))
+        .route("/update/check", post(update_check))
         .route("/plan", post(plan_preview))
         .route("/control", get(get_control).put(put_control))
         .route("/settings", get(settings_view))
@@ -332,6 +334,14 @@ async fn status(State(state): State<AppState>) -> Response {
         "jobs": jobs,
         "sharing": state.jobs.sharing_status(),
     }))
+}
+
+async fn update_status(State(state): State<AppState>) -> Response {
+    ok(crate::update::status(&state.config, false).await)
+}
+
+async fn update_check(State(state): State<AppState>) -> Response {
+    ok(crate::update::status(&state.config, true).await)
 }
 
 async fn get_control(State(state): State<AppState>) -> Response {

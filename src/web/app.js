@@ -11,6 +11,7 @@
   const TOKEN_KEY = "arca.token";
   const ADMIN_KEY = "arca.admin";
   const LANG_KEY = "arca.lang";
+  const UPDATE_SKIP_KEY = "arca.update.skip";
   const DEFAULT_LANG = "en";
   let lang = readLang();
   let phraseCache = null;
@@ -114,6 +115,9 @@
     settingsError: "",
     settingsNotice: "",
     settingsHfTest: null,
+    update: null,
+    updateBusy: false,
+    updateError: "",
     sharingDownloadMagnet: "",
     sharingDownloadId: "",
     sharingDownloadTarget: "",
@@ -2186,6 +2190,22 @@
       if (token) token.value = "";
       return;
     }
+    if (target.closest("[data-update-check]")) {
+      event.preventDefault();
+      loadUpdateStatus(true);
+      return;
+    }
+    if (target.closest("[data-update-dismiss]")) {
+      event.preventDefault();
+      const latest = admin.update && admin.update.latest ? String(admin.update.latest) : "";
+      try {
+        if (latest) window.localStorage.setItem(UPDATE_SKIP_KEY, latest);
+      } catch (err) {
+        /* private mode: the banner simply stays visible */
+      }
+      renderAdminUpdate();
+      return;
+    }
     if (target.closest("[data-settings-share-link]")) {
       event.preventDefault();
       admin.settingsPage = "sharing";
@@ -2916,6 +2936,7 @@
       admin.control = controlRes.control || null;
       $("#adminLock").hidden = true;
       $("#adminBody").hidden = false;
+      loadUpdateStatus(false).catch(function () {});
       await refreshAdminData(true);
       renderAdmin();
       startAdminRefresh();
@@ -3195,6 +3216,7 @@
 
   function renderAdmin() {
     if (!admin.ready) return;
+    renderAdminUpdate();
     if (state.view === "downloads") {
       renderDownloads();
       return;
@@ -3849,6 +3871,152 @@
     } finally {
       admin.sharingSettingsLoading = false;
     }
+  }
+
+  async function loadUpdateStatus(force) {
+    if (admin.updateBusy) return;
+    admin.updateBusy = true;
+    admin.updateError = "";
+    refreshUpdateCard();
+    renderAdminUpdate();
+    try {
+      const data = await adminApi(force ? "/api/admin/update/check" : "/api/admin/update",
+        force ? { method: "POST" } : undefined);
+      admin.update = data || null;
+    } catch (err) {
+      admin.updateError = (err && err.message) || "Update check unavailable";
+    } finally {
+      admin.updateBusy = false;
+      refreshUpdateCard();
+      renderAdminUpdate();
+    }
+  }
+
+  function updateSkippedVersion() {
+    try {
+      return window.localStorage.getItem(UPDATE_SKIP_KEY) || "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function renderAdminUpdate() {
+    const host = $("#adminUpdate");
+    if (!host) return;
+    const update = admin.update;
+    const latest = update && update.latest ? String(update.latest) : "";
+    if (!update || !update.available || !latest || updateSkippedVersion() === latest) {
+      host.hidden = true;
+      host.innerHTML = "";
+      return;
+    }
+    const asset = update.asset || null;
+    host.hidden = false;
+    host.innerHTML = '<div class="callout admin-notice admin-update">' +
+      "<strong>Update available</strong>" +
+      "<p>Arca " + esc(latest) + " is available. This instance runs " + esc(update.current || "") + ".</p>" +
+      '<div class="admin-actions">' +
+      '<a class="btn btn-primary btn-sm" href="' + esc(update.release_url || "") + '" target="_blank" rel="noopener noreferrer">View release</a>' +
+      (asset ? '<a class="btn btn-ghost btn-sm" href="' + esc(asset.url || "") + '" target="_blank" rel="noopener noreferrer">Download for ' + esc(update.platform || "this platform") + "</a>" : "") +
+      '<button class="link-btn" type="button" data-update-dismiss>Dismiss</button>' +
+      "</div></div>";
+  }
+
+  function refreshUpdateCard() {
+    const card = $("#updateCard");
+    if (card) card.outerHTML = updateCardHTML();
+  }
+
+  function updateCardHTML() {
+    const update = admin.update;
+    const busy = admin.updateBusy;
+    const error = admin.updateError || (update && update.error) || "";
+    if (!update && !error) {
+      return '<section class="panel update-card" id="updateCard"><div class="panel-head"><h2>Updates</h2><span class="panel-note">manual</span></div>' +
+        '<div class="admin-loading"><div class="sk w40"></div><div class="sk w70"></div></div></section>';
+    }
+    const current = update && update.current ? String(update.current) : "";
+    const latest = update && update.latest ? String(update.latest) : "";
+    const available = !!(update && update.available);
+    const stale = !!(update && update.stale);
+    const platform = update && update.platform ? String(update.platform) : "";
+    const asset = (update && update.asset) || null;
+    const installer = (update && update.installer) || null;
+    const releaseUrl = (update && update.release_url) || "";
+    let status;
+    if (available) {
+      status = '<div class="callout admin-notice"><strong>Update available</strong><p>Arca ' +
+        esc(latest) + " is available. This instance runs " + esc(current) + ".</p></div>";
+    } else if (latest) {
+      status = '<div class="update-state"><strong>Up to date</strong><p class="panel-caption">The latest published release is ' +
+        esc(latest) + ".</p></div>";
+    } else {
+      status = '<div class="update-state"><strong>No release information</strong><p class="panel-caption">Arca has not read the GitHub release feed yet.</p></div>';
+    }
+    const errorHTML = error
+      ? '<div class="callout admin-notice"><strong>' + (stale ? "Using the last cached result" : "Update check failed") +
+        "</strong><p>" + esc(error) + "</p></div>"
+      : "";
+    const checked = update && update.checked_at
+      ? new Date(update.checked_at).toLocaleString(uiLocale())
+      : "never";
+    const published = update && update.published_at
+      ? new Date(update.published_at).toLocaleDateString(uiLocale())
+      : "";
+    const assetHTML = asset
+      ? '<div class="admin-line"><strong>Platform asset</strong>' +
+        '<a href="' + esc(asset.url || "") + '" target="_blank" rel="noopener noreferrer"><code>' + esc(asset.name || "") + "</code></a>" +
+        '<span class="admin-muted">' + esc(fmtBytes(asset.size || 0)) + "</span></div>"
+      : '<div class="admin-line"><strong>Platform asset</strong><span class="admin-muted">not published for this platform</span></div>';
+    const checksumHTML = asset && asset.sha256_url
+      ? '<div class="admin-line"><strong>SHA-256</strong><a href="' + esc(asset.sha256_url) + '" target="_blank" rel="noopener noreferrer"><code>' +
+        esc(String(asset.name || "") + ".sha256") + "</code></a>" +
+        (update.sums_url ? '<a href="' + esc(update.sums_url) + '" target="_blank" rel="noopener noreferrer"><code>SHA256SUMS</code></a>' : "") +
+        "</div>"
+      : "";
+    const installerHTML = installer
+      ? '<div class="admin-line"><strong>Installer</strong><a href="' + esc(installer.url || "") + '" target="_blank" rel="noopener noreferrer"><code>' +
+        esc(installer.name || "") + "</code></a></div>"
+      : "";
+    const windows = platform.indexOf("windows") === 0;
+    const stateDir = admin.settings && admin.settings.advanced
+      ? String(admin.settings.advanced.state_dir || "")
+      : "";
+    const cacheFile = stateDir
+      ? stateDir.replace(/[\\/]+$/, "") + (stateDir.indexOf("\\") !== -1 ? "\\" : "/") + "update.json"
+      : "state/update.json";
+    const verify = windows
+      ? "<code>Get-FileHash .\\" + esc(asset ? asset.name : "arcad-<version>-x86_64-pc-windows-msvc.zip") + " -Algorithm SHA256</code>"
+      : "<code>sha256sum -c " + esc(asset ? String(asset.name || "") + ".sha256" : "arcad-<version>-<target>.tar.gz.sha256") + "</code>";
+    const guide = (asset || installer)
+      ? '<div class="update-guide"><h3>Manual upgrade</h3>' +
+        '<p class="panel-caption">Arca never downloads, replaces or runs the binary. Release assets are checksummed but not signed: verify the archive before running it.</p>' +
+        '<ol class="update-steps">' +
+        "<li>Download the platform asset and its SHA-256 sidecar.</li>" +
+        "<li>Verify the archive with " + verify + ".</li>" +
+        (windows
+          ? "<li>Stop arcad, replace <code>arcad.exe</code> in its folder, and start it again. Configuration, volumes and state stay unchanged.</li>"
+          : "<li>Stop arcad, extract the archive over the installed binary (or use the installer asset), and start it again. Configuration, volumes and state stay unchanged.</li>") +
+        "</ol></div>"
+      : "";
+    return '<section class="panel update-card" id="updateCard">' +
+      '<div class="panel-head"><h2>Updates</h2><span class="panel-note">manual - no self-update</span></div>' +
+      status + errorHTML +
+      '<div class="admin-line"><strong>Current version</strong><code>' + esc(current) + "</code></div>" +
+      '<div class="admin-line"><strong>Latest release</strong>' + (latest ? "<code>" + esc(latest) + "</code>" : '<span class="admin-muted">unknown</span>') + "</div>" +
+      (published ? '<div class="admin-line"><strong>Published</strong><span class="panel-caption">' + esc(published) + "</span></div>" : "") +
+      '<div class="admin-line"><strong>Platform</strong><code>' + esc(platform) + "</code></div>" +
+      '<div class="admin-line"><strong>Last check</strong><span class="panel-caption">' + esc(checked) + (stale ? ' - <span>cached result</span>' : "") + "</span></div>" +
+      assetHTML + checksumHTML + installerHTML +
+      '<div class="admin-actions">' +
+      '<button class="btn btn-primary btn-sm" type="button" data-update-check' + (busy ? " disabled" : "") + ">" +
+      (busy ? "Checking..." : "Check now") + "</button>" +
+      (releaseUrl ? '<a class="btn btn-ghost btn-sm" href="' + esc(releaseUrl) + '" target="_blank" rel="noopener noreferrer">Open release page</a>' : "") +
+      "</div>" +
+      '<p class="panel-caption">The check reads the public GitHub release feed and caches the result for 24 hours in <code>' +
+      esc(cacheFile) + "</code>. Offline checks keep the last known result.</p>" +
+      guide +
+      "</section>";
   }
 
   async function saveSharingSettings() {
@@ -6465,6 +6633,7 @@
       "</div>" +
       '<div class="admin-savebar"><button class="btn btn-primary" type="submit"' + (busy ? " disabled" : "") + ">Save advanced settings</button>" +
       '<span class="form-note">Restart required after saving.</span></div></section></form>' +
+      updateCardHTML() +
       '<section class="panel"><div class="panel-head"><h2>Release backfill</h2><span class="panel-note">additive sidecars</span></div>' +
       '<p class="panel-caption">Derive an immutable release descriptor and aliases for every existing lock. The preview never writes. Apply writes only to writable volumes, marks old descriptors as metadata-only when a target was reused, and records an audit entry.</p>' +
       '<div class="admin-actions">' +
@@ -10052,6 +10221,15 @@
       }],
       [/^generated ([\d.,]+) proposals, ([\d.,]+) errors$/, function (m) {
         return "generate " + m[1] + " proposte, " + m[2] + " errori";
+      }],
+      [/^Arca ([\w.+-]+) is available\. This instance runs ([\w.+-]+)\.$/, function (m) {
+        return "Arca " + m[1] + " è disponibile. Questa istanza esegue " + m[2] + ".";
+      }],
+      [/^The latest published release is ([\w.+-]+)\.$/, function (m) {
+        return "L'ultima release pubblicata è " + m[1] + ".";
+      }],
+      [/^Download for (.+)$/, function (m) {
+        return "Scarica per " + m[1];
       }],
     ];
     for (let i = 0; i < rules.length; i++) {
