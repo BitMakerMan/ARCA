@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 001 done (2026-12-24); Sessions 002–007 pending
+**Status:** In progress — Session 002 done (2026-12-24); Sessions 003–007 pending
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -10,8 +10,8 @@
 |---|---|---|---|
 | 000 | Spec scaffolding | Done | Created this package; docs only, no code changed |
 | 001 | Trust contract, content root, signing primitives | Done | Confirmed D1–D39; added `src/trust` content root, canonical JSON, RSA-4096 RSA-PSS/SHA-256 primitives, streaming verification and old-lock fixture tests; no behavior changes |
-| 002 | Signed lock sidecar, `.arcalink`, trust CLI | Not started | Next session; depends on S001 |
-| 003 | Trust policy, verification before use, quarantine | Not started | Depends on S001/S002 |
+| 002 | Signed lock sidecar, `.arcalink`, trust CLI | Done | Added atomic sidecar read/write, signed lock verification, `.arcalink` sign/verify, `arcad trust` CLI and additive `verify --hash` trust status; no policy modes or schema changes |
+| 003 | Trust policy, verification before use, quarantine | Not started | Next session; depends on S001/S002 |
 | 004 | Key lifecycle, rotation/revocation, tamper matrix | Not started | Depends on S003 |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Not started | Can start after S001 contract confirmation; must close before untrusted exposure |
 | 006 | DHT announce wiring and seed readiness | Not started | Depends on S003 trust gating and S005 exposure controls |
@@ -67,6 +67,19 @@
   optional freshness checks, manual `.arcalink` ingestion, config+runtime launch-gate guard,
   global limits + proxy contract, staged gate opening, header-only empty git root, and exclusion of
   target from signed payloads. Docs only.
+- **Session 002 — Signed lock sidecars, `.arcalink` and trust CLI (2026-12-24).** Added
+  `src/trust/payload.rs` (canonical trust file lists/timestamps/atomic write),
+  `src/trust/sidecar.rs` (strict signed lock envelope, atomic writable-volume sidecar storage at
+  `00_meta/trust/items/<id>.json`, read-only refusal, item/lock/files/content-root verification,
+  target-relocation support, `TrustState`/`TrustStatus`), and `src/trust/arcalink.rs` (canonical
+  `arca.arcalink.v1` descriptor sign/parse/verify, unknown-field tolerance, local item matching,
+  source path sanitization and round-trip). Added additive `arcad trust` CLI (`key generate`,
+  `key export-public`, `sign`, `verify`, `inspect`/`status`, `arcalink create`/`verify`/`inspect`),
+  optional `verify --trust-public-key` and additive trust status lines on `verify --hash` without
+  changing integrity errors/exit behavior. Added docs and tests (shared RSA-4096 test key via
+  `OnceLock`, signature/tamper matrix, relocation, old-lock unchanged fixture, golden canonical
+  envelope vectors). No policy modes, quarantine, runner/sharing/UI/server behavior or schema 1
+  changes; no commit made. See `sessions/SESSION-002.md`.
 - **Session 001 — Trust contract and primitives (2026-12-24).** Confirmed D1–D39 against the code
   (no contradiction; RSA-4096 deviation from `RELEASE.md` Ed25519 wording remains recorded for
   Session 007). Added `src/trust/`: domain-separated content root with golden vectors and header-only
@@ -105,6 +118,11 @@
 - Session 001 completed with no blocker. The RustCrypto `rsa` crate was not pre-cached, but
   `cargo fetch` resolved and downloaded `rsa` 0.9.10 and its dependencies in this environment;
   builds/tests pass offline afterward from the local Cargo cache.
+- Session 002 completed with no blocker. Note for Session 003: sidecars/descriptors store only the
+  publisher key id (per D25/§2.2–2.3), so cryptographic verification requires an explicit public key
+  until the trust-keys policy in Session 003 supplies trusted key records. `verify --hash` reports
+  `signed` (not `verified`) when no public key is supplied, preserving D19 and its integrity exit
+  behavior.
 - Session 001 follow-up (resolved 2026-12-24): `.arcalink` carries `gated` as a boolean; D31 was
   amended to allow booleans (alongside strings/integers/arrays/objects, still no floats/null) and
   the typed canonical writer supports booleans with tests. Lock sidecar payloads contain no booleans.
@@ -136,3 +154,11 @@
   - `cargo test --all-targets` → success (exit 0): lib unittests 694 passed, 0 failed; main
     unittests 667 passed, 0 failed; no ignored tests.
   - Future sessions must record exact commands and outcomes here and in their session note.
+- **Session 002 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 713 passed, 0 failed, 0 ignored
+    (7.16 s); main unittests 715 passed, 0 failed, 0 ignored (includes CLI parse/export tests,
+    2.43 s); no ignored tests; one shared RSA-4096 test key.
+  - Session note: `sessions/SESSION-002.md`.

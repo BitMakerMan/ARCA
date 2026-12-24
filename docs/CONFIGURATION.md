@@ -768,6 +768,32 @@ If a volume root is unavailable, it contributes no items to the index. Reconnect
 the disk or restore the root, then restart or rebuild the index. Do not create a
 new empty volume at the same path while locks still refer to the old content.
 
+## Trust artifacts and publisher keys
+
+Trust metadata is additive and does not change manifest schema 1 or lock schema
+1. The trust CLI described in [CLI.md](CLI.md#trust) uses:
+
+- `00_meta/trust/items/<item-id>.json` on the item's volume root: the signed
+  lock sidecar. It is written atomically only on writable volumes; read-only
+  volumes refuse signing. It stores the content root, publisher key id and
+  signed payload fields (id, repo, commit, requested revision, total bytes,
+  content root, timestamp and file list/hashes), excluding the item target.
+- a local `.arcalink` JSON file chosen explicitly by the operator: portable
+  provenance metadata signed with the `arca.arcalink.v1` domain. It carries the
+  source, licence, gated/redistributable labels and file list; it never
+  contains content bytes or grants redistribution permission.
+- publisher key files stored outside the archive: a PKCS#8 PEM private key
+  (mode `0600` on Unix when created by `arcad trust key generate`) and an SPKI
+  DER public key derived from it. The key id is
+  `rsa4096:<hex SHA-256 of the SPKI DER public key>`.
+
+Private keys are never stored in the archive, `00_meta`, the manifest, locks,
+`.arcalink`, logs or config backups. Back them up separately with restrictive
+permissions; losing a private key requires generating a new key and re-signing.
+Trust policy modes, trusted-key lists, revocation and quarantine are not part
+of this configuration yet; `verify --hash` reports unsigned/signed/invalid
+status without changing its integrity behavior.
+
 ## Security notes
 
 - Arca serves HTTP without TLS. Use a TLS reverse proxy for any network beyond a

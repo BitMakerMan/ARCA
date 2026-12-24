@@ -64,24 +64,26 @@ rate-limit work.
 
 ## Session 002 — Signed lock sidecars, `.arcalink` and trust CLI
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** sign a complete verified item, write the additive sidecar, produce/validate `.arcalink`, and
 verify them against the current lock/files without touching the lock schema.
 
-- [ ] Add sidecar write/read under `00_meta/trust/items/<safe-id>.json` atomically on writable
+- [x] Add sidecar write/read under `00_meta/trust/items/<safe-id>.json` atomically on writable
       volumes only; read-only volumes refuse writes.
-- [ ] Define the exact signed payload fields binding item id, source/revision, total bytes, file
+- [x] Define the exact signed payload fields binding item id, source/revision, total bytes, file
       list/hashes, content root, publisher key id and timestamp, excluding target (D6); unknown or
       missing fields fail closed.
-- [ ] Add additive CLI commands: RSA-4096 key generation/export (public), sign item, verify trust
+- [x] Add additive CLI commands: RSA-4096 key generation/export (public), sign item, verify trust
       status, inspect status; all outputs redact private keys.
-- [ ] Produce and validate `.arcalink` JSON using canonical JSON + RSA-PSS/SHA-256 (D31/D5); manual
+- [x] Produce and validate `.arcalink` JSON using canonical JSON + RSA-PSS/SHA-256 (D31/D5); manual
       local file/CLI ingestion only (D36); round-trip, unknown-field tolerance, malformed/mismatch
       rejection, and no-secret/machine-local-path leakage tests.
-- [ ] Verify a signed item matches current lock/files/content root; mismatch, extra/missing file,
+- [x] Verify a signed item matches current lock/files/content root; mismatch, extra/missing file,
       changed hash and changed revision fail; relocating target still verifies (target excluded).
-- [ ] Keep `arcad verify --hash` semantics unchanged; add trust status alongside it.
-- [ ] Add old-lock/old-archive compatibility fixtures and deterministic golden vectors.
-- [ ] Update docs for the actually implemented commands/format; update progress/plan/prompt/note.
+- [x] Keep `arcad verify --hash` semantics unchanged; add trust status alongside it.
+- [x] Add old-lock/old-archive compatibility fixtures and deterministic golden vectors.
+- [x] Update docs for the actually implemented commands/format; update progress/plan/prompt/note.
 
 **Exit:** a complete item can be signed and verified, `.arcalink` round-trips, tampered items fail,
 old archives are unaffected, and no lock/manifest schema changed.

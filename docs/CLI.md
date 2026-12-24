@@ -47,6 +47,7 @@ user; see [INSTALL-LINUX.md](INSTALL-LINUX.md).
 | `plan` | Show the selected items, completion state, free space, reserve, and budget. |
 | `download` | Download Hugging Face items or Ollama bundles, or clone git items. |
 | `verify` | Check lock files for presence and size; optionally re-hash them. |
+| `trust` | Generate/export publisher keys, sign items, verify trust status, inspect sidecars and `.arcalink` descriptors. |
 | `info` | Show configuration, volumes, admin state, and index totals. |
 | `share` | Opt items into sharing, run foreground sessions, backfill metainfo and download from an info hash. |
 
@@ -444,17 +445,19 @@ inspect a link before adding the item.
 ## verify
 
 ```text
-arcad.exe verify [--id <ID,...>] [--volume <ID>] [--hash]
+arcad.exe verify [--id <ID,...>] [--volume <ID>] [--hash] [--trust-public-key <PATH>]
 ```
 
 Checks items against their locks. By default it verifies that every locked file
-exists and has the expected size. With `--hash`, it also recomputes SHA-256.
+exists and has the expected size. With `--hash`, it also recomputes SHA-256 and
+prints an additional trust status line for each item.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--id <ID,...>` | all | Verify only these IDs. The option can be repeated; commas are accepted. |
 | `--volume <ID>` | first volume | Volume to verify. |
 | `--hash` | off | Recompute SHA-256. This rereads every byte and is slow on large items. |
+| `--trust-public-key <PATH>` | none | Public key (SPKI DER) used for the additive trust status in `--hash` output. |
 
 Behavior:
 
@@ -462,7 +465,12 @@ Behavior:
 - Manual items without locks are skipped.
 - Git items are checked for a `.git` directory; their files are not hashed.
 - The summary reports files, bytes, and errors. Any error gives a non-zero exit
-  status.
+  status. The additive trust status line does not change integrity errors or
+  the exit status.
+- With `--hash`, the trust line reports `unsigned`, `signed`, `verified`,
+  `mismatch`, or `invalid`. `signed` means the sidecar payload matches the lock
+  and files but no public key was supplied to verify the signature;
+  `verified` requires `--trust-public-key`.
 
 Run `--hash` with downloads stopped. Size-only verification is fast and catches
 truncated or missing files; hashing detects silent corruption.
@@ -474,6 +482,70 @@ truncated or missing files; hashing detects silent corruption.
 
 .\arcad.exe --config .\config\arca.toml verify `
   --id my-model --volume archivio --hash
+
+.\arcad.exe --config .\config\arca.toml verify --id my-model --hash `
+  --trust-public-key .\keys\publisher.spki
+```
+
+---
+
+## trust
+
+```text
+arcad.exe trust key generate --output <PRIVATE_KEY> [--public-output <SPKI>] [--force]
+arcad.exe trust key export-public --key <PRIVATE_KEY> --output <SPKI>
+arcad.exe trust sign <ID> --key <PRIVATE_KEY> [--volume <ID>] [--name <LABEL>] [--signed-at <RFC3339>]
+arcad.exe trust verify <ID> [--public-key <SPKI>] [--volume <ID>]
+arcad.exe trust inspect <ID> [--volume <ID>]
+arcad.exe trust arcalink create <ID> --key <PRIVATE_KEY> --output <FILE> [--volume <ID>] [--name <LABEL>] [--signed-at <RFC3339>]
+arcad.exe trust arcalink verify <FILE> --public-key <SPKI> [--id <ID>] [--volume <ID>]
+arcad.exe trust arcalink inspect <FILE>
+```
+
+Publisher keys are RSA-4096 keys; signatures use RSA-PSS/SHA-256. The key id is
+`rsa4096:<hex SHA-256 of the SPKI DER public key>`. Private keys are PKCS#8 PEM
+files written with mode `0600` on Unix by `key generate`. Never place a private
+key in an archive, config backup, log or repository. `trust key` and
+`trust arcalink inspect/verify` without `--id` do not need a configuration file.
+
+`trust sign` loads the configuration and volume, verifies every item file and
+the content root against the lock, and writes the sidecar atomically to
+`00_meta/trust/items/<id>.json` on a writable volume. It never modifies the
+lock, manifest or item files, and read-only volumes refuse the write. The
+signed payload binds item id, repo, commit, requested revision, total bytes,
+content root, timestamp and file list/hashes; the target path is excluded so
+moving or restoring an item does not invalidate the signature. The optional
+publisher `--name` is informational and is not signed.
+
+| Subcommand | Behavior |
+|---|---|
+| `key generate` | Create an RSA-4096 key pair. Prints the key id and private/public paths. Public output defaults to `<output>.spki`. |
+| `key export-public` | Derive and write the SPKI DER public key from a private key. |
+| `sign` | Verify a complete item and write its signed lock sidecar. |
+| `verify` | Print `unsigned`, `signed`, `verified`, `mismatch` or `invalid` for an item. A signed sidecar requires `--public-key` to reach `verified`. Exits non-zero for `mismatch`, `invalid`, or an unverified signed sidecar. |
+| `inspect` (alias `status`) | Show sidecar metadata and format validation without printing any private material. |
+| `arcalink create` (alias `produce`) | Build and atomically write a signed `.arcalink` JSON descriptor for a complete verified item. |
+| `arcalink verify` | Verify a local `.arcalink` signature and structure; with `--id`, also match the local item files/content root. |
+| `arcalink inspect` | Show local `.arcalink` metadata and structural validation. |
+
+An `.arcalink` descriptor is portable provenance metadata. It never grants
+redistribution permission, never contains content bytes, and is ingested only
+as a local file/CLI/JSON object; Arca does not fetch descriptors over the
+network. Unknown fields in a descriptor are ignored; malformed fields,
+mismatched content root/file lists, wrong keys and bad signatures fail closed.
+Sidecar payloads contain no target path, private key material or machine-local
+paths.
+
+```powershell
+.\arcad.exe trust key generate --output .\keys\publisher.pkey
+.\arcad.exe trust sign demo --key .\keys\publisher.pkey --name "Lab publisher"
+.\arcad.exe --config .\config\arca.toml trust verify demo --public-key .\keys\publisher.pkey.spki
+.\arcad.exe --config .\config\arca.toml trust inspect demo
+.\arcad.exe --config .\config\arca.toml trust arcalink create demo `
+  --key .\keys\publisher.pkey --output .\demo.arcalink
+.\arcad.exe trust arcalink verify .\demo.arcalink `
+  --public-key .\keys\publisher.pkey.spki --id demo `
+  --config .\config\arca.toml
 ```
 
 ---

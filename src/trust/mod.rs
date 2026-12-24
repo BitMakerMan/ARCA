@@ -1,13 +1,28 @@
+pub mod arcalink;
 pub mod canonical_json;
 pub mod content_root;
 pub mod crypto;
+pub mod payload;
+pub mod sidecar;
 pub mod verify;
 
+pub use arcalink::{
+    build_arcalink, build_arcalink_for_item, parse_arcalink, read_arcalink_file, verify_arcalink,
+    verify_arcalink_for_item, verify_arcalink_signature, write_arcalink_file, ArcLink,
+    ArcLinkDetails, ArcLinkPublisher, ArcLinkSource, ARCALINK_KIND, ARCALINK_SCHEMA,
+};
 pub use canonical_json::{to_canonical_bytes, write_canonical, CanonicalJsonError, JsonValue};
 pub use content_root::{ContentRoot, CONTENT_ROOT_DOMAIN_PREFIX, EMPTY_CONTENT_ROOT_HEX};
 pub use crypto::{
     signing_input, PublicKey, SigningDomain, SigningKey, ARCALINK_SIGNING_DOMAIN_PREFIX,
     KEY_ID_PREFIX, LOCK_SIGNING_DOMAIN_PREFIX, RSA_KEY_BITS, RSA_PSS_SALT_LEN, SIGNATURE_ALGORITHM,
+};
+pub use payload::{signed_at_now, validate_trust_files, TrustFile};
+pub use sidecar::{
+    build_lock_sidecar, lock_sidecar_path, lock_trust_status, read_lock_sidecar, sign_item,
+    verify_lock_item, verify_lock_sidecar_signature, verify_sidecar_against_lock,
+    write_lock_sidecar, LockPayload, LockPublisher, LockSidecar, PayloadFile, TrustState,
+    TrustStatus, LOCK_SIDECAR_SCHEMA,
 };
 pub use verify::{
     hash_file_streaming, resolve_item_root, verify_item_content_root, verify_item_files,
@@ -34,6 +49,19 @@ pub enum TrustError {
     InvalidSignature(String),
     UnsafeTarget(String),
     UnsafePath(String),
+    InvalidItemId(String),
+    InvalidEnvelope(String),
+    UnsupportedSchema {
+        expected: u32,
+        actual: u32,
+    },
+    UnsupportedAlgorithm(String),
+    KeyMismatch {
+        expected: String,
+        actual: String,
+    },
+    ReadOnlyVolume(String),
+    Mismatch(String),
     SizeMismatch {
         path: String,
         declared: u64,
@@ -65,6 +93,25 @@ impl fmt::Display for TrustError {
             Self::InvalidSignature(reason) => write!(f, "invalid signature: {reason}"),
             Self::UnsafeTarget(target) => write!(f, "unsafe item target: {target}"),
             Self::UnsafePath(path) => write!(f, "unsafe item path: {path}"),
+            Self::InvalidItemId(id) => write!(f, "invalid item id: {id:?}"),
+            Self::InvalidEnvelope(reason) => write!(f, "invalid trust envelope: {reason}"),
+            Self::UnsupportedSchema { expected, actual } => {
+                write!(
+                    f,
+                    "trust schema {actual} not supported (expected {expected})"
+                )
+            }
+            Self::UnsupportedAlgorithm(algorithm) => {
+                write!(f, "unsupported signature algorithm: {algorithm:?}")
+            }
+            Self::KeyMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "publisher key {actual} does not match expected key {expected}"
+                )
+            }
+            Self::ReadOnlyVolume(reason) => write!(f, "{reason}"),
+            Self::Mismatch(reason) => write!(f, "trust mismatch: {reason}"),
             Self::SizeMismatch {
                 path,
                 declared,
@@ -111,5 +158,31 @@ impl From<MetainfoError> for TrustError {
 impl From<io::Error> for TrustError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::SigningKey;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn test_key() -> &'static SigningKey {
+        static KEY: OnceLock<SigningKey> = OnceLock::new();
+        KEY.get_or_init(|| SigningKey::generate().expect("generate RSA-4096 test key"))
+    }
+
+    pub(crate) fn temp_root(name: &str) -> PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "arca-trust-test-{}-{name}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
     }
 }

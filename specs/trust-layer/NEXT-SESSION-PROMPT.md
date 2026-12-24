@@ -10,68 +10,73 @@ order:
 1. `specs/trust-layer/progress.md`
 2. `specs/trust-layer/README.md`
 3. `specs/trust-layer/context.md`
-4. `specs/trust-layer/target-architecture.md` sections 2.2, 2.3 and 6
-5. `specs/trust-layer/plan.md` Session 002
-6. `specs/trust-layer/sessions/SESSION-001.md`
-7. Relevant source: `src/trust/*`, `src/archive.rs`, `src/metainfo/canonical.rs`,
-   `src/metainfo/persist.rs`, `src/server.rs`, `src/config.rs`, `src/import.rs`, `src/runner.rs`
+4. `specs/trust-layer/target-architecture.md` sections 3, 4, 5, 7.1 and 10
+5. `specs/trust-layer/plan.md` Session 003
+6. `specs/trust-layer/sessions/SESSION-002.md`
+7. Relevant source: `src/trust/*`, `src/config.rs`, `src/engine.rs`, `src/server.rs`,
+   `src/import.rs`, `src/runner.rs`, `src/main.rs`, `src/sharing/manager.rs`,
+   `src/sharing/runtime/*`, `src/metainfo/persist.rs`, `src/hooks`/existing CLI patterns
 
-Then execute **Session 002 — Signed lock sidecars, `.arcalink` and trust CLI**.
+Then execute **Session 003 — Trust policy, verification before use and quarantine**.
 
 ## Goal
 
-Sign a complete verified item, write the additive trust sidecar under `00_meta/trust/items/<id>.json`,
-produce and validate `.arcalink`, and verify them against the current lock/files/content root without
-touching manifest schema 1 or lock schema 1.
+Enforce the additive trust policy at consumer boundaries and isolate failed verification without
+breaking local archives or existing command semantics.
 
-## Existing Session 001 primitives
+## Existing Session 002 primitives
 
-`src/trust/` is implemented and tested:
+`src/trust/` now provides, in addition to the Session 001 content-root/canonical-JSON/crypto
+primitives:
 
-- `content_root::{from_entries, ContentRoot, EMPTY_CONTENT_ROOT_HEX, CONTENT_ROOT_DOMAIN_PREFIX}`
-- `verify::{hash_file_streaming, resolve_item_root, verify_item_files, verify_item_content_root,
-  READ_BUFFER_BYTES}`
-- `canonical_json::{JsonValue, to_canonical_bytes, write_canonical}`
-- `crypto::{SigningKey, PublicKey, SigningDomain, signing_input, RSA_KEY_BITS, RSA_PSS_SALT_LEN,
-  KEY_ID_PREFIX, SIGNATURE_ALGORITHM, LOCK_SIGNING_DOMAIN_PREFIX, ARCALINK_SIGNING_DOMAIN_PREFIX}`
-
-Use `SigningDomain::Lock` for lock sidecars and `SigningDomain::ArcLink` for `.arcalink`. Keep any
-new payload construction based on the typed canonical writer (no new canonicalization crate).
+- `sidecar::{build_lock_sidecar, sign_item, write_lock_sidecar, read_lock_sidecar,
+  lock_sidecar_path, verify_lock_item, verify_lock_sidecar_signature, verify_sidecar_against_lock,
+  lock_trust_status, TrustState, TrustStatus, LockSidecar, LockPayload, PayloadFile}`
+- `arcalink::{build_arcalink, build_arcalink_for_item, parse_arcalink, read_arcalink_file,
+  write_arcalink_file, verify_arcalink, verify_arcalink_for_item, validate_arcalink, ArcLink,
+  ArcLinkDetails}` — local file/CLI only (D36)
+- Sidecars live at `00_meta/trust/items/<safe-id>.json`, are written atomically on writable volumes
+  only, exclude target from the signed payload (D6), and have strict unknown-field rejection.
+  `.arcalink` ignores unknown fields as specified in §2.3.
+- Signatures store only `publisher.key_id`; verification currently takes an explicit public key.
+  Session 003 adds the trusted-key records in `config/trust-keys.toml` and `[trust]` policy.
+- `TrustState` currently covers `unsigned`, `signed` (payload matches but no key check),
+  `verified`, `mismatch`, `invalid`; Session 003 adds `trusted`/`revoked`/`quarantined` policy states
+  where needed and must keep D19 (never label hash-only integrity as verified).
 
 ## Tasks
 
-- Add sidecar write/read under `00_meta/trust/items/<safe-id>.json` atomically on writable volumes
-  only; read-only volumes refuse writes.
-- Define the exact signed payload fields binding item id, source/revision, total bytes, file
-  list/hashes, content root, publisher key id and timestamp, excluding target (D6); unknown or
-  missing fields fail closed. Follow `target-architecture.md` §2.2.
-- Add additive CLI commands: RSA-4096 key generation/export (public), sign item, verify trust status,
-  inspect status; all outputs redact private keys; private keys stay outside the archive with 0600 on
-  Unix where written.
-- Produce and validate `.arcalink` JSON using canonical JSON + RSA-PSS/SHA-256 (D31/D5); manual
-  local file/CLI ingestion only (D36); round-trip, unknown-field tolerance, malformed/mismatch
-  rejection, and no-secret/machine-local-path leakage tests.
-- Verify a signed item matches current lock/files/content root; mismatch, extra/missing file,
-  changed hash and changed revision fail; relocating target still verifies (target excluded).
-- Keep `arcad verify --hash` semantics unchanged; add trust status alongside it.
-- Add old-lock/old-archive compatibility fixtures and deterministic golden vectors.
-- Update docs for the actually implemented commands/format; update progress/plan/prompt/note.
-
-## Notes from Session 001 follow-up
-
-D31 now permits JSON booleans (alongside strings/integers/arrays/objects; still no floats/null), and
-`JsonValue::Bool`/`JsonValue::boolean` is implemented with tests, so `.arcalink` `gated` stays a
-boolean. Lock sidecar payloads contain no booleans.
+- Add additive `[trust]` config (modes `local_only`, `lan_trusted`, `strict`, `keys_file`,
+  quarantine/enforcement flags, optional `max_signature_age_secs`/`require_current_revision` per
+  D35) and versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]`, `[[revoked]]`, D33); old
+  configs load unchanged with `local_only`.
+- Implement policy evaluation with structured reasons (unsigned, unknown key, revoked key,
+  signature mismatch, content mismatch, malformed descriptor, quarantine) and fail-closed defaults.
+- Enforce verification before use at: seed start, completed swarm download publication, runner pull
+  install, untrusted import/update, and public serving; implement `local_only` vs `lan_trusted`/
+  `strict` public visibility (`404`/hidden in stricter modes; quarantined/revoked blocked in all
+  modes; admin retains visibility, D34).
+- Implement quarantine as same-volume atomic rename `<target>.trust-bad-<stamp>` plus append-only
+  audit record; on read-only/full volume record audit and block without moving/deleting (D27); test
+  collisions, restored files, no silent re-baseline, no accidental serving.
+- Keep local unsigned reading/verification compatible; do not mark unsigned items verified.
+- Add launch-gate enforcement in config validation and runtime start paths (D37): block
+  wide/untrusted discovery for untrusted peers while the gate is closed; preserve explicit
+  static/private LAN pilot path.
+- Tests for each mode (allow/block/deny), old archive compatibility, quarantine recovery,
+  structured errors and public/admin access boundaries.
+- Update docs/progress/plan/prompt/note.
 
 ## Constraints
 
 - Do not change manifest schema 1 or lock schema 1 in a breaking way.
-- Do not add policy modes/enforcement, quarantine rename/audit, runner/UI changes, DHT announce or
-  rate-limit work in Session 002.
-- Do not add `.arcalink` network fetch/public route; first-cut ingestion is manual local file/CLI
-  only (D36).
-- Do not change existing command semantics or public-plane routes.
-- Do not store private keys in the archive, logs, metrics, config backups or git.
+- Do not enable untrusted-peer/wide sharing by default or weaken the launch gate.
+- Do not add DHT announce wiring, rate-limit/proxy work, seed server, tracker, relay/hole punching,
+  v2/hybrid, anonymity transport, UI redesign or key rotation/revocation workflow beyond policy
+  records (those belong to Sessions 004–007).
+- Do not change existing command semantics or public-plane routes in `local_only`; stricter modes
+  intentionally hide unsigned/untrusted public routes per D34.
+- Do not store private keys in archives, logs, metrics, config backups or git.
 - Run `cargo fmt --all`, `cargo fmt --all -- --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test --all-targets` before declaring the
   session done.
@@ -79,6 +84,6 @@ boolean. Lock sidecar payloads contain no booleans.
 
 ## Exit
 
-A complete item can be signed and verified, `.arcalink` round-trips, tampered items fail, old
-archives are unaffected, and no lock/manifest schema changed; the session note records evidence,
-deviations, compatibility check and next task.
+Trust policy decides allow/deny consistently at every listed boundary; failed verification is
+quarantined and audited; default mode keeps existing local behavior and blocks untrusted peers; the
+session note records evidence, deviations, compatibility check and next task.

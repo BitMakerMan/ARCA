@@ -1,6 +1,6 @@
 # Trust layer and untrusted-peer launch gates
 
-**Status:** In progress — Session 001 complete (2026-12-24); Sessions 002–007 pending
+**Status:** In progress — Session 002 complete (2026-12-24); Sessions 003–007 pending
 **Created:** 2026-12-24
 **Scope:** Arca Phase 2 Trust for peer-shared content — canonical content root, RSA-4096-signed
 locks, portable `.arcalink` descriptors, trust policy, verification before use, quarantine, key
@@ -141,7 +141,7 @@ not re-open them unless a fact contradicts the decision.
 - [`progress.md`](progress.md) — status table, baseline observations, session log, questions, blockers,
   verification log.
 - [`risks.md`](risks.md) — risks with impact/mitigation/session, and open questions.
-- [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for Session 001.
+- [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for the next session (Session 003).
 - [`sessions/`](sessions/) — per-session notes and note-writing instructions.
 
 ## How to resume across sessions

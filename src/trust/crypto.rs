@@ -259,13 +259,11 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn test_key() -> &'static SigningKey {
-        static KEY: OnceLock<SigningKey> = OnceLock::new();
-        KEY.get_or_init(|| SigningKey::generate().expect("generate RSA-4096 test key"))
+        crate::trust::test_support::test_key()
     }
 
     fn temp_root(name: &str) -> PathBuf {
