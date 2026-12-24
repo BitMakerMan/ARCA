@@ -57,8 +57,9 @@ runner 3 ─┘              ├── catalog and files from locks
 - **Verifiable content.** A lock is written only after the files have been
   downloaded or imported and hashed, or after a git clone completes. A lock is
   the completion contract; a manifest entry without a lock is still a plan.
-- **Read-only public side.** The public API exposes catalog, metadata, docs, and
-  file downloads. It has no upload, delete, or write endpoints.
+- **Read-only public side.** The public API exposes catalog, metadata, docs,
+  file downloads, inline PDF reading and a ZIP export for complete git items.
+  It has no upload, delete, or write endpoints.
 - **Separate administration.** Download jobs, imports, manifest changes, LLM
   providers, and documentation approvals are behind a different token or
   loopback access.
@@ -232,7 +233,7 @@ link to `GET /zip/{id}`. Arca builds the archive from the lock's file list,
 checks each size before adding it, and caches it under `state/zips/<id>/`; the
 endpoint is deliberately limited to `kind = "git"`. Other items are downloaded
 file by file. PDFs are served inline with `Content-Disposition: inline`, so a
-paper or manual opens in the browser's PDF viewer without a save dialog.
+PDF inside any item opens in the browser's PDF viewer without a save dialog.
 
 Catalog search matches the item id, kind, repository, role, notes, category,
 volume, target, revision, tags and the published documentation (summary,

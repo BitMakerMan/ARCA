@@ -68,7 +68,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -92,6 +92,7 @@ Query parameters:
 | `full` | boolean | Include each item's `files` array. Without it, `files` is empty. |
 | `complete` | boolean | Keep only complete (`true`) or incomplete (`false`) items. |
 | `kind` | string | Case-insensitive filter: `model`, `dataset`, `git`, or `manual`. |
+| `lang` | string | Language for the compact `docs` metadata: `en` or `it`, default `en`. Falls back to English, then to any published variant. |
 
 Response shape:
 
@@ -113,6 +114,7 @@ An item has these fields:
 | `repo_type` | Source repository type, when known. |
 | `revision` | Resolved immutable commit, or the requested revision for some manual/git items. |
 | `revision_requested` | Revision requested in the manifest. |
+| `source_url`, `source_revision_url` | Canonical upstream page and revision permalink, when recorded. |
 | `downloaded_at` | Lock timestamp when complete. |
 | `tier` | `core`, `extended`, or `optional`. |
 | `category`, `format`, `family`, `role`, `notes`, `tags` | Manifest metadata. |
@@ -129,6 +131,12 @@ An item has these fields:
 | `aliases` | Mutable aliases such as `latest` or the requested revision. |
 | `release_warning` | Descriptor/lock mismatch, unavailable content, or an alias conflict between volumes. |
 | `files` | File entries: `path`, `size`, `sha256`. Empty unless `full=true`. |
+| `docs` | Compact published documentation in the requested language: `summary`, `description`, `role`, `category`, `family`, `tags`, `highlights`, `use_cases`, `hardware`, `warnings`, `lang`, `lang_requested`, `lang_fallback`, `available_langs`, `approved_at`. Omitted when nothing is published. |
+
+The web UI filters this response in the browser by matching every
+whitespace-separated word against the item metadata and the compact `docs`
+fields. There is no server-side search endpoint, and file contents are not
+indexed.
 
 A release descriptor is written under `00_meta/releases/<artifact>/<release>.json`
 after the lock, with aliases under `00_meta/aliases/<artifact>.json`. Both are
@@ -148,10 +156,13 @@ curl.exe "http://127.0.0.1:8080/api/catalog?kind=dataset&full=true"
 ### GET /api/items/{id}
 
 Returns a single item object in the same shape as a catalog item, including its
-`files` array with SHA-256 values. Returns `404` if the ID is not indexed.
+`files` array with SHA-256 values. `?lang=en|it` selects the compact `docs`
+variant. Returns `404` if the ID is not indexed.
 
 ```powershell
 curl.exe http://127.0.0.1:8080/api/items/my-model
+
+curl.exe "http://127.0.0.1:8080/api/items/my-model?lang=it"
 ```
 
 ### GET /api/docs/{id}
