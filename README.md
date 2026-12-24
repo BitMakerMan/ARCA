@@ -16,6 +16,8 @@
 
 **An offline archive for AI models, datasets, and git repositories.**
 
+Project site: [bitmakerman.github.io/ARCA](https://bitmakerman.github.io/ARCA/).
+
 Arca is a single Rust binary that runs a local HTTP archive. It starts empty:
 you decide what to plan, download, clone, or import. Completed content is
 described in `manifest.json` and recorded in a lock: per-file SHA-256 hashes for
@@ -603,7 +605,7 @@ installer remain on the roadmap.
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
-| [specs/versioned-registry/](specs/versioned-registry/README.md) | Planned versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
+| [specs/versioned-registry/](specs/versioned-registry/README.md) | Partially implemented versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
@@ -634,19 +636,20 @@ volume filter in the public catalog. The **0.4.0** line added volume management,
 the global sharing switch (off by default) and the review-first Add & download
 flow.
 
-The next planned program is a **versioned, pull-only local registry** between
-upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
-aliases, an Ollama source with the complete bundle, a runner client that writes
-the local Ollama store, volume mirroring and state backup, git history and paper
-metadata. It is additive: the current manifest, locks, item APIs and public file
-routes keep working. The design and phased plan are in
+The current program is a **versioned, pull-only local registry** between
+upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs, aliases, an
+Ollama source with the complete bundle, a runner client that writes the local
+Ollama store, volume mirroring and state backup, git history and paper metadata.
+It is additive: the current manifest, locks, item APIs and public file routes
+keep working. The design and phased plan are in
 [`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
-layer, retention snapshots and the additive blob store are implemented:
-immutable descriptors, aliases, synthetic releases for old locks, an admin
-backfill, hardlink/copy snapshots before an update, per-artifact retention with
-pinning, and content-addressed objects with previewed garbage collection. The
-Ollama source, runner client, mirror, git history and papers are not implemented
-yet.
+layer, retention snapshots, the additive blob store and the Ollama source are
+implemented: immutable descriptors, aliases, synthetic releases for old locks,
+an admin backfill, hardlink/copy snapshots before an update, per-artifact
+retention with pinning, content-addressed objects with previewed garbage
+collection, and complete Ollama bundles with every layer, the exact manifest
+bytes and the selected platform variant. The runner client, mirror, git history
+and papers are not implemented yet.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
@@ -660,8 +663,8 @@ power-loss, restore and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. An Ollama registry source, complete bundle import and a runner pull client
-   that materializes the local Ollama store.
+1. A runner pull client that materializes the local Ollama store, and the
+   optional OCI `/v2` endpoint.
 2. Volume mirroring and automated state backup.
 3. Git history, LFS and submodules; paper and engine artifact metadata.
 4. Multi-location deduplication by SHA-256, with one catalog entry and several
