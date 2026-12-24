@@ -3,7 +3,7 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## Unreleased
+## 0.7.0 - 2026-12-24
 
 ### Added
 
@@ -34,6 +34,21 @@ versioning.
   with ETag support; an offline check keeps the last known result. Arca does not
   download, replace or run the binary: release assets are checksummed but
   unsigned.
+
+### Fixed
+
+- **Archived file responses**: every route that serves archived bytes now applies
+  the sandbox CSP in `serve_item_path()`, including the Hugging Face-compatible
+  `/{repo}/resolve/...` and `/datasets/{repo}/resolve/...` forms. GET, HEAD and
+  Range keep their status, bytes and headers for HTML, SVG and PDF.
+- **Italian singular status**: one completed item shows "Completato"; the plural
+  filter label stays "Completi".
+
+### Security
+
+- **Pinned CI actions**: every step in `.github/workflows/` uses a full commit
+  SHA with the version in a comment, and a regression test rejects tags or
+  branches.
 
 ## 0.6.0 WIP re-release - 2026-12-24
 

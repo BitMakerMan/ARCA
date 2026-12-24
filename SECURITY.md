@@ -6,7 +6,7 @@ Arca is pre-1.0. Security fixes land on the latest release line.
 
 | Version | Supported |
 | --- | --- |
-| 0.2.x | Yes |
+| 0.7.x | Yes |
 | Earlier | No |
 
 Supported platforms and their validation status are listed in
@@ -44,8 +44,10 @@ Arca is designed for a trusted local network and a single administrator.
 - **Browser hardening.** The UI is served with a nonce-based
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
-  `Permissions-Policy`. Files from the archive are served under a CSP sandbox,
-  so an archived HTML or SVG document cannot run script in the Arca origin.
+  `Permissions-Policy`. Files from the archive are served under a sandbox CSP in
+  `serve_item_path()`, so every file route, including the Hugging
+  Face-compatible `/resolve/` forms, prevents an archived HTML or SVG document
+  from running script in the Arca origin.
 - **No telemetry.** Arca does not call home. The UI loads no external assets.
 - **Downloads.** Remote content is fetched from the configured Hugging Face
   endpoint over TLS, verified by SHA256 and published atomically. Partial files

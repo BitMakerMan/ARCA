@@ -484,10 +484,12 @@ mod tests {
 
     #[test]
     fn reports_a_newer_release_but_not_the_same_one() {
-        let newer = release("0.7.0", vec![]);
+        let current = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let newer_version = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);
+        let newer = release(&newer_version, vec![]);
         let value = view(Some(&newer), None, false);
         assert_eq!(value["current"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(value["latest"], "0.7.0");
+        assert_eq!(value["latest"], newer_version);
         assert_eq!(value["available"], true);
         assert_eq!(value["stale"], false);
         assert!(value["checked_at"].as_str().is_some());
