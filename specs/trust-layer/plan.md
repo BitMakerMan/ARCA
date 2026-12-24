@@ -29,29 +29,31 @@ it does not re-open them unless a fact contradicts the decision.
 
 ## Session 001 — Trust contract, canonical content root and signing primitives
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** confirm the trust contract against the current code and implement the deterministic content
 root plus the RSA-4096 key/signature primitives behind tests, without changing sharing behavior.
 
-- [ ] Confirm D1–D39 against `src/archive.rs`, `src/metainfo/canonical.rs`,
+- [x] Confirm D1–D39 against `src/archive.rs`, `src/metainfo/canonical.rs`,
       `src/metainfo/persist.rs`, `src/import.rs`, `src/sharing/*`, `src/runner.rs`, `src/server.rs`
       and `src/config.rs`; record any deviation (including the RSA-4096 deviation from `RELEASE.md`
       Ed25519 wording).
-- [ ] Add a canonical content-root implementation with a documented versioned domain prefix and
+- [x] Add a canonical content-root implementation with a documented versioned domain prefix and
       golden vectors (single file, multi-file, unicode paths, empty file, empty git header-only
       root per D32).
-- [ ] Add the RustCrypto `rsa` dependency (RSA-4096, RSA-PSS/SHA-256 with fixed 32-byte salt),
+- [x] Add the RustCrypto `rsa` dependency (RSA-4096, RSA-PSS/SHA-256 with fixed 32-byte salt),
       deterministic key-id `rsa4096:` + hex(SHA-256(SPKI DER)), PKCS#8 PEM private-key file (0600)
       and SPKI DER public key rules (D25); no private key in logs/archive/metrics.
-- [ ] Implement the small custom canonical JSON writer (D31: sorted keys, compact UTF-8, deterministic
-      escaping, strings/ints/arrays/objects only, no floats/duplicates) and sign/verify primitives
-      for the payload domain strings (`arca.lock.v1`, `arca.arcalink.v1`), excluding target (D6),
-      with round-trip and tamper-failure tests and golden byte vectors.
-- [ ] Add a streaming file verification helper usable by later sessions (bounded memory) and
+- [x] Implement the small custom canonical JSON writer (D31: sorted keys, compact UTF-8, deterministic
+      escaping, strings/ints/booleans/arrays/objects only, no floats/null/duplicates) and sign/verify
+      primitives for the payload domain strings (`arca.lock.v1`, `arca.arcalink.v1`), excluding
+      target (D6), with round-trip and tamper-failure tests and golden byte vectors.
+- [x] Add a streaming file verification helper usable by later sessions (bounded memory) and
       old-lock compatibility tests.
-- [ ] Confirm the launch gate enforcement points (config validation + runtime guard, D37), policy
+- [x] Confirm the launch gate enforcement points (config validation + runtime guard, D37), policy
       mode names (D26), trust-keys schema (D33) and public serving semantics (D34); record where
       validation/start paths will check them.
-- [ ] Update `progress.md`, `plan.md`, `NEXT-SESSION-PROMPT.md` and the session note.
+- [x] Update `progress.md`, `plan.md`, `NEXT-SESSION-PROMPT.md` and the session note.
 
 **Exit:** content root golden vectors and signature primitives pass offline tests; existing archives
 still load; no sharing behavior changed yet.

@@ -1,7 +1,6 @@
 # Trust layer and untrusted-peer launch gates
 
-**Status:** Planned — specification written and decisions resolved (2026-12-24); no implementation
-sessions executed
+**Status:** In progress — Session 001 complete (2026-12-24); Sessions 002–007 pending
 **Created:** 2026-12-24
 **Scope:** Arca Phase 2 Trust for peer-shared content — canonical content root, RSA-4096-signed
 locks, portable `.arcalink` descriptors, trust policy, verification before use, quarantine, key
@@ -96,7 +95,7 @@ exit criteria and evidence trail.
 | D28 | Rotation uses overlapping key-id trust; revoked keys fail closed for new verification; the operator re-signs. |
 | D29 | Trust is enforced at seed start, completed swarm download, runner install, untrusted import/update, and public serving of quarantined/revoked items. |
 | D30 | Trust gates come first; then static/private seed; then DHT announce wiring and wide mode; a production seed server remains a separate spec. |
-| D31 | Signed payloads use **canonical JSON**: UTF-8, compact (no insignificant whitespace), object keys sorted, deterministic escaping, only strings/integers/arrays/objects (no floats, no duplicate keys), prefixed by the domain string plus newline. It is implemented with a small custom deterministic writer for the typed trust envelope (no new canonicalization crate), with golden byte vectors freezing the format. |
+| D31 | Signed payloads use **canonical JSON**: UTF-8, compact (no insignificant whitespace), object keys sorted, deterministic escaping, only strings/integers/booleans/arrays/objects (no floats, no null, no duplicate keys), prefixed by the domain string plus newline. It is implemented with a small custom deterministic writer for the typed trust envelope (no new canonicalization crate), with golden byte vectors freezing the format. |
 | D32 | Empty git file lists use a documented header-only empty-list content root; repo/commit/revision are bound by the signature. |
 | D33 | Trust policy stores trusted/revoked keys in a separate versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]` with `key_id`/`name`/`scopes`, `[[revoked]]` with `key_id`/`effective`/`reason`); `[trust]` in `arca.toml` holds mode/flags/`keys_file`. |
 | D34 | In `local_only`, legacy unsigned items remain readable/servable locally; in `lan_trusted`/`strict`, unsigned/untrusted items are removed from the public catalog and return `404` on public routes (admin still sees them); quarantined/revoked items are blocked in every mode. |
@@ -116,8 +115,8 @@ not re-open them unless a fact contradicts the decision.
 |---|---|---|
 | Q1 | Content-root canonicalization | D23 — domain-separated SHA-256 over sorted `(path, size, sha256)` entries; golden vectors. |
 | Q2 | Signature placement | D24 — sidecar `00_meta/trust/items/<id>.json` mirrored in `.arcalink`; lock schema 1 unchanged. |
-| Q3 | Signing payload serialization | D31 — canonical JSON (sorted keys, compact UTF-8, deterministic escaping, strings/ints/arrays/objects only) with domain prefix. |
-| Q4 | Publisher crypto and key format | D5/D25 — RSA-4096 RSA-PSS/SHA-256 via RustCrypto `rsa`; PKCS#8 PEM private key (0600), SPKI DER public key, `rsa4096:sha256` key id, base64 signature. |
+| Q3 | Signing payload serialization | D31 — canonical JSON (sorted keys, compact UTF-8, deterministic escaping, strings/ints/booleans/arrays/objects only) with domain prefix. |
+| Q4 | Publisher crypto and key format | D5/D25 — RSA-4096 RSA-PSS/SHA-256 via RustCrypto `rsa`; PKCS#8 PEM private key (0600), SPKI DER public key, `rsa4096:<sha256-spki-hex>` key id, base64 signature. |
 | Q5 | Trust policy storage schema | D33 — `[trust]` in `arca.toml` plus versioned `config/trust-keys.toml` with `[[keys]]` and `[[revoked]]`. |
 | Q6 | Default policy mode | D26 — `local_only` default; `lan_trusted`/`strict` explicit opt-ins. |
 | Q7 | Untrusted/unsigned public serving | D34 — `local_only` keeps local serving; `lan_trusted`/`strict` hide untrusted/unsigned from public catalog/routes (`404`); quarantined/revoked always blocked; admin retains visibility. |

@@ -119,7 +119,8 @@ Canonical signing rule (D31):
   `signature`, `algorithm` and the informational `publisher.name` are not signed.
 - Canonical JSON means UTF-8, no insignificant whitespace, object keys sorted lexicographically by
   UTF-8 bytes, arrays in given order, strings escaped deterministically (minimal escapes plus
-  `\u00XX` for other control characters), no floats (integers only), no duplicate keys and no NaN.
+  `\u00XX` for other control characters), no floats (integers only), booleans allowed for fields
+  such as `.arcalink` `gated`, no null, no duplicate keys and no NaN.
   It is produced by a small custom deterministic writer for the typed trust envelope (no new
   canonicalization crate), with golden byte vectors freezing the format (D31).
 - The signature is **RSA-PSS/SHA-256 with a fixed 32-byte salt** over those bytes using a 4096-bit

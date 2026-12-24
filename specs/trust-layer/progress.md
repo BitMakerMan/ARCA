@@ -1,7 +1,7 @@
 # Progress
 
-**Status:** Planned — specification written and decisions resolved (2026-12-24); no implementation sessions executed
-**Branch:** not started (spec package untracked)
+**Status:** In progress — Session 001 done (2026-12-24); Sessions 002–007 pending
+**Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
 ## Status table
@@ -9,8 +9,8 @@
 | Session | Scope | Status | Notes |
 |---|---|---|---|
 | 000 | Spec scaffolding | Done | Created this package; docs only, no code changed |
-| 001 | Trust contract, content root, signing primitives | Not started | Next session; confirm D1–D39 and implement root/canonical-JSON/RSA-4096 primitives |
-| 002 | Signed lock sidecar, `.arcalink`, trust CLI | Not started | Depends on S001 |
+| 001 | Trust contract, content root, signing primitives | Done | Confirmed D1–D39; added `src/trust` content root, canonical JSON, RSA-4096 RSA-PSS/SHA-256 primitives, streaming verification and old-lock fixture tests; no behavior changes |
+| 002 | Signed lock sidecar, `.arcalink`, trust CLI | Not started | Next session; depends on S001 |
 | 003 | Trust policy, verification before use, quarantine | Not started | Depends on S001/S002 |
 | 004 | Key lifecycle, rotation/revocation, tamper matrix | Not started | Depends on S003 |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Not started | Can start after S001 contract confirmation; must close before untrusted exposure |
@@ -43,8 +43,9 @@
   `release/windows-ci-observation` and the out-of-matrix qBittorrent observation.
 - `SECURITY.md` and `docs/SHARING.md` state sharing is experimental and must stay off until the
   Trust-layer review; `RELEASE.md` makes Phase 2 Trust an entry criterion for Phase 3 Share.
-- `Cargo.toml` has no signature dependency yet (`rsa` is not present); `sha2` and `hex` are already
-  present. The decision pass selects RustCrypto `rsa` (RSA-4096, RSA-PSS/SHA-256).
+- `Cargo.toml` baseline had no signature dependency (`rsa` was not present); `sha2` and `hex` were
+  already present. Session 001 added RustCrypto `rsa` 0.9.10, `rand_core` 0.6 and `base64` 0.22 for
+  RSA-4096, RSA-PSS/SHA-256 (D5/D25).
 - `Config::load` validates additive optional sections with `#[serde(default)]`; default
   `sharing.enabled=false`, `dns_seed.enabled=true` (host required when sharing enabled), DHT
   defaults to public bootstrap routers.
@@ -66,6 +67,15 @@
   optional freshness checks, manual `.arcalink` ingestion, config+runtime launch-gate guard,
   global limits + proxy contract, staged gate opening, header-only empty git root, and exclusion of
   target from signed payloads. Docs only.
+- **Session 001 — Trust contract and primitives (2026-12-24).** Confirmed D1–D39 against the code
+  (no contradiction; RSA-4096 deviation from `RELEASE.md` Ed25519 wording remains recorded for
+  Session 007). Added `src/trust/`: domain-separated content root with golden vectors and header-only
+  empty-list root (D23/D32), custom deterministic canonical JSON writer (D31), RSA-4096
+  RSA-PSS/SHA-256 with fixed 32-byte salt via RustCrypto `rsa` 0.9.10 (D5/D25), PKCS#8 PEM/SPKI
+  DER/key-id/base64 helpers, domain separation, streaming bounded-memory file verification and
+  old-lock compatibility fixtures/tests. Recorded planned Session 003 enforcement points (D26/D33/
+  D34/D37). No manifest/lock schema, config, sharing, runner, server, CLI or policy behavior changed;
+  no commit made. See `sessions/SESSION-001.md`.
 
 ## Questions and resolutions
 
@@ -73,8 +83,8 @@
 |---|---|---|---|
 | Q1 | Content-root canonicalization | D23, `target-architecture.md` §2.1, `plan.md` S001 | Resolved — domain-separated SHA-256 over sorted `(path, size, sha256)` entries; golden vectors |
 | Q2 | Signature placement | D24, `target-architecture.md` §2.2–2.3 | Resolved — sidecar `00_meta/trust/items/<id>.json` and `.arcalink`; lock schema 1 unchanged |
-| Q3 | Signing payload serialization | D31, `target-architecture.md` §2.2 | Resolved — canonical JSON (sorted keys, compact UTF-8, deterministic escaping, no floats) with domain prefix |
-| Q4 | Publisher crypto and key format | D5/D25, `target-architecture.md` §6 | Resolved — RSA-4096 RSA-PSS/SHA-256 with fixed 32-byte salt via RustCrypto `rsa`; PKCS#8 PEM private key (0600), SPKI DER public key, `rsa4096:sha256` key id, base64 signature; departs from `RELEASE.md` Ed25519 wording (S007 updates) |
+| Q3 | Signing payload serialization | D31, `target-architecture.md` §2.2 | Resolved — canonical JSON (sorted keys, compact UTF-8, deterministic escaping, strings/ints/booleans/arrays/objects, no floats/null) with domain prefix |
+| Q4 | Publisher crypto and key format | D5/D25, `target-architecture.md` §6 | Resolved — RSA-4096 RSA-PSS/SHA-256 with fixed 32-byte salt via RustCrypto `rsa`; PKCS#8 PEM private key (0600), SPKI DER public key, `rsa4096:<sha256-spki-hex>` key id, base64 signature; departs from `RELEASE.md` Ed25519 wording (S007 updates) |
 | Q5 | Trust policy storage schema | D33, `target-architecture.md` §3 | Resolved — `[trust]` in `arca.toml` + versioned `config/trust-keys.toml` with `[[keys]]`/`[[revoked]]` |
 | Q6 | Default policy mode | D26, `target-architecture.md` §3 | Resolved — `local_only` default; `lan_trusted`/`strict` explicit |
 | Q7 | Untrusted/unsigned public serving | D34, `target-architecture.md` §4.5 | Resolved — `local_only` keeps local serving; `lan_trusted`/`strict` hide untrusted/unsigned from public catalog/routes (`404`), admin still sees; quarantined/revoked blocked in all modes |
@@ -92,10 +102,12 @@
 
 ## Blockers
 
-- No blocker for Session 001. It is a confirmation plus primitives session; it needs only local code
-  and adding the RustCrypto `rsa` crate (confirm it resolves/builds in the offline environment).
-  All policy/crypto/JSON-format decisions are fixed (D1–D39; salt = 32 bytes; custom canonical JSON
-  writer).
+- Session 001 completed with no blocker. The RustCrypto `rsa` crate was not pre-cached, but
+  `cargo fetch` resolved and downloaded `rsa` 0.9.10 and its dependencies in this environment;
+  builds/tests pass offline afterward from the local Cargo cache.
+- Session 001 follow-up (resolved 2026-12-24): `.arcalink` carries `gated` as a boolean; D31 was
+  amended to allow booleans (alongside strings/integers/arrays/objects, still no floats/null) and
+  the typed canonical writer supports booleans with tests. Lock sidecar payloads contain no booleans.
 - Later gates depend on them:
   - Trust release gate (`RELEASE.md` Phase 2): required before untrusted-peer sharing.
   - `security/dependency-audit`: needs `cargo audit`/RustSec or a recorded environment limitation and
@@ -114,4 +126,13 @@
   `specs/*` packages.
 - `git status --short` at scaffolding time showed only untracked spec packages; no tracked file
   changed by this session.
-- Future sessions must record exact commands and outcomes here and in their session note.
+- **Session 001 (2026-12-24):**
+  - `cargo fetch` → resolved/downloaded `rsa` v0.9.10, `rand_core` v0.6.4, `base64` v0.22 and
+    transitive crates; succeed.
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings; the pre-existing
+    `package.homepage` manifest warning did not appear with cargo 1.100.1).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 694 passed, 0 failed; main
+    unittests 667 passed, 0 failed; no ignored tests.
+  - Future sessions must record exact commands and outcomes here and in their session note.

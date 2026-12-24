@@ -27,5 +27,6 @@ pub mod scan;
 pub mod server;
 pub mod settings;
 pub mod sharing;
+pub mod trust;
 pub mod update;
 pub mod volumes;
