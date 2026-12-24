@@ -5,11 +5,55 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+## 0.6.0 WIP re-release — 2026-12-24
+
+The 2026-12-20 publication was withdrawn. Version `0.6.0` was rebuilt from
+`main` at `91ca232`; the `v0.6.0` tag was re-created on that commit. The
+exception to the asset-immutability rule is recorded in
+[RELEASE.md](../RELEASE.md).
+
+- **Code:** `main` `91ca232`, tagged `v0.6.0`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Node 26.13.0; Windows
+  release smoke against the published asset, with isolated configuration and
+  state on port 8093; `D:\ARCA_SERVER` (port 8080) was not modified
+- **CI:** `main` push run `51483062309` passed all ten jobs
+  (supply-chain, Ubuntu, Windows, aarch64 build, aarch64 native smoke and five
+  fuzz targets). Release run `51485171460` passed all six jobs from tag
+  `v0.6.0`.
+- **Local gates:** `cargo fmt --all -- --check`, `cargo clippy --locked
+  --all-targets -- -D warnings`, `cargo test --locked --all-targets`
+  (637 passed), `node --check` on both web scripts, `cargo doc --no-deps` and
+  `cargo deny --locked check` passed.
+- **Published asset smoke:** the release Windows ZIP extracted to `arcad.exe`;
+  `arcad.exe --version` printed `arcad 0.6.0`; `/health` reported 65 complete
+  items; the embedded UI contained the WIP banner, sharing warning and
+  client-side search hint; `/zip/huggingface_hub` returned a 3,323,336-byte
+  attachment; a non-git item returned `400`; a PDF returned
+  `Content-Disposition: inline`.
+
+All nine release assets were downloaded through the API. The four payload
+hashes matched both `SHA256SUMS` and the per-asset sidecars:
+
+```text
+e74c9de7fc417697a093af47be606b957448247406727bc551f4849c15a00c05  arca-install-0.6.0.tar.gz
+f3cc3e110d84520b19ac373498fab10cd88bd29dde6e2cb0170c6d6d07cb2598  arcad-0.6.0-aarch64-unknown-linux-gnu.tar.gz
+d29c06d0d888afb45f9a9a8ae27b5001fb2e1fa94fa80ed64bab585cab0e0c7d  arcad-0.6.0-x86_64-pc-windows-msvc.zip
+af4e4c4b096b03d9b5b086f468468ef46c0b369a999903ca5ed296b4e0e1ee32  arcad-0.6.0-x86_64-unknown-linux-gnu.tar.gz
+```
+
+The Windows archive contained only `arcad.exe`. Both Linux archives contained
+`arcad`. The installer bundle contained `install.sh`, `uninstall.sh`,
+`systemd/arcad.service.in` and `arca.toml.example`. The aarch64 native smoke job
+verified its checksum and ran the packaged binary. The physical Raspberry Pi,
+10 TB disk, power-loss, restore, 72-hour soak, external audit and signing gates
+remain open.
+
 ## End-to-end QA run 0.6.x — 2026-12-21
 
 Real end-to-end run on the 0.6.0 line, on the release binary, with isolated
-configuration, state and archives. This section is not a published release:
-the version stays `0.6.0` and no tag or asset was produced.
+configuration, state and archives. No tag or asset was produced from that
+branch; the eventual re-release used `main` at `91ca232` (see the re-release
+section above).
 
 - **Code:** branch `qa/0.6.x-e2e-20261221` from `87ef318`
 - **Environment:** Windows 11 x86_64, Rust 1.100.1, Node 26.13, Python 3.13.2
@@ -17,8 +61,8 @@ the version stays `0.6.0` and no tag or asset was produced.
   Ollama on `127.0.0.1:11434` (`phi3.5:latest`)
 - **Isolation:** `%TEMP%\arca-qa-20261221-004704`, ports 18080 and 18081;
   `D:\ARCA_SERVER` (port 8080) and `D:\archivio_ai` were not touched
-- **CI:** not run; all six workflows remain disabled while the repository is
-  private
+- **CI:** not run for this check; all six workflows were disabled at the time
+  and were re-enabled on 2026-12-24 (see the re-release section above)
 
 ### Gates on the final binary
 
@@ -114,17 +158,17 @@ the version stays `0.6.0` and no tag or asset was produced.
   a selected HF item has no lock, while manual items without a lock are
   skipped.
 
-## Unreleased 0.6.x maintenance — 2026-12-21
+## 0.6.x maintenance checks — 2026-12-21
 
 Local checks for the provider-fallback and licence-metadata changes on the
-0.6.0 line. This section is not a published release: the version stays `0.6.0`
-and no tag or asset was produced.
+0.6.0 line. These checks did not produce a tag or asset; the eventual re-release
+used `main` at `91ca232`.
 
 - **Code:** working tree on `main` after `95d0789`
 - **Environment:** Windows 11 x86_64, Rust 1.100.1, headless Edge through
   `playwright-core` 1.66.1, isolated loopback server on port 18099
-- **CI:** not run; all six workflows remain disabled while the repository is
-  private
+- **CI:** not run for this check; all six workflows were disabled at the time
+  and were re-enabled on 2026-12-24 (see the re-release section above)
 
 | Check | Command | Result |
 |---|---|---|
@@ -163,11 +207,15 @@ and no tag or asset was produced.
   metadata / README.md` and `mit / manifest / NO LICENCE FILE` with one policy
   warning.
 
-Not covered here: CI, release assets, physical Raspberry Pi hardware, power
-loss, restore, soak, external audit and signing. Those gates keep the status
-recorded in the 0.6.0 section below.
+CI and release assets are covered by the WIP re-release section above. Physical
+Raspberry Pi hardware, power loss, restore, soak, external audit and signing
+remain open and are not claimed here.
 
-## 0.6.0 — 2026-12-20
+## 0.6.0 — 2026-12-20 (withdrawn)
+
+These assets were withdrawn on 2026-12-24 and replaced by the WIP re-release
+above. The dates, hashes and repository visibility below describe the original
+publication and are kept as history.
 
 - **Date:** 2026-12-20
 - **Code:** `feature/0.6.0-settings-ui` head `e9f5cc7`, merged to `main` as
@@ -289,8 +337,8 @@ The release was published on 2026-12-20 at 22:28:28Z. The tag is annotated but
 unsigned: no signing key is configured, the same limitation recorded for earlier
 releases. Private-repository Actions jobs were blocked by an account billing
 message, so with maintainer approval the repository was public from 21:49:18Z to
-22:28:32Z for the checks and the tagged release. It was restored to private
-immediately after publication, and `private=true` was confirmed.
+22:28:32Z for the checks and the tagged release, then restored to private. The
+repository was made public again on 2026-12-24, before the re-release.
 
 ### Not verified
 
@@ -599,7 +647,8 @@ translation scan with no leftover dictionary keys in the tested screens.
 - Physical Raspberry Pi 4, 10 TB disk, USB power, cooling, power loss, `fsck`,
   backup restore and a 72-hour soak.
 - An external security audit and cryptographic signing of tags or assets.
-- Docker/GHCR publication; there is no Dockerfile and the repository is private.
+- Docker/GHCR publication; there is no Dockerfile and no registry publish
+  workflow.
 - Cloud LLM providers and very small models for documentation generation.
 - Safari, Firefox and physical mobile devices.
 - The GLM download and import; the operator will import it through Arca.
