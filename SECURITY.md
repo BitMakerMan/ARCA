@@ -114,6 +114,9 @@ No system can be guaranteed 100% secure. The current known residual risks are:
   key. A compromise of the GitHub account or the release workflow could replace
   both an asset and its checksum. Protected `main`, SHA-pinned CI actions, a
   draft review and a second maintainer reduce but do not eliminate this risk.
+  Every action in `.github/workflows/` is pinned to a full commit SHA with the
+  human-readable version in a trailing comment; a test fails when a tag or
+  branch is used.
 - The Linux installer verifies a downloaded binary against the release
   `.sha256` file. If `ARCA_SHA256` is not supplied for a local binary, the
   installer trusts the local file; build from a reviewed checkout.

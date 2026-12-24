@@ -1306,6 +1306,56 @@ mod security_tests {
     }
 
     #[test]
+    fn workflow_actions_are_pinned_to_full_commit_shas() {
+        const WORKFLOWS: &[(&str, &str)] = &[
+            ("ci.yml", include_str!("../.github/workflows/ci.yml")),
+            ("crash.yml", include_str!("../.github/workflows/crash.yml")),
+            (
+                "fuzz-nightly.yml",
+                include_str!("../.github/workflows/fuzz-nightly.yml"),
+            ),
+            (
+                "interop.yml",
+                include_str!("../.github/workflows/interop.yml"),
+            ),
+            (
+                "release.yml",
+                include_str!("../.github/workflows/release.yml"),
+            ),
+            ("soak.yml", include_str!("../.github/workflows/soak.yml")),
+        ];
+        for (name, body) in WORKFLOWS {
+            for (index, line) in body.lines().enumerate() {
+                let trimmed = line.trim_start().trim_start_matches("- ").trim_start();
+                let Some(spec) = trimmed.strip_prefix("uses:") else {
+                    continue;
+                };
+                let spec = spec.trim();
+                let Some((action, rest)) = spec.rsplit_once('@') else {
+                    panic!("{name}:{}: action without a revision: {spec}", index + 1);
+                };
+                let rev = rest.split_whitespace().next().unwrap_or("");
+                assert_eq!(
+                    rev.len(),
+                    40,
+                    "{name}:{}: {action} is not pinned to a full SHA",
+                    index + 1
+                );
+                assert!(
+                    rev.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{name}:{}: {action} has a non-hex revision",
+                    index + 1
+                );
+                assert!(
+                    rest.contains('#'),
+                    "{name}:{}: {action} is missing the version comment",
+                    index + 1
+                );
+            }
+        }
+    }
+
+    #[test]
     fn git_zip_and_pdf_preview_are_wired() {
         assert!(INDEX_JS.contains("function zipHref"));
         assert!(INDEX_JS.contains("/zip/"));
