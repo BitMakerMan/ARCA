@@ -1,0 +1,247 @@
+# Execution plan
+
+Sessions are PR-sized and ordered by dependency. Each session must leave the tree buildable, the
+existing test suite green, old archives readable, and sharing behavior unchanged unless the session
+explicitly tightens the launch gate. Update the checkboxes here and record details in `progress.md`
+and `sessions/SESSION-NNN.md`.
+
+The policy questions Q1–Q18 were resolved in the decision pass and recorded as D23–D39 (plus D6
+target exclusion, D5/D25 crypto and D31 canonical JSON). Session 001 confirms them against the code;
+it does not re-open them unless a fact contradicts the decision.
+
+---
+
+## Session 000 — Specification and study
+
+**Status:** Done — 2026-12-24.
+
+- [x] Study the current manifest/lock, verification/import/quarantine, sharing policy and runtime,
+      discovery/bootstrap, runner, public serving, config and release/security docs.
+- [x] Record the baseline in `context.md`.
+- [x] Define the trust artifacts, policy modes, verification flows, launch gate and bootstrap order.
+- [x] Define sessions, risks, decisions and open questions.
+- [x] Pre-create `sessions/SESSION-001.md` and `NEXT-SESSION-PROMPT.md`.
+
+**Exit:** a durable, reviewable specification; no production code changed.
+**Non-goals:** no code, dependency, schema, configuration or docs outside the spec package.
+
+---
+
+## Session 001 — Trust contract, canonical content root and signing primitives
+
+**Goal:** confirm the trust contract against the current code and implement the deterministic content
+root plus the RSA-4096 key/signature primitives behind tests, without changing sharing behavior.
+
+- [ ] Confirm D1–D39 against `src/archive.rs`, `src/metainfo/canonical.rs`,
+      `src/metainfo/persist.rs`, `src/import.rs`, `src/sharing/*`, `src/runner.rs`, `src/server.rs`
+      and `src/config.rs`; record any deviation (including the RSA-4096 deviation from `RELEASE.md`
+      Ed25519 wording).
+- [ ] Add a canonical content-root implementation with a documented versioned domain prefix and
+      golden vectors (single file, multi-file, unicode paths, empty file, empty git header-only
+      root per D32).
+- [ ] Add the RustCrypto `rsa` dependency (RSA-4096, RSA-PSS/SHA-256 with fixed 32-byte salt),
+      deterministic key-id `rsa4096:` + hex(SHA-256(SPKI DER)), PKCS#8 PEM private-key file (0600)
+      and SPKI DER public key rules (D25); no private key in logs/archive/metrics.
+- [ ] Implement the small custom canonical JSON writer (D31: sorted keys, compact UTF-8, deterministic
+      escaping, strings/ints/arrays/objects only, no floats/duplicates) and sign/verify primitives
+      for the payload domain strings (`arca.lock.v1`, `arca.arcalink.v1`), excluding target (D6),
+      with round-trip and tamper-failure tests and golden byte vectors.
+- [ ] Add a streaming file verification helper usable by later sessions (bounded memory) and
+      old-lock compatibility tests.
+- [ ] Confirm the launch gate enforcement points (config validation + runtime guard, D37), policy
+      mode names (D26), trust-keys schema (D33) and public serving semantics (D34); record where
+      validation/start paths will check them.
+- [ ] Update `progress.md`, `plan.md`, `NEXT-SESSION-PROMPT.md` and the session note.
+
+**Exit:** content root golden vectors and signature primitives pass offline tests; existing archives
+still load; no sharing behavior changed yet.
+**Non-goals:** no policy enforcement, no quarantine integration, no runner/UI changes, no announce or
+rate-limit work.
+
+---
+
+## Session 002 — Signed lock sidecars, `.arcalink` and trust CLI
+
+**Goal:** sign a complete verified item, write the additive sidecar, produce/validate `.arcalink`, and
+verify them against the current lock/files without touching the lock schema.
+
+- [ ] Add sidecar write/read under `00_meta/trust/items/<safe-id>.json` atomically on writable
+      volumes only; read-only volumes refuse writes.
+- [ ] Define the exact signed payload fields binding item id, source/revision, total bytes, file
+      list/hashes, content root, publisher key id and timestamp, excluding target (D6); unknown or
+      missing fields fail closed.
+- [ ] Add additive CLI commands: RSA-4096 key generation/export (public), sign item, verify trust
+      status, inspect status; all outputs redact private keys.
+- [ ] Produce and validate `.arcalink` JSON using canonical JSON + RSA-PSS/SHA-256 (D31/D5); manual
+      local file/CLI ingestion only (D36); round-trip, unknown-field tolerance, malformed/mismatch
+      rejection, and no-secret/machine-local-path leakage tests.
+- [ ] Verify a signed item matches current lock/files/content root; mismatch, extra/missing file,
+      changed hash and changed revision fail; relocating target still verifies (target excluded).
+- [ ] Keep `arcad verify --hash` semantics unchanged; add trust status alongside it.
+- [ ] Add old-lock/old-archive compatibility fixtures and deterministic golden vectors.
+- [ ] Update docs for the actually implemented commands/format; update progress/plan/prompt/note.
+
+**Exit:** a complete item can be signed and verified, `.arcalink` round-trips, tampered items fail,
+old archives are unaffected, and no lock/manifest schema changed.
+**Non-goals:** no policy modes, no quarantine rename/audit, no runner pull enforcement, no sharing
+start enforcement.
+
+---
+
+## Session 003 — Trust policy, verification before use and quarantine
+
+**Goal:** enforce trust policy at the consumer boundaries and isolate failed verification without
+breaking local archives or existing command semantics.
+
+- [ ] Add additive `[trust]` config (modes `local_only`, `lan_trusted`, `strict`, `keys_file`,
+      quarantine/enforcement flags, optional `max_signature_age_secs`/`require_current_revision` per
+      D35) and versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]`, `[[revoked]]`, D33); old
+      configs load unchanged with `local_only`.
+- [ ] Implement policy evaluation with structured reasons (unsigned, unknown key, revoked key,
+      signature mismatch, content mismatch, malformed descriptor, quarantine) and fail-closed
+      defaults.
+- [ ] Enforce verification before use at: seed start, completed swarm download publication, runner
+      pull install, untrusted import/update, and public serving; implement `local_only` vs
+      `lan_trusted`/`strict` public visibility (`404`/hidden in stricter modes; quarantined/revoked
+      blocked in all modes; admin retains visibility, D34).
+- [ ] Implement quarantine as same-volume atomic rename `<target>.trust-bad-<stamp>` plus append-only
+      audit record; on read-only/full volume record audit and block without moving/deleting (D27);
+      test collisions, restored files, no silent re-baseline, no accidental serving.
+- [ ] Keep local unsigned reading/verification compatible; do not mark unsigned items verified.
+- [ ] Add launch-gate enforcement in config validation and runtime start paths (D37): block
+      wide/untrusted discovery for untrusted peers while the gate is closed; preserve explicit
+      static/private LAN pilot path.
+- [ ] Tests for each mode (allow/block/deny), old archive compatibility, quarantine recovery,
+      structured errors and public/admin access boundaries.
+- [ ] Update docs/progress/plan/prompt/note.
+
+**Exit:** trust policy decides allow/deny consistently at every listed boundary; failed verification
+is quarantined and audited; default mode keeps existing local behavior and blocks untrusted peers.
+**Non-goals:** no key rotation/revocation workflow beyond policy records, no rate-limit/proxy work,
+no DHT announce, no UI redesign.
+
+---
+
+## Session 004 — Key lifecycle, rotation, revocation and tamper matrix
+
+**Goal:** make publisher key changes operationally safe and prove the tamper/replay matrix.
+
+- [ ] Implement key rotation with overlapping trusted keys and explicit retirement; verification
+      accepts both during the overlap and fails after retirement per policy.
+- [ ] Implement revocation records with effective metadata; revoked signatures fail closed for new
+      verification and are surfaced in status; document re-signing flow.
+- [ ] Add explicit recovery procedures (lost key, compromised key, quarantine inspection/restore) as
+      CLI/admin actions and documented runbook.
+- [ ] Ensure key files, backups and `.arcalink` never leak private material; test redaction and
+      permission checks (Unix mode; Windows guidance).
+- [ ] Build the tamper matrix: modified file, reordered file list, truncated lock/descriptor, wrong
+      key, revoked key, replay of an older signed lock, malicious path, missing signature, unknown
+      mode, malformed JSON; include optional `max_signature_age`/current-revision freshness cases
+      (D35) and target-relocation cases (D6).
+- [ ] Add bounded verification/checkpoint behavior for large items and tests for streaming memory
+      bounds.
+- [ ] Update docs/progress/plan/prompt/note.
+
+**Exit:** rotation and revocation work end to end with tests; the full tamper matrix passes; recovery
+is documented and tested offline.
+**Non-goals:** no OS keyring/HSM/passphrase vault, no `.arcalink` registry service, no external audit.
+
+---
+
+## Session 005 — Launch gate, dependency advisory triage and exposure controls
+
+**Goal:** close the operational security gaps that do not require trust artifacts to be deployed,
+while keeping untrusted-peer exposure closed.
+
+- [ ] Confirm and enforce the launch gate in config validation and start paths (D37): default
+      sharing off, wide/public discovery blocked for untrusted peers until trust gates pass;
+      explicit errors and docs.
+- [ ] Run `cargo audit`/RustSec (or document the tool cannot run offline), triage every finding into
+      fix or accepted risk with owner/rationale/evidence/expiry; update `deny.toml`/release notes
+      and close `security/dependency-audit` where evidence supports it.
+- [ ] Implement the exposure/rate-limit posture (D38): add bounded in-process global
+      connection/rate limits for the sharing listener and document/test the mandatory
+      reverse-proxy/firewall contract for any non-loopback/wide exposure; keep existing per-session
+      limits.
+- [ ] Expose counts-only discovery observability on the admin plane: seed/DHT/PEX counts, failures,
+      timeouts, fallbacks, caps; fixed labels/series cap; no addresses/ids/hashes/secrets in metrics;
+      tests for shape/redaction/cardinality.
+- [ ] Add negative tests proving startup remains inert and banned modes/peers cannot start while the
+      gate is closed.
+- [ ] Update docs (`SHARING.md`, `DISCOVERY.md`, `SECURITY.md`, release notes) and
+      progress/plan/prompt/note.
+
+**Exit:** launch gate is enforced and tested; dependency findings are triaged/fixed or accepted with
+expiry; exposure posture is explicit; discovery counters are observable without leaking data.
+**Non-goals:** no DHT announce wiring, no seed server, no trust policy rewrite.
+
+---
+
+## Session 006 — Bootstrap exposure: DHT announce and seed readiness
+
+**Goal:** prepare wide/bootstrap exposure so it cannot run ahead of trust and verification, without
+implementing a production seed server.
+
+- [ ] Replace `AnnounceInput::lookup()` in the live provider with session-aware announce input:
+      shared + verified (trust) + mode-permitted + effective listener port.
+- [ ] Announce only from seed sessions for trusted/verified items; download-only lookups and startup
+      never announce; bound frequency and avoid announce-on-every-refresh hot loops.
+- [ ] Add tests for each gate branch (shared/unshared, verified/unverified, lan/wide, port zero,
+      trust denied) and for counts/log privacy.
+- [ ] Document the seed operator readiness contract per `peer-discovery` D20: authoritative DNS,
+      A/AAAA/TXT `v1`, TTL/refresh rotation, liveness removal, no swarm key/credentials/extra
+      leakage, private LAN seed pilot and failure fallback.
+- [ ] Confirm production seed server/crawler remains a separate future spec; no implementation here.
+- [ ] Update operator docs and progress/plan/prompt/note.
+
+**Exit:** DHT announce is gated by trust/verified/mode with tests; seed readiness contract is
+documented; bootstrap cannot expose untrusted/unverified items; no seed server added.
+**Non-goals:** no production seed server/crawler, no tracker, no relay/hole punching, no v2.
+
+---
+
+## Session 007 — Trust UX, admin status, docs and release gate
+
+**Goal:** make trust state visible and usable for operators, close the evidence trail and open the
+launch gates only when justified.
+
+- [ ] Add additive per-item trust status to CLI/admin status/item API: unsigned/trusted/verified/
+      revoked/tampered/quarantined, publisher key id, last verification time; never label
+      hash-only integrity as verified.
+- [ ] Add additive admin controls (with confirmation/audit) for key list/revocation summary,
+      sign/re-verify, quarantine inspect/recovery; keep tokens/private keys out of responses.
+- [ ] Add additive web UI trust summary/warnings (EN/IT strings), no redesign; ensure "Sharing"
+      remains clearly experimental/off until gates pass.
+- [ ] Update docs: `docs/SHARING.md`, `docs/DISCOVERY.md`, `docs/CONFIGURATION.md`, `docs/CLI.md`,
+      `docs/API.md`, `SECURITY.md`, `RELEASE.md` (including RSA-4096 wording replacing Ed25519),
+      `CHANGELOG.md`/release notes; state signed vs unsigned, verify/rotate/revoke, residual risks
+      and no external-audit claim.
+- [ ] Assemble the release-gate evidence: deterministic vectors, tamper matrix, rotation/revocation/
+      replay, quarantine, old-archive compatibility, launch-gate negatives, dependency triage,
+      exposure/rate-limit, discovery metric tests; triage any finding or record accepted risk.
+- [ ] Apply staged gate opening (D39): verify `lan_trusted` evidence (S004+S005) and `strict`/wide
+      evidence (S006+S007); any waiver is a written accepted risk with expiry.
+- [ ] Run the full verification commands (`cargo fmt`, `clippy`, `test`, web script check and
+      relevant gated tests) and record evidence.
+- [ ] Update progress/plan/prompt/note; mark gates passed or list explicit accepted risks with
+      expiry.
+
+**Exit:** operators can see and act on trust state, docs accurately describe what is signed, all
+trust/hardening gates have evidence, and any gate opening is explicit and recorded.
+**Non-goals:** no external security audit, no public governance/moderation, no seed server, no new
+protocol features.
+
+---
+
+## Cross-session rules
+
+- Do not claim a check passed without running it and recording the command/outcome.
+- Keep manifest/lock schema 1 readable; do not silently re-baseline a lock or manifest.
+- Never write private keys into the archive, logs, metrics, config backups, git or `.arcalink`.
+- Do not run network/interop tests in the default offline unit loop; keep them gated/reproducible.
+- Do not enable untrusted-peer/wide sharing by default; the launch gate is closed until Session 007
+  records the evidence.
+- Do not add trackers, relays, hole punching, v2/hybrid, anonymity or a production seed server.
+- Do not commit unless the user asks.
+- Do not write to production, restart production or interrupt an active download without explicit
+  authorization.
