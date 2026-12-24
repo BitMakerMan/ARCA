@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 002 done (2026-12-24); Sessions 003–007 pending
+**Status:** In progress — Session 003 done (2026-12-24); Sessions 004–007 pending
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -11,8 +11,8 @@
 | 000 | Spec scaffolding | Done | Created this package; docs only, no code changed |
 | 001 | Trust contract, content root, signing primitives | Done | Confirmed D1–D39; added `src/trust` content root, canonical JSON, RSA-4096 RSA-PSS/SHA-256 primitives, streaming verification and old-lock fixture tests; no behavior changes |
 | 002 | Signed lock sidecar, `.arcalink`, trust CLI | Done | Added atomic sidecar read/write, signed lock verification, `.arcalink` sign/verify, `arcad trust` CLI and additive `verify --hash` trust status; no policy modes or schema changes |
-| 003 | Trust policy, verification before use, quarantine | Not started | Next session; depends on S001/S002 |
-| 004 | Key lifecycle, rotation/revocation, tamper matrix | Not started | Depends on S003 |
+| 003 | Trust policy, verification before use, quarantine | Done | Added `[trust]`/`trust-keys.toml`, structured policy evaluation, boundary enforcement (seeding, swarm completion, runner, import/update, serving), D34 visibility, quarantine/audit fallback, basic launch gate; old configs/tests remain compatible |
+| 004 | Key lifecycle, rotation/revocation, tamper matrix | Not started | Next session; depends on S003 |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Not started | Can start after S001 contract confirmation; must close before untrusted exposure |
 | 006 | DHT announce wiring and seed readiness | Not started | Depends on S003 trust gating and S005 exposure controls |
 | 007 | Trust UX/admin/docs/release gate | Not started | Depends on all prior sessions |
@@ -67,6 +67,17 @@
   optional freshness checks, manual `.arcalink` ingestion, config+runtime launch-gate guard,
   global limits + proxy contract, staged gate opening, header-only empty git root, and exclusion of
   target from signed payloads. Docs only.
+- **Session 003 — Trust policy, verification before use and quarantine (2026-12-24).** Added
+  `[trust]` config and versioned `trust-keys.toml` loader (base64 SPKI DER, RSA-4096, key-id match,
+  scopes, revocations, fail-closed), `src/trust/policy.rs` structured evaluation/reasons,
+  `src/trust/quarantine.rs` persistent blocked state + append-only audit + same-volume rename with
+  read-only/rename fallback and explicit recovery, and `src/trust/enforce.rs` boundary helpers.
+  Enforced trust before use at seed start, completed swarm download publication (before lock write),
+  runner pull install, import/engine update and public serving, with D34 public hiding (`404`),
+  quarantined/revoked blocking in every mode and admin visibility retained (plus additive admin
+  trust view/recover). Added basic launch gate: wide requires explicit strict trust; public DNS/DHT
+  discovery blocked under `local_only`; static peers preserved. Added offline tests across all
+  boundaries and updated docs; no schema 1 changes or commits. See `sessions/SESSION-003.md`.
 - **Session 002 — Signed lock sidecars, `.arcalink` and trust CLI (2026-12-24).** Added
   `src/trust/payload.rs` (canonical trust file lists/timestamps/atomic write),
   `src/trust/sidecar.rs` (strict signed lock envelope, atomic writable-volume sidecar storage at
@@ -112,6 +123,7 @@
 | Q16 | Bootstrap order | D30, `target-architecture.md` §8, §12 | Resolved — trust first, then static/private seed, then DHT announce/wide; seed server separate spec |
 | Q17 | RSA-PSS salt length | D25, `target-architecture.md` §2.2, §6 | Resolved — fixed 32 bytes (SHA-256 digest length), explicit on sign and verify |
 | Q18 | Canonical JSON implementation | D31, `target-architecture.md` §2.2 | Resolved — small custom deterministic writer for the typed envelope, no new canonicalization crate, golden byte vectors |
+| Q19 | Trusted key material in keys file | D33, `target-architecture.md` §3 | Resolved — `[[keys]]` carries base64 SPKI DER `public_key`; loader requires RSA-4096 and validates `key_id` matches SHA-256(SPKI DER), fail-closed |
 
 ## Blockers
 
@@ -123,6 +135,11 @@
   until the trust-keys policy in Session 003 supplies trusted key records. `verify --hash` reports
   `signed` (not `verified`) when no public key is supplied, preserving D19 and its integrity exit
   behavior.
+- Session 003 completed with no blocker. Deviation recorded: `require_for_sharing` and
+  `require_for_runner` default to `false` to keep configs without `[trust]` compatible with D26
+  `local_only` legacy flows; `lan_trusted`/`strict` always require trusted signatures and explicit
+  `true` flags enforce in `local_only`. `verify --hash` still uses an explicit public key; policy
+  evaluation does not change its exit behavior.
 - Session 001 follow-up (resolved 2026-12-24): `.arcalink` carries `gated` as a boolean; D31 was
   amended to allow booleans (alongside strings/integers/arrays/objects, still no floats/null) and
   the typed canonical writer supports booleans with tests. Lock sidecar payloads contain no booleans.
@@ -162,3 +179,11 @@
     (7.16 s); main unittests 715 passed, 0 failed, 0 ignored (includes CLI parse/export tests,
     2.43 s); no ignored tests; one shared RSA-4096 test key.
   - Session note: `sessions/SESSION-002.md`.
+- **Session 003 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 744 passed, 0 failed, 0 ignored
+    (5.07 s); main unittests 746 passed, 0 failed, 0 ignored (5.81 s); offline with the shared
+    RSA-4096 test key.
+  - Session note: `sessions/SESSION-003.md`.

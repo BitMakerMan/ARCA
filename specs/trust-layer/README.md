@@ -1,6 +1,6 @@
 # Trust layer and untrusted-peer launch gates
 
-**Status:** In progress — Session 002 complete (2026-12-24); Sessions 003–007 pending
+**Status:** In progress — Session 003 complete (2026-12-24); Sessions 004–007 pending
 **Created:** 2026-12-24
 **Scope:** Arca Phase 2 Trust for peer-shared content — canonical content root, RSA-4096-signed
 locks, portable `.arcalink` descriptors, trust policy, verification before use, quarantine, key
@@ -97,7 +97,7 @@ exit criteria and evidence trail.
 | D30 | Trust gates come first; then static/private seed; then DHT announce wiring and wide mode; a production seed server remains a separate spec. |
 | D31 | Signed payloads use **canonical JSON**: UTF-8, compact (no insignificant whitespace), object keys sorted, deterministic escaping, only strings/integers/booleans/arrays/objects (no floats, no null, no duplicate keys), prefixed by the domain string plus newline. It is implemented with a small custom deterministic writer for the typed trust envelope (no new canonicalization crate), with golden byte vectors freezing the format. |
 | D32 | Empty git file lists use a documented header-only empty-list content root; repo/commit/revision are bound by the signature. |
-| D33 | Trust policy stores trusted/revoked keys in a separate versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]` with `key_id`/`name`/`scopes`, `[[revoked]]` with `key_id`/`effective`/`reason`); `[trust]` in `arca.toml` holds mode/flags/`keys_file`. |
+| D33 | Trust policy stores trusted/revoked keys in a separate versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]` with `key_id`/`public_key` (base64 SPKI DER)/`name`/`scopes`, `[[revoked]]` with `key_id`/`effective`/`reason`; `key_id` must match SHA-256 of the 4096-bit SPKI DER); `[trust]` in `arca.toml` holds mode/flags/`keys_file`. |
 | D34 | In `local_only`, legacy unsigned items remain readable/servable locally; in `lan_trusted`/`strict`, unsigned/untrusted items are removed from the public catalog and return `404` on public routes (admin still sees them); quarantined/revoked items are blocked in every mode. |
 | D35 | Replay/freshness: signed id, content root, source/revision and timestamp are bound; `[trust]` supports optional `max_signature_age` and current-revision checks; there is no default age cutoff so archived releases remain verifiable. |
 | D36 | `.arcalink` ingestion is manual local file/CLI/JSON only in the first cut; no implicit network fetch and no new public fetch route. |
@@ -141,7 +141,7 @@ not re-open them unless a fact contradicts the decision.
 - [`progress.md`](progress.md) — status table, baseline observations, session log, questions, blockers,
   verification log.
 - [`risks.md`](risks.md) — risks with impact/mitigation/session, and open questions.
-- [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for the next session (Session 003).
+- [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for the next session (Session 004).
 - [`sessions/`](sessions/) — per-session notes and note-writing instructions.
 
 ## How to resume across sessions

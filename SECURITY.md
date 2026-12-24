@@ -83,7 +83,23 @@ Arca is designed for a trusted local network and a single administrator.
   request until an item is enabled and a session is started. The info hash is
   the swarm capability; MSE/PE encryption is not peer authentication. Keep
   discovery and wide-network reachability off unless you need them. Do not
-  share with untrusted peers until the Trust layer is implemented.
+  share with untrusted peers until the Trust release gates pass.
+- **Trust policy.** The additive `[trust]` section with default
+  `mode = "local_only"` preserves legacy local/static pilot behavior while
+  blocking wide/public discovery and rejecting `sharing.mode = "wide"` unless
+  explicit `trust.mode = "strict"` is configured. `lan_trusted` and `strict`
+  require a valid RSA-4096 signature from a trusted, non-revoked key in
+  `config/trust-keys.toml` before seeding, completed swarm download publication,
+  import/update, runner install and public serving. Unsigned/untrusted items are
+  hidden from public routes in those modes (admin still sees them);
+  quarantined/revoked items are blocked in every mode. Failed verification is
+  audited in `state/trust-audit.jsonl` and blocked persistently in
+  `state/trust-state.json`; quarantine renames the item target on the same
+  volume when possible and otherwise leaves files in place while denying use,
+  never deleting the source or re-baselining locks/manifests. Recovery is
+  explicit. Trust policy files contain public keys only; never store private
+  keys in the archive, config backups, logs or git. This enforcement is not an
+  external audit and hash integrity alone is never labelled verified.
 - Sharing refuses items marked `redistributable = false`, blocks gated,
   conditional or undeclared-licence items in wide mode, and requires a recorded
   per-item acknowledgement for those items on a LAN. The acknowledgement is

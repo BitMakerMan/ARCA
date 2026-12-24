@@ -102,6 +102,15 @@ blob_store = false
 # ollama_registry = "https://registry.ollama.ai"
 # ollama_token_env = "OLLAMA_REGISTRY_TOKEN"
 
+[trust]
+mode = "local_only"            # local_only | lan_trusted | strict
+keys_file = "trust-keys.toml"  # relative to the configuration directory
+quarantine = true
+require_for_sharing = false
+require_for_runner = false
+# max_signature_age_secs = 0   # 0/absent = no default cutoff
+# require_current_revision = false
+
 [[volumes]]
 id = "archivio"
 root = 'C:\Arca\archivio'
@@ -315,6 +324,99 @@ off by default; a schema 1 file upgrades fail-closed. Keys, discovery,
 reachability, limits and the licence gate are documented in
 [SHARING.md](SHARING.md#configuration). The token and volume rules above still
 apply.
+
+
+## [trust]
+
+Trust policy is additive. Configuration files without a `[trust]` section load
+unchanged with `mode = "local_only"` and safe defaults (`quarantine = true`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `mode` | string | `local_only` | `local_only`, `lan_trusted`, or `strict` (case-normalized). `local_only` keeps legacy local/static pilot flows working with unsigned items; `lan_trusted` and `strict` require trusted signatures at consumer boundaries. |
+| `keys_file` | path | `trust-keys.toml` | Trusted/revoked publisher records. Relative paths resolve from the configuration directory like `state_dir` and volume `root`; in the portable layout (`config/arca.toml`) the default is `config/trust-keys.toml`. |
+| `quarantine` | bool | `true` | On failed verification, atomically rename the item target in place to `<target>.trust-bad-<stamp>` and audit; when disabled, block and audit without moving. |
+| `require_for_sharing` | bool | `false` | In `local_only`, also require a trusted signature for seeding. `lan_trusted`/`strict` always require it. The default stays `false` so old configurations keep legacy local/static sharing behavior. |
+| `require_for_runner` | bool | `false` | In `local_only`, also require a trusted signature for `runner pull` installs. `lan_trusted`/`strict` always require it. |
+| `max_signature_age_secs` | integer | unset | Optional signature freshness cutoff. Absent or `0` means no default age cutoff. |
+| `require_current_revision` | boolean | `false` | Also require the signed revision to match the current manifest revision. |
+
+### Trust keys file
+
+`trust-keys.toml` is a separate versioned policy file (`schema = 1`) containing
+only public material:
+
+```toml
+schema = 1
+
+[[keys]]
+key_id = "rsa4096:<sha256-spki-hex>"
+public_key = "<base64 SPKI DER public key>"
+name = "publisher label"          # optional
+scopes = ["seeding", "runner", "import"]
+
+[[revoked]]
+key_id = "rsa4096:<sha256-spki-hex>"
+effective = "2026-12-24T00:00:00Z"
+reason = "compromised"
+```
+
+Each `public_key` is standard base64 SPKI DER and must parse as RSA-4096. The
+loader derives `rsa4096:<hex SHA-256(SPKI DER)>` and rejects the file when it
+does not equal `key_id`; malformed base64/key material, unsupported schema,
+unknown scopes or fields, duplicate entries and private key material all fail
+closed. `scopes` lists the purposes the key is trusted for (`serving` public
+visibility accepts any non-empty trusted scope; `seeding`, `runner` and `import`
+are checked explicitly at their boundaries). A revocation is effective from its
+RFC3339 `effective` timestamp and includes a required reason. Missing or corrupt
+keys files fail policy loading when the mode requires signatures; a corrupt
+existing file also fails validation. Never put private keys in this file or any
+config backup.
+
+### Policy enforcement
+
+Policy evaluation returns structured reasons (`trusted`, `unsigned`,
+`unknown_key`, `revoked_key`, `signature_mismatch`, `content_mismatch`,
+`malformed_descriptor`, `quarantined`, `freshness_stale`, `revision_mismatch`,
+`scope_mismatch`). Integrity hashes alone are never labelled verified.
+
+Enforcement points:
+
+- seeding start (`share start` / admin start) and metadata/direct sharing
+  boundaries;
+- completed swarm download publication before the lock is written;
+- `arcad runner pull` install (verification before writing the Ollama store; the
+  report records trust state and publisher key id);
+- import/update paths (signed source-archive sidecars can be preserved; a
+  changed file list without a new valid signature fails closed);
+- public serving and catalog visibility.
+
+Quarantined/revoked items are blocked in every mode. In `lan_trusted` and
+`strict`, unsigned or untrusted items are removed from the public catalog and
+return `404` on public routes (`/api/catalog`, `/api/items/{id}`, `/files/...`,
+`/zip/...`, Hugging Face-compatible resolve/tree/refs routes and OCI routes);
+admin endpoints still see the full archive. In `local_only`, legacy unsigned
+items remain readable and servable locally.
+
+Failed verification is quarantined with a same-volume atomic rename to
+`<target>.trust-bad-<stamp>` (collision suffix `-1`, `-2`, ...) and an
+append-only event in `state/trust-audit.jsonl` recording item id, reason, key id,
+content root, timestamp and destination. If the volume is read-only or the
+rename fails, the audit event is still recorded, the item remains blocked in
+`state/trust-state.json`, and files are left in place: Arca never deletes the
+source or re-baselines the lock/manifest. Quarantine state persists across
+restarts; recovery requires an explicit `arcad trust recover <id>` (or the admin
+`POST /api/admin/trust/recover`) action, optionally with `--restore`.
+
+### Launch gate
+
+While the trust gate is closed (`trust.mode = "local_only"`), configuration
+validation rejects `sharing.mode = "wide"` and public DNS-seed/DHT discovery
+when sharing is enabled; static/private `sharing.peers` remain the supported
+pilot path. `sharing.mode = "wide"` requires explicit `trust.mode = "strict"`.
+The sharing start path repeats the gate check, and live discovery endpoints are
+skipped while the gate is closed. Existing explicit static-LAN tests continue to
+use static peers only.
 
 ## [[volumes]]
 
@@ -587,6 +689,8 @@ state/
   jobs.json          persistent job queue
   curation.json      approved curation overlay
   sharing.json       sharing schema 2: global switch, opt-ins, pause and licence acknowledgements
+  trust-state.json   persistent trust quarantine/blocked items (schema 1)
+  trust-audit.jsonl  append-only trust quarantine/denial audit events
   server.lock        single-instance lock
   logs/              job logs
   zips/
@@ -790,9 +894,11 @@ Trust metadata is additive and does not change manifest schema 1 or lock schema
 Private keys are never stored in the archive, `00_meta`, the manifest, locks,
 `.arcalink`, logs or config backups. Back them up separately with restrictive
 permissions; losing a private key requires generating a new key and re-signing.
-Trust policy modes, trusted-key lists, revocation and quarantine are not part
-of this configuration yet; `verify --hash` reports unsigned/signed/invalid
-status without changing its integrity behavior.
+Trust policy modes, trusted/revoked key records, enforcement boundaries and
+quarantine are configured by the additive `[trust]` section and
+`config/trust-keys.toml` described above. `verify --hash` still reports
+unsigned/signed/verified/mismatch/invalid status without changing its integrity
+behavior.
 
 ## Security notes
 

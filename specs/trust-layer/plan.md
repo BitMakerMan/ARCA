@@ -94,30 +94,33 @@ start enforcement.
 
 ## Session 003 — Trust policy, verification before use and quarantine
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** enforce trust policy at the consumer boundaries and isolate failed verification without
 breaking local archives or existing command semantics.
 
-- [ ] Add additive `[trust]` config (modes `local_only`, `lan_trusted`, `strict`, `keys_file`,
+- [x] Add additive `[trust]` config (modes `local_only`, `lan_trusted`, `strict`, `keys_file`,
       quarantine/enforcement flags, optional `max_signature_age_secs`/`require_current_revision` per
-      D35) and versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]`, `[[revoked]]`, D33); old
-      configs load unchanged with `local_only`.
-- [ ] Implement policy evaluation with structured reasons (unsigned, unknown key, revoked key,
+      D35) and versioned `config/trust-keys.toml` (`schema = 1`, `[[keys]]` with validated base64
+      SPKI DER and matching `key_id`, `[[revoked]]`, D33); old configs load unchanged with
+      `local_only`.
+- [x] Implement policy evaluation with structured reasons (unsigned, unknown key, revoked key,
       signature mismatch, content mismatch, malformed descriptor, quarantine) and fail-closed
       defaults.
-- [ ] Enforce verification before use at: seed start, completed swarm download publication, runner
+- [x] Enforce verification before use at: seed start, completed swarm download publication, runner
       pull install, untrusted import/update, and public serving; implement `local_only` vs
       `lan_trusted`/`strict` public visibility (`404`/hidden in stricter modes; quarantined/revoked
       blocked in all modes; admin retains visibility, D34).
-- [ ] Implement quarantine as same-volume atomic rename `<target>.trust-bad-<stamp>` plus append-only
+- [x] Implement quarantine as same-volume atomic rename `<target>.trust-bad-<stamp>` plus append-only
       audit record; on read-only/full volume record audit and block without moving/deleting (D27);
       test collisions, restored files, no silent re-baseline, no accidental serving.
-- [ ] Keep local unsigned reading/verification compatible; do not mark unsigned items verified.
-- [ ] Add launch-gate enforcement in config validation and runtime start paths (D37): block
+- [x] Keep local unsigned reading/verification compatible; do not mark unsigned items verified.
+- [x] Add launch-gate enforcement in config validation and runtime start paths (D37): block
       wide/untrusted discovery for untrusted peers while the gate is closed; preserve explicit
       static/private LAN pilot path.
-- [ ] Tests for each mode (allow/block/deny), old archive compatibility, quarantine recovery,
+- [x] Tests for each mode (allow/block/deny), old archive compatibility, quarantine recovery,
       structured errors and public/admin access boundaries.
-- [ ] Update docs/progress/plan/prompt/note.
+- [x] Update docs/progress/plan/prompt/note.
 
 **Exit:** trust policy decides allow/deny consistently at every listed boundary; failed verification
 is quarantined and audited; default mode keeps existing local behavior and blocks untrusted peers.

@@ -34,6 +34,7 @@ pub(crate) struct DownloadFinalizer {
     lock: Lock,
     metainfo: Metainfo,
     provisional: bool,
+    trust: Option<crate::trust::TrustContext>,
 }
 
 impl DownloadFinalizer {
@@ -43,6 +44,7 @@ impl DownloadFinalizer {
             lock,
             metainfo,
             provisional: false,
+            trust: None,
         }
     }
 
@@ -52,7 +54,13 @@ impl DownloadFinalizer {
             lock,
             metainfo,
             provisional: true,
+            trust: None,
         }
+    }
+
+    pub(crate) fn with_trust(mut self, trust: Option<crate::trust::TrustContext>) -> Self {
+        self.trust = trust;
+        self
     }
 
     fn completed_lock(&self) -> Result<Lock> {
@@ -585,6 +593,22 @@ fn finish_download(
     {
         stats.piece_failed();
         return Err(error);
+    }
+    if let Some(trust) = &finalizer.trust {
+        if let Err(error) = crate::trust::enforce::enforce_lock_with_policy(
+            &trust.policy,
+            &trust.state_dir,
+            &finalizer.root,
+            None,
+            trust.volume_read_only,
+            &lock,
+            None,
+            crate::trust::policy::TrustScope::Import,
+            false,
+        ) {
+            stats.piece_failed();
+            return Err(error).context("completed download failed trust policy");
+        }
     }
     if let Err(error) = session
         .store()

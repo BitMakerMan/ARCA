@@ -377,6 +377,31 @@ enum TrustCommand {
     Inspect(TrustInspectArgs),
     /// Produce, verify or inspect .arcalink descriptors
     Arcalink(TrustArcalinkArgs),
+    /// List persisted trust quarantine blocks
+    Quarantine(TrustQuarantineArgs),
+    /// Explicitly clear a trust quarantine block (optionally restoring files)
+    Recover(TrustRecoverArgs),
+}
+
+#[derive(Args)]
+struct TrustQuarantineArgs {
+    #[command(subcommand)]
+    command: TrustQuarantineCommand,
+}
+
+#[derive(Subcommand)]
+enum TrustQuarantineCommand {
+    /// List quarantined/blocked items and their audit state
+    List,
+}
+
+#[derive(Args)]
+struct TrustRecoverArgs {
+    /// Item id to recover
+    id: String,
+    /// Move the quarantined directory back to its original target
+    #[arg(long)]
+    restore: bool,
 }
 
 #[derive(Args)]
@@ -571,7 +596,7 @@ async fn run() -> Result<()> {
         Some(Command::Init(args)) => return cmd_init(&cli, args),
         Some(Command::Adopt(args)) => return cmd_adopt(&cli.config, args),
         Some(Command::Import(args)) => return cmd_import(&cli.config, args),
-        Some(Command::Runner(args)) => return cmd_runner(args).await,
+        Some(Command::Runner(args)) => return cmd_runner(args, &cli.config).await,
         _ => {}
     }
     if !cli.config.exists() {
@@ -743,7 +768,15 @@ fn cmd_import(config_path: &Path, args: &ImportArgs) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_runner(args: &RunnerArgs) -> Result<()> {
+async fn cmd_runner(args: &RunnerArgs, config_path: &Path) -> Result<()> {
+    let trust = if config_path.exists() {
+        let config = Config::load(config_path)?;
+        let policy = trust::TrustPolicy::from_config(&config)
+            .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+        Some((policy, config.state_dir().to_path_buf()))
+    } else {
+        None
+    };
     match &args.command {
         RunnerCommand::Pull(pull) => {
             let report = runner::pull(&runner::PullOptions {
@@ -755,6 +788,8 @@ async fn cmd_runner(args: &RunnerArgs) -> Result<()> {
                 token: pull.token.clone(),
                 verify: pull.verify,
                 dry_run: pull.dry_run,
+                trust_policy: trust.as_ref().map(|(policy, _)| policy.clone()),
+                trust_state_dir: trust.as_ref().map(|(_, state_dir)| state_dir.clone()),
             })
             .await?;
             if pull.json {
@@ -1502,6 +1537,55 @@ fn cmd_trust(cli: &Cli, args: &TrustArgs) -> Result<()> {
         TrustCommand::Verify(args) => cmd_trust_verify(cli, args),
         TrustCommand::Inspect(args) => cmd_trust_inspect(cli, args),
         TrustCommand::Arcalink(args) => cmd_trust_arcalink(cli, &args.command),
+        TrustCommand::Quarantine(args) => cmd_trust_quarantine(cli, &args.command),
+        TrustCommand::Recover(args) => cmd_trust_recover(cli, args),
+    }
+}
+
+fn cmd_trust_quarantine(cli: &Cli, command: &TrustQuarantineCommand) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    match command {
+        TrustQuarantineCommand::List => {
+            let store = trust::TrustStore::load(config.state_dir())?;
+            if store.is_empty() {
+                println!("No quarantined or blocked items.");
+                return Ok(());
+            }
+            for entry in store.entries() {
+                println!("Item: {}", entry.item_id);
+                println!("  Reason: {}", entry.reason);
+                if let Some(key_id) = &entry.key_id {
+                    println!("  Key id: {key_id}");
+                }
+                if let Some(root) = &entry.content_root {
+                    println!("  Content root: {root}");
+                }
+                println!("  Blocked at: {}", entry.recorded_at);
+                if let Some(destination) = &entry.destination {
+                    println!("  Quarantine path: {destination}");
+                } else if let Some(target) = &entry.target {
+                    println!("  Target left in place: {target}");
+                }
+                if let Some(detail) = &entry.detail {
+                    println!("  Detail: {detail}");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_trust_recover(cli: &Cli, args: &TrustRecoverArgs) -> Result<()> {
+    let config = load_trust_config(cli)?;
+    match trust::recover_item(config.state_dir(), &args.id, args.restore)? {
+        Some(entry) => {
+            println!("Recovered item: {}", entry.item_id);
+            if args.restore {
+                println!("Restore requested from: {:?}", entry.destination);
+            }
+            Ok(())
+        }
+        None => bail!("item {} is not blocked by trust quarantine", args.id),
     }
 }
 

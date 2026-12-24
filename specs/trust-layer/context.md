@@ -207,7 +207,7 @@ Out of scope:
 ## 6. Resolved decisions (2026-12-24)
 
 All pending decisions were resolved in the decision pass before implementation. The authoritative
-table is in [`README.md`](README.md) (D1–D39, Q1–Q18). Key points for implementers:
+table is in [`README.md`](README.md) (D1–D39, Q1–Q19). Key points for implementers:
 
 - Signed payloads use canonical JSON produced by a small custom deterministic writer (D31) and
   exclude the target path (D6).

@@ -264,6 +264,7 @@ impl SharingRuntime {
         let super::ProvisionalSessionRequest {
             root,
             state_dir,
+            trust,
             connector,
             listener,
             local_peer_id,
@@ -359,6 +360,7 @@ impl SharingRuntime {
             prepared,
             None,
             true,
+            trust,
         )
     }
 
@@ -372,6 +374,7 @@ impl SharingRuntime {
             root,
             lock,
             state_dir,
+            trust,
             connector,
             listener,
             local_peer_id,
@@ -426,6 +429,7 @@ impl SharingRuntime {
             prepared,
             reachability,
             false,
+            trust,
         )
     }
 
@@ -447,6 +451,7 @@ impl SharingRuntime {
         prepared: Prepared,
         reachability: Option<Arc<ReachabilityHandle>>,
         provisional: bool,
+        trust: Option<crate::trust::TrustContext>,
     ) -> Result<SessionHandle> {
         let session_config = self.limits.bounded_session(session);
         let built = self.build(&lock, &state_dir, &prepared, session_config, mode);
@@ -500,7 +505,8 @@ impl SharingRuntime {
                     )
                 } else {
                     DownloadFinalizer::new(root.clone(), lock.clone(), prepared.metainfo.clone())
-                };
+                }
+                .with_trust(trust);
                 Some(finalizer)
             }
             ShareMode::Seed => None,

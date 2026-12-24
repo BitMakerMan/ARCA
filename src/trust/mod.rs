@@ -2,7 +2,10 @@ pub mod arcalink;
 pub mod canonical_json;
 pub mod content_root;
 pub mod crypto;
+pub mod enforce;
 pub mod payload;
+pub mod policy;
+pub mod quarantine;
 pub mod sidecar;
 pub mod verify;
 
@@ -17,7 +20,19 @@ pub use crypto::{
     signing_input, PublicKey, SigningDomain, SigningKey, ARCALINK_SIGNING_DOMAIN_PREFIX,
     KEY_ID_PREFIX, LOCK_SIGNING_DOMAIN_PREFIX, RSA_KEY_BITS, RSA_PSS_SALT_LEN, SIGNATURE_ALGORITHM,
 };
+pub use enforce::{
+    enforce_lock, enforce_lock_with_policy, evaluate_public_item, public_visible, TrustContext,
+};
 pub use payload::{signed_at_now, validate_trust_files, TrustFile};
+pub use policy::{
+    PolicyOutcome, PolicyReason, Revocation, TrustDenied, TrustKeys, TrustMode, TrustPolicy,
+    TrustScope, TrustedKey, TRUST_KEYS_SCHEMA,
+};
+pub use quarantine::{
+    append_audit, audit_events, quarantine_item, record_denial, recover_item, BlockedItem,
+    QuarantineOutcome, QuarantineRequest, TrustAuditEvent, TrustStore, TRUST_AUDIT_FILE,
+    TRUST_STATE_FILE, TRUST_STATE_SCHEMA,
+};
 pub use sidecar::{
     build_lock_sidecar, lock_sidecar_path, lock_trust_status, read_lock_sidecar, sign_item,
     verify_lock_item, verify_lock_sidecar_signature, verify_sidecar_against_lock,
@@ -184,5 +199,41 @@ pub(crate) mod test_support {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    pub(crate) fn test_key_base64() -> String {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use base64::Engine as _;
+        BASE64.encode(test_key().public_key().spki_der())
+    }
+
+    pub(crate) fn keys_toml(scopes: &[&str]) -> String {
+        let scopes = scopes
+            .iter()
+            .map(|scope| format!("\"{scope}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "schema = 1\n\n[[keys]]\nkey_id = \"{}\"\npublic_key = \"{}\"\nname = \"Test\"\nscopes = [{scopes}]\n",
+            test_key().key_id(),
+            test_key_base64()
+        )
+    }
+
+    pub(crate) fn write_keys_file(path: &std::path::Path, scopes: &[&str]) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(path, keys_toml(scopes)).unwrap();
+    }
+
+    pub(crate) fn revoked_keys_toml(scopes: &[&str], effective: &str, reason: &str) -> String {
+        format!(
+            "{}\n[[revoked]]\nkey_id = \"{}\"\neffective = \"{}\"\nreason = \"{}\"\n",
+            keys_toml(scopes),
+            test_key().key_id(),
+            effective,
+            reason
+        )
     }
 }

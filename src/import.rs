@@ -485,6 +485,44 @@ pub fn apply_import_with_progress(
     if volume.read_only {
         bail!("volume {} is read-only", volume.id);
     }
+    let prospective = prospective_lock(plan);
+    let policy = crate::trust::TrustPolicy::from_config(config)
+        .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+    let store = crate::trust::TrustStore::load(config.state_dir())?;
+    let manifest_item = Manifest::load(&plan.root_path)
+        .ok()
+        .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == plan.id));
+    let destination_sidecar = crate::trust::read_lock_sidecar(&plan.root_path, &plan.id);
+    let source_archive_root = plan
+        .source_archive
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|root| root != &plan.root_path);
+    let source_sidecar = source_archive_root
+        .as_deref()
+        .map(|root| crate::trust::read_lock_sidecar(root, &plan.id));
+    let (sidecar, parse_error, sidecar_to_write) = match source_sidecar {
+        Some(Ok(Some(sidecar))) => (Some(sidecar.clone()), None, Some(sidecar)),
+        Some(Ok(None)) | None => match destination_sidecar {
+            Ok(sidecar) => (sidecar, None, None),
+            Err(error) => (None, Some(error.to_string()), None),
+        },
+        Some(Err(error)) => (None, Some(error.to_string()), None),
+    };
+    let outcome = policy.evaluate_with_sidecar(
+        &plan.id,
+        &prospective,
+        manifest_item.as_ref(),
+        sidecar.as_ref(),
+        parse_error.as_deref(),
+        crate::trust::TrustScope::Import,
+        store.get(&plan.id),
+        None,
+    );
+    if !outcome.allowed {
+        let _ = crate::trust::record_denial(config.state_dir(), &outcome, "denied");
+        return Err(crate::trust::TrustDenied { outcome }.into());
+    }
     let phase = match plan.mode {
         ImportMode::Adopt => "adopt",
         ImportMode::Copy => "copy",
@@ -701,34 +739,11 @@ pub fn apply_import_with_progress(
         bytes_total: plan.total_bytes,
     });
 
-    let repo_type = if plan.kind == "dataset" {
-        "dataset"
-    } else {
-        "model"
-    }
-    .to_string();
-    let (source_url, source_revision_url) =
-        crate::archive::source_links(&plan.repo, &repo_type, &plan.commit);
-    let mut lock = Lock {
-        id: plan.id.clone(),
-        repo: plan.repo.clone(),
-        repo_type,
-        commit: plan.commit.clone(),
-        revision_requested: plan.revision.clone(),
-        downloaded_at: crate::archive::now_iso(),
-        source_url,
-        source_revision_url,
-        target: plan.target.clone(),
-        total_bytes: plan.total_bytes,
-        files: plan.files.clone(),
-        selection: None,
-        repo_meta: None,
-        piece_size: None,
-        pieces: None,
-        piece_protocol: None,
-        info_dict: None,
-    };
+    let mut lock = prospective_lock(plan);
     lock.write(&plan.root_path)?;
+    if let Some(sidecar) = &sidecar_to_write {
+        crate::trust::write_lock_sidecar(&plan.root_path, !volume.read_only, sidecar)?;
+    }
     let materialization_mode = if plan.mode == ImportMode::Adopt {
         "external"
     } else {
@@ -867,6 +882,36 @@ pub fn apply_import_with_progress(
         manifest_changed,
         backup,
     })
+}
+
+fn prospective_lock(plan: &ImportPlan) -> Lock {
+    let repo_type = if plan.kind == "dataset" {
+        "dataset"
+    } else {
+        "model"
+    }
+    .to_string();
+    let (source_url, source_revision_url) =
+        crate::archive::source_links(&plan.repo, &repo_type, &plan.commit);
+    Lock {
+        id: plan.id.clone(),
+        repo: plan.repo.clone(),
+        repo_type,
+        commit: plan.commit.clone(),
+        revision_requested: plan.revision.clone(),
+        downloaded_at: crate::archive::now_iso(),
+        source_url,
+        source_revision_url,
+        target: plan.target.clone(),
+        total_bytes: plan.total_bytes,
+        files: plan.files.clone(),
+        selection: None,
+        repo_meta: None,
+        piece_size: None,
+        pieces: None,
+        piece_protocol: None,
+        info_dict: None,
+    }
 }
 
 struct SourceFile {
@@ -1401,6 +1446,7 @@ mod tests {
             },
             sharing: Default::default(),
             registry: Default::default(),
+            trust: Default::default(),
             volumes: vec![crate::config::VolumeConfig {
                 id: "archivio".to_string(),
                 root,
@@ -1865,6 +1911,186 @@ mod tests {
             &options(ImportMode::Adopt, &partial, None)
         )
         .is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn strict_config(base: &Path) -> Config {
+        let mut config = demo_config(base, false);
+        config.admin.state_dir = base.join("state");
+        config.trust.mode = "strict".to_string();
+        config.trust.keys_file = base.join("trust-keys.toml");
+        crate::trust::test_support::write_keys_file(
+            &config.trust.keys_file,
+            &["seeding", "runner", "import"],
+        );
+        config
+    }
+
+    fn lock_for(root: &Path, id: &str, target: &str, path: &str, bytes: &[u8]) -> Lock {
+        let sha256 = format!("{:x}", Sha256::digest(bytes));
+        let lock = Lock {
+            id: id.to_string(),
+            repo: "demo/tiny".to_string(),
+            repo_type: "model".to_string(),
+            commit: "abc123".to_string(),
+            revision_requested: "main".to_string(),
+            downloaded_at: "2026-01-01T00:00:00Z".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
+            target: target.to_string(),
+            total_bytes: bytes.len() as u64,
+            files: vec![FileEntry {
+                path: path.to_string(),
+                size: bytes.len() as u64,
+                sha256,
+            }],
+            selection: None,
+            repo_meta: None,
+            piece_size: None,
+            pieces: None,
+            piece_protocol: None,
+            info_dict: None,
+        };
+        lock.write_lock_only(root).unwrap();
+        lock
+    }
+
+    #[test]
+    fn strict_import_refuses_unsigned_content_before_writing() {
+        let base = unique_dir("strict-unsigned");
+        let config = strict_config(&base);
+        let root = config.volumes[0].root.clone();
+        let source = base.join("external");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("a.txt"), b"unsigned").unwrap();
+        let plan = plan_import(
+            &config,
+            &base.join("arca.toml"),
+            &options(ImportMode::Copy, &source, Some("01_modelli/demo")),
+        )
+        .unwrap();
+        let error = apply_import(&config, &plan, false).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("trust policy denied import"), "{message}");
+        assert!(message.contains("unsigned"), "{message}");
+        assert!(!root.join("00_meta/locks/demo.json").exists());
+        assert!(!root.join("01_modelli/demo").exists());
+        let events = crate::trust::audit_events(config.state_dir()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "denied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strict_update_with_changed_content_and_no_new_signature_fails_closed() {
+        let base = unique_dir("strict-update");
+        let config = strict_config(&base);
+        let root = config.volumes[0].root.clone();
+        let target = root.join("01_modelli/demo");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a.txt"), b"old").unwrap();
+        let mut manifest = Manifest::empty(&root, "Test");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "demo",
+                "kind": "model",
+                "repo": "demo/tiny",
+                "target": "01_modelli/demo",
+                "revision": "main",
+                "license": "mit",
+                "redistributable": true,
+            }))
+            .unwrap(),
+        );
+        manifest.save(&root).unwrap();
+        let lock = lock_for(&root, "demo", "01_modelli/demo", "a.txt", b"old");
+        crate::trust::sign_item(
+            &root,
+            true,
+            &lock,
+            crate::trust::test_support::test_key(),
+            None,
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+        let lock_path = root.join("00_meta/locks/demo.json");
+        let sidecar_path = crate::trust::lock_sidecar_path(&root, "demo").unwrap();
+        let lock_before = fs::read(&lock_path).unwrap();
+        let sidecar_before = fs::read(&sidecar_path).unwrap();
+
+        let source = base.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("a.txt"), b"new-content").unwrap();
+        let plan = plan_import(
+            &config,
+            &base.join("arca.toml"),
+            &options(ImportMode::Copy, &source, Some("01_modelli/demo")),
+        )
+        .unwrap();
+        let error = apply_import(&config, &plan, false).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("trust policy denied import"), "{message}");
+        assert!(
+            message.contains("revision_mismatch") || message.contains("content_mismatch"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&lock_path).unwrap(), lock_before);
+        assert_eq!(fs::read(&sidecar_path).unwrap(), sidecar_before);
+        assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strict_import_accepts_a_signed_source_archive_and_keeps_the_sidecar() {
+        let base = unique_dir("strict-signed-source");
+        let config = strict_config(&base);
+        let destination = config.volumes[0].root.clone();
+        let source_archive = base.join("source_archive");
+        let source_folder = source_archive.join("01_modelli/demo");
+        fs::create_dir_all(&source_folder).unwrap();
+        fs::write(source_folder.join("a.txt"), b"abc").unwrap();
+        let mut manifest = Manifest::empty(&source_archive, "Source");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "demo",
+                "kind": "model",
+                "repo": "demo/tiny",
+                "target": "01_modelli/demo",
+                "revision": "main",
+                "license": "mit",
+                "redistributable": true,
+            }))
+            .unwrap(),
+        );
+        manifest.save(&source_archive).unwrap();
+        let lock = lock_for(&source_archive, "demo", "01_modelli/demo", "a.txt", b"abc");
+        crate::trust::sign_item(
+            &source_archive,
+            true,
+            &lock,
+            crate::trust::test_support::test_key(),
+            None,
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+        let source_sidecar = crate::trust::read_lock_sidecar(&source_archive, "demo")
+            .unwrap()
+            .unwrap();
+        let mut opts = options(ImportMode::Copy, &source_folder, Some("01_modelli/demo"));
+        opts.kind = Some("model".to_string());
+        opts.repo = None;
+        let plan = plan_import(&config, &base.join("arca.toml"), &opts).unwrap();
+        apply_import(&config, &plan, false).unwrap();
+        let stored_lock = Lock::load(&destination, "demo").unwrap().unwrap();
+        assert_eq!(stored_lock.commit, "abc123");
+        assert_eq!(
+            fs::read(destination.join("01_modelli/demo/a.txt")).unwrap(),
+            b"abc"
+        );
+        let stored_sidecar = crate::trust::read_lock_sidecar(&destination, "demo")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored_sidecar, source_sidecar);
         let _ = fs::remove_dir_all(&base);
     }
 }

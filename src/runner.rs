@@ -34,6 +34,11 @@ pub struct PullOptions {
     pub verify: bool,
     /// Show the plan without writing anything.
     pub dry_run: bool,
+    /// Trust policy loaded from the runner configuration; `None` keeps the
+    /// legacy local_only behavior for unsigned pulls.
+    pub trust_policy: Option<crate::trust::TrustPolicy>,
+    /// State directory checked for persistent quarantine records and audit.
+    pub trust_state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +54,10 @@ pub struct PullReport {
     pub blobs: Vec<BlobReport>,
     pub bytes_downloaded: u64,
     pub run: String,
+    pub trust_state: String,
+    pub trust_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_key_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +84,14 @@ struct RemoteItem {
     complete: bool,
     #[serde(default)]
     files: Vec<RemoteFile>,
+    #[serde(default)]
+    trust: Option<RemoteTrust>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteTrust {
+    #[serde(default)]
+    sidecar: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -153,6 +170,62 @@ pub async fn pull(options: &PullOptions) -> Result<PullReport> {
     }
     if !item.repo_type.eq_ignore_ascii_case("ollama") && !item.repo.starts_with("ollama://") {
         bail!("item {item_id} is not an Ollama bundle (repo_type is not ollama)");
+    }
+
+    let trust_policy = options
+        .trust_policy
+        .clone()
+        .unwrap_or_else(crate::trust::TrustPolicy::local_only);
+    let blocked = match &options.trust_state_dir {
+        Some(state_dir) => crate::trust::TrustStore::load(state_dir)?
+            .get(&item_id)
+            .cloned(),
+        None => None,
+    };
+    let remote_files: Vec<crate::archive::FileEntry> = item
+        .files
+        .iter()
+        .map(|file| crate::archive::FileEntry {
+            path: file.path.clone(),
+            size: file.size,
+            sha256: file.sha256.clone(),
+        })
+        .collect();
+    let synthetic_lock = crate::archive::Lock {
+        id: item_id.clone(),
+        repo: item.repo.clone(),
+        repo_type: item.repo_type.clone(),
+        commit: item.revision.clone(),
+        revision_requested: item.revision_requested.clone(),
+        downloaded_at: item.revision.clone(),
+        source_url: String::new(),
+        source_revision_url: String::new(),
+        target: String::new(),
+        total_bytes: remote_files.iter().map(|file| file.size).sum(),
+        files: remote_files,
+        selection: None,
+        repo_meta: None,
+        piece_size: None,
+        pieces: None,
+        piece_protocol: None,
+        info_dict: None,
+    };
+    let trust_outcome = trust_policy.evaluate_remote(
+        &item_id,
+        &synthetic_lock,
+        item.trust.as_ref().and_then(|trust| trust.sidecar.as_ref()),
+        None,
+        crate::trust::TrustScope::Runner,
+        blocked.as_ref(),
+    );
+    if !trust_outcome.allowed {
+        if let Some(state_dir) = &options.trust_state_dir {
+            let _ = crate::trust::record_denial(state_dir, &trust_outcome, "runner_denied");
+        }
+        return Err(crate::trust::TrustDenied {
+            outcome: trust_outcome,
+        }
+        .into());
     }
 
     let tag = options
@@ -339,6 +412,13 @@ pub async fn pull(options: &PullOptions) -> Result<PullReport> {
         blobs: reports,
         bytes_downloaded,
         run: format!("ollama run {namespace}/{model}:{tag}"),
+        trust_state: if trust_outcome.verified {
+            "verified".to_string()
+        } else {
+            trust_outcome.reason.as_str().to_string()
+        },
+        trust_reason: trust_outcome.reason.as_str().to_string(),
+        publisher_key_id: trust_outcome.key_id,
     })
 }
 
@@ -374,6 +454,11 @@ pub fn print_report(report: &PullReport) {
             crate::index::human_bytes(report.bytes_downloaded)
         );
     }
+    println!(
+        "Trust: {} (key {})",
+        report.trust_state,
+        report.publisher_key_id.as_deref().unwrap_or("none")
+    );
     println!("Run: {}", report.run);
 }
 
@@ -989,6 +1074,8 @@ mod tests {
             token: None,
             verify: false,
             dry_run: false,
+            trust_policy: None,
+            trust_state_dir: None,
         }
     }
 
@@ -1018,6 +1105,122 @@ mod tests {
         );
         assert!(store_identity("../escape", "latest").is_err());
         assert!(store_identity("demo", "../escape").is_err());
+    }
+
+    fn strict_policy(name: &str) -> (PathBuf, crate::trust::TrustPolicy, PathBuf) {
+        let base = temp_root(name);
+        let config_dir = base.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let path = config_dir.join("arca.toml");
+        std::fs::write(
+            &path,
+            "[[volumes]]\nid = \"main\"\nroot = \"../data\"\n\n[admin]\nstate_dir = \"state\"\n\n[trust]\nmode = \"strict\"\n",
+        )
+        .unwrap();
+        crate::trust::test_support::write_keys_file(
+            &config_dir.join("trust-keys.toml"),
+            &["seeding", "runner", "import"],
+        );
+        let config = crate::config::Config::load(&path).unwrap();
+        let policy = crate::trust::TrustPolicy::from_config(&config).unwrap();
+        (base, policy, config.state_dir().to_path_buf())
+    }
+
+    fn signed_fixture() -> (Value, HashMap<String, Vec<u8>>) {
+        let (mut item, files) = fixture();
+        let entries: Vec<crate::archive::FileEntry> = item["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| crate::archive::FileEntry {
+                path: file["path"].as_str().unwrap().to_string(),
+                size: file["size"].as_u64().unwrap(),
+                sha256: file["sha256"].as_str().unwrap().to_string(),
+            })
+            .collect();
+        let lock = crate::archive::Lock {
+            id: item["id"].as_str().unwrap().to_string(),
+            repo: item["repo"].as_str().unwrap().to_string(),
+            repo_type: item["repo_type"].as_str().unwrap().to_string(),
+            commit: item["revision"].as_str().unwrap().to_string(),
+            revision_requested: item["revision_requested"].as_str().unwrap().to_string(),
+            downloaded_at: "2026-01-01T00:00:00Z".to_string(),
+            source_url: String::new(),
+            source_revision_url: String::new(),
+            target: "01_modelli/demo".to_string(),
+            total_bytes: entries.iter().map(|entry| entry.size).sum(),
+            files: entries,
+            selection: None,
+            repo_meta: None,
+            piece_size: None,
+            pieces: None,
+            piece_protocol: None,
+            info_dict: None,
+        };
+        let root = crate::trust::content_root::from_entries(&lock.files).unwrap();
+        let sidecar = crate::trust::build_lock_sidecar(
+            &lock,
+            &root,
+            crate::trust::test_support::test_key(),
+            Some("Runner Publisher"),
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+        item["trust"] = json!({ "sidecar": sidecar });
+        (item, files)
+    }
+
+    #[tokio::test]
+    async fn strict_runner_requires_a_trusted_signature_and_reports_key_id() {
+        let (item, files) = signed_fixture();
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let (policy_root, policy, state_dir) = strict_policy("runner-trusted");
+        let store = policy_root.join("store");
+        let mut opts = options(server, store.clone());
+        opts.trust_policy = Some(policy.clone());
+        opts.trust_state_dir = Some(state_dir);
+        let report = pull(&opts).await.unwrap();
+        assert_eq!(report.trust_state, "verified");
+        assert_eq!(report.trust_reason, "trusted");
+        assert_eq!(
+            report.publisher_key_id.as_deref(),
+            Some(crate::trust::test_support::test_key().key_id())
+        );
+        assert!(store
+            .join("manifests/registry.ollama.ai/arca/demo/test")
+            .is_file());
+        let _ = std::fs::remove_dir_all(&policy_root);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn strict_runner_refuses_unsigned_content_before_writing_the_store() {
+        let (item, files) = fixture();
+        let (server, handle) = start_server(FakeArca { item, files }).await;
+        let (policy_root, policy, state_dir) = strict_policy("runner-unsigned");
+        let store = policy_root.join("store");
+        let mut opts = options(server, store.clone());
+        opts.trust_policy = Some(policy);
+        opts.trust_state_dir = Some(state_dir.clone());
+        let error = pull(&opts).await.unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("trust policy denied runner"), "{message}");
+        assert!(message.contains("unsigned"), "{message}");
+        assert!(!store
+            .join("manifests/registry.ollama.ai/arca/demo/test")
+            .exists());
+        assert!(
+            !store.join("blobs").exists()
+                || std::fs::read_dir(store.join("blobs"))
+                    .map(|mut dir| dir.next().is_none())
+                    .unwrap_or(true)
+        );
+        let events = crate::trust::audit_events(&state_dir).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "runner_denied");
+        let _ = std::fs::remove_dir_all(&policy_root);
+        handle.abort();
     }
 
     #[tokio::test]

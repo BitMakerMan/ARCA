@@ -64,6 +64,8 @@ pub fn router() -> Router<AppState> {
         .route("/volumes/{id}", patch(volume_update))
         .route("/import/preview", post(import_preview))
         .route("/import/apply", post(import_apply))
+        .route("/trust", get(trust_status))
+        .route("/trust/recover", post(trust_recover))
         .route("/sharing/status", get(sharing_status))
         .route(
             "/sharing/settings",
@@ -294,6 +296,12 @@ async fn plan_preview(State(state): State<AppState>, Json(body): Json<Value>) ->
 async fn status(State(state): State<AppState>) -> Response {
     let archive = state.index.read().await.clone();
     let control = state.control.read().await.clone();
+    let trust_blocked = crate::trust::TrustStore::load(state.config.state_dir())
+        .map(|store| store.len())
+        .unwrap_or(0);
+    let trust_mode = crate::trust::TrustMode::parse(&state.config.trust.mode)
+        .map(|mode| mode.as_str().to_string())
+        .unwrap_or_else(|_| state.config.trust.mode.clone());
     let jobs = state.jobs.summary();
     let proposals = docs::list_proposals(&state.config);
     let pending = proposals
@@ -331,9 +339,66 @@ async fn status(State(state): State<AppState>) -> Response {
         },
         "docs": docs_count,
         "proposals_pending": pending,
+        "trust": {
+            "mode": trust_mode,
+            "quarantine": state.config.trust.quarantine,
+            "blocked": trust_blocked,
+        },
         "jobs": jobs,
         "sharing": state.jobs.sharing_status(),
     }))
+}
+
+async fn trust_status(State(state): State<AppState>) -> Response {
+    let policy = match crate::trust::TrustPolicy::from_config(&state.config) {
+        Ok(policy) => policy,
+        Err(err) => return internal(format!("cannot load trust policy: {err}")),
+    };
+    let store = match crate::trust::TrustStore::load(state.config.state_dir()) {
+        Ok(store) => store,
+        Err(err) => return internal(format!("cannot load trust state: {err:#}")),
+    };
+    ok(json!({
+        "ok": true,
+        "mode": policy.mode().as_str(),
+        "keys_file": policy.keys_file().display().to_string(),
+        "quarantine": policy.quarantine(),
+        "require_for_sharing": state.config.trust.require_for_sharing,
+        "require_for_runner": state.config.trust.require_for_runner,
+        "max_signature_age_secs": policy.max_signature_age_secs(),
+        "require_current_revision": policy.require_current_revision(),
+        "keys": policy.keys().len(),
+        "revocations": policy.keys().revocations().count(),
+        "blocked": store.entries().cloned().collect::<Vec<_>>(),
+    }))
+}
+
+async fn trust_recover(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return bad("missing id");
+    };
+    let restore = body
+        .get("restore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state_dir = state.config.state_dir().to_path_buf();
+    let id = id.to_string();
+    let recover_id = id.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::trust::recover_item(&state_dir, &recover_id, restore)
+    })
+    .await
+    {
+        Ok(Ok(Some(entry))) => ok(json!({ "ok": true, "recovered": entry })),
+        Ok(Ok(None)) => ok(json!({ "ok": false, "error": "item is not blocked", "id": id })),
+        Ok(Err(err)) => internal(format!("cannot recover item: {err:#}")),
+        Err(err) => internal(format!("recovery task failed: {err}")),
+    }
 }
 
 async fn update_status(State(state): State<AppState>) -> Response {

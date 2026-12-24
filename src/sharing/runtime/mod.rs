@@ -28,6 +28,7 @@ pub struct SessionRequest {
     pub root: PathBuf,
     pub lock: Lock,
     pub state_dir: PathBuf,
+    pub trust: Option<crate::trust::TrustContext>,
     pub connector: Connector,
     pub listener: Option<Listeners>,
     pub local_peer_id: [u8; 20],
@@ -39,6 +40,7 @@ pub struct SessionRequest {
 pub struct ProvisionalSessionRequest {
     pub root: PathBuf,
     pub state_dir: PathBuf,
+    pub trust: Option<crate::trust::TrustContext>,
     pub connector: Connector,
     pub listener: Option<Listeners>,
     pub local_peer_id: [u8; 20],

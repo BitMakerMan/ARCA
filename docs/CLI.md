@@ -500,6 +500,8 @@ arcad.exe trust inspect <ID> [--volume <ID>]
 arcad.exe trust arcalink create <ID> --key <PRIVATE_KEY> --output <FILE> [--volume <ID>] [--name <LABEL>] [--signed-at <RFC3339>]
 arcad.exe trust arcalink verify <FILE> --public-key <SPKI> [--id <ID>] [--volume <ID>]
 arcad.exe trust arcalink inspect <FILE>
+arcad.exe trust quarantine list
+arcad.exe trust recover <ID> [--restore]
 ```
 
 Publisher keys are RSA-4096 keys; signatures use RSA-PSS/SHA-256. The key id is
@@ -527,6 +529,8 @@ publisher `--name` is informational and is not signed.
 | `arcalink create` (alias `produce`) | Build and atomically write a signed `.arcalink` JSON descriptor for a complete verified item. |
 | `arcalink verify` | Verify a local `.arcalink` signature and structure; with `--id`, also match the local item files/content root. |
 | `arcalink inspect` | Show local `.arcalink` metadata and structural validation. |
+| `quarantine list` | List persisted trust quarantine/blocked items from `state/trust-state.json`. |
+| `recover <ID>` | Explicitly clear a quarantine block (audited); `--restore` also moves the `<target>.trust-bad-*` directory back when recorded. |
 
 An `.arcalink` descriptor is portable provenance metadata. It never grants
 redistribution permission, never contains content bytes, and is ingested only
@@ -535,6 +539,20 @@ network. Unknown fields in a descriptor are ignored; malformed fields,
 mismatched content root/file lists, wrong keys and bad signatures fail closed.
 Sidecar payloads contain no target path, private key material or machine-local
 paths.
+
+Trust policy is configured in `[trust]` and the versioned `trust-keys.toml`
+file (see [CONFIGURATION.md](CONFIGURATION.md#trust)). With the default
+`mode = "local_only"`, legacy unsigned local/static flows and serving remain
+compatible. `lan_trusted` and `strict` require a trusted signature at seeding
+start, completed swarm download publication, import/update, runner install and
+public serving; unsigned/untrusted items are hidden on public routes in those
+modes while admin endpoints still see them. Quarantined/revoked items are
+blocked in every mode and public routes return `404`. Failed verification is
+recorded in `state/trust-audit.jsonl` and `state/trust-state.json`; recovery is
+only explicit (`trust recover` or admin `POST /api/admin/trust/recover`).
+`require_for_sharing` and `require_for_runner` default to `false` so a
+configuration without `[trust]` keeps working; setting either to `true` requires
+the corresponding signature even in `local_only`.
 
 ```powershell
 .\arcad.exe trust key generate --output .\keys\publisher.pkey
@@ -547,6 +565,17 @@ paths.
   --public-key .\keys\publisher.pkey.spki --id demo `
   --config .\config\arca.toml
 ```
+
+### Runner trust behavior
+
+`arcad runner pull` loads the configuration file when one exists at the global
+`--config` path and applies its `[trust]` policy to the item's signed lock
+sidecar before writing the Ollama store. With no configuration the legacy
+`local_only` behavior is used. `lan_trusted`/`strict` refuse unsigned or
+invalid items before blob installation; the JSON/text report records the trust
+state, reason and publisher key id. Quarantined items blocked in the configured
+state directory are refused too. Verification is local and offline: the runner
+does not fetch `.arcalink` descriptors over the network.
 
 ---
 

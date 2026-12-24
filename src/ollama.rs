@@ -1651,6 +1651,7 @@ pub async fn download_bundle(
     cancelled: Arc<AtomicBool>,
     progress: ProgressFn,
     blob_store: bool,
+    trust_config: Option<&crate::config::Config>,
 ) -> Result<Lock> {
     if cancelled.load(Ordering::SeqCst) {
         bail!("download canceled");
@@ -1922,6 +1923,18 @@ pub async fn download_bundle(
         piece_protocol: None,
         info_dict: None,
     };
+    if let Some(config) = trust_config {
+        crate::trust::enforce_lock(
+            config,
+            root,
+            None,
+            false,
+            &lock,
+            Some(item),
+            crate::trust::TrustScope::Import,
+            false,
+        )?;
+    }
     lock.write(root)?;
     Ok(lock)
 }
@@ -2465,6 +2478,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             no_progress(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2585,6 +2599,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             no_progress(),
             false,
+            None,
         )
         .await
         .unwrap();

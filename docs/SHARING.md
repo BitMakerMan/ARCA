@@ -58,6 +58,44 @@ opt-ins.
 Wide-network reachability (UPnP-IGD, NAT-PMP, PCP) is a separate opt-in under
 `[sharing.reachability]`; see [nat-traversal.md](nat-traversal.md).
 
+
+## Trust policy and the launch gate
+
+Sharing is still experimental and gated. The additive `[trust]` configuration
+and `config/trust-keys.toml` policy (see
+[CONFIGURATION.md](CONFIGURATION.md#trust)) now enforce publisher trust at the
+sharing boundaries:
+
+- **`local_only` (default).** Legacy local and explicit static/private LAN pilot
+  flows continue to work with unsigned items. `sharing.mode = "wide"` and public
+  DNS-seed/DHT discovery are rejected when sharing is enabled; configure static
+  `peers` only or opt into an explicit trust mode. `require_for_sharing` and
+  `require_for_runner` default to `false` for compatibility; setting either to
+  `true` requires a trusted signature for that boundary even in `local_only`.
+- **`lan_trusted` / `strict`.** Trusted signatures are required before seeding
+  start, completed swarm download publication, import/update, runner install and
+  public serving. Unsigned or untrusted items are removed from the public
+  catalog and return `404` on public routes; admin endpoints still see them.
+- **Quarantined / revoked items are blocked in every mode.** Failed verification
+  is moved on the same volume to `<target>.trust-bad-<stamp>` with an audit
+  event in `state/trust-audit.jsonl`, and the block persists in
+  `state/trust-state.json` across restarts. On read-only/full volumes or when
+  the rename fails, the item is still audited and blocked while files stay in
+  place; Arca never deletes the source or silently re-baselines a lock or
+  manifest. Recovery is explicit only (`arcad trust recover <id> [--restore]`
+  or admin `POST /api/admin/trust/recover`).
+- **Launch gate.** `sharing.mode = "wide"` requires explicit
+  `trust.mode = "strict"`; live discovery endpoints are skipped while the gate
+  is closed. Existing static-LAN tests and pilots use explicit static peers.
+  Opening wider modes still depends on the staged trust/exposure/release gates;
+  this configuration enforcement is not a claim that those gates have passed.
+
+Policy outcomes use structured reasons (`unsigned`, `unknown_key`,
+`revoked_key`, `signature_mismatch`, `content_mismatch`,
+`malformed_descriptor`, `quarantined`, `freshness_stale`, `revision_mismatch`,
+`scope_mismatch`, `trusted`). Hash integrity alone is never reported as
+verified.
+
 ## Global switch
 
 The persisted master switch lives in `state/sharing.json` and is **off by

@@ -192,6 +192,7 @@ schema = 1
 
 [[keys]]
 key_id = "rsa4096:<sha256-spki-hex>"
+public_key = "<base64 SPKI DER public key>"
 name = "publisher label"
 scopes = ["seeding", "runner", "import"]
 
@@ -200,6 +201,11 @@ key_id = "rsa4096:<sha256-spki-hex>"
 effective = "2026-12-24T00:00:00Z"
 reason = "compromised"
 ```
+
+Each `[[keys]]` entry carries the public key as base64 SPKI DER; the loader parses it, requires
+RSA-4096 and rejects the file unless `key_id` equals `rsa4096:` + hex(SHA-256(SPKI DER)). Revocation
+entries need only `key_id`/`effective`/`reason`. An invalid keys entry or matching key-id mismatch
+fails policy loading closed.
 
 Semantics:
 

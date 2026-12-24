@@ -669,6 +669,44 @@ impl SharingManager {
             }
         }
 
+        if self.wide() && !self.config.trust.mode.trim().eq_ignore_ascii_case("strict") {
+            anyhow::bail!(
+                "launch gate: wide sharing requires explicit trust.mode = strict while untrusted-peer sharing is gated"
+            );
+        }
+        let manifest_item = Manifest::load(&volume.root)
+            .ok()
+            .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == id));
+        let store = crate::trust::TrustStore::load(&self.state_dir)?;
+        if mode == ShareMode::Seed {
+            crate::trust::enforce_lock(
+                &self.config,
+                &volume.root,
+                Some(&volume.id),
+                volume.read_only,
+                &lock,
+                manifest_item.as_ref(),
+                crate::trust::TrustScope::Seeding,
+                true,
+            )?;
+        } else if let Some(blocked) = store.get(id) {
+            let policy = crate::trust::TrustPolicy::from_config(&self.config)
+                .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+            let outcome = policy.evaluate_lock_at(
+                &volume.root,
+                &lock,
+                manifest_item.as_ref(),
+                crate::trust::TrustScope::Serving,
+                Some(blocked),
+                false,
+            );
+            return Err(crate::trust::TrustDenied { outcome }.into());
+        }
+        let trust = Some(crate::trust::TrustContext::from_config(
+            &self.config,
+            volume.read_only,
+        )?);
+
         let check = self.policy_check_cached(id, state, &mut HashMap::new());
         let warnings = check.warnings.clone();
         if mode == ShareMode::Seed {
@@ -729,6 +767,7 @@ impl SharingManager {
             root: volume.root.clone(),
             lock,
             state_dir: self.state_dir.clone(),
+            trust,
             connector,
             listener,
             local_peer_id: local_peer_id(),
@@ -893,6 +932,10 @@ impl SharingManager {
             let request = ProvisionalSessionRequest {
                 root: volume.root.clone(),
                 state_dir: self.state_dir.clone(),
+                trust: Some(crate::trust::TrustContext::from_config(
+                    &self.config,
+                    volume.read_only,
+                )?),
                 connector,
                 listener,
                 local_peer_id,
@@ -958,11 +1001,21 @@ impl SharingManager {
                 .with_context(|| format!("invalid sharing peer {peer:?}"))?;
             static_peers.push(Endpoint::new(addr, Source::Static));
         }
-        let live = LiveEndpoints::from_config(&self.config.sharing)?;
+        let live = if self.trust_gate_open() {
+            LiveEndpoints::from_config(&self.config.sharing)?
+        } else {
+            None
+        };
         Ok(Box::new(CombinedEndpoints::new(
             StaticEndpoints::new(static_peers),
             live,
         )))
+    }
+
+    fn trust_gate_open(&self) -> bool {
+        crate::trust::TrustMode::parse(&self.config.trust.mode)
+            .map(|mode| mode.requires_signatures())
+            .unwrap_or(false)
     }
 
     async fn bind_listener(&self, transport: &TransportConfig) -> Result<Option<Listeners>> {
@@ -1267,7 +1320,7 @@ mod tests {
         let path = root.join("arca.toml");
         let archive = toml_string(&root.join("archive").display().to_string());
         let body = format!(
-            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n",
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n\n[sharing.discovery.dht]\nenabled = false\n",
         );
         std::fs::write(&path, body).unwrap();
         Config::load(&path).unwrap()
@@ -1549,10 +1602,201 @@ mod tests {
         std::fs::create_dir_all(root.join("archive")).unwrap();
         let archive = toml_string(&root.join("archive").display().to_string());
         let body = format!(
-            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nmode = \"wide\"\nprotocol = \"tcp\"\nencryption = \"disable\"\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n\n[sharing.reachability]\nenabled = true\nprotocols = [\"natpmp\"]\nlease_secs = 3600\nrenew_secs = 1800\nrefresh_secs = 600\n",
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nmode = \"wide\"\nprotocol = \"tcp\"\nencryption = \"disable\"\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n\n[sharing.reachability]\nenabled = true\nprotocols = [\"natpmp\"]\nlease_secs = 3600\nrenew_secs = 1800\nrefresh_secs = 600\n\n[trust]\nmode = \"strict\"\n",
         );
         std::fs::write(&path, body).unwrap();
+        crate::trust::test_support::write_keys_file(
+            &root.join("trust-keys.toml"),
+            &["seeding", "runner", "import"],
+        );
         Config::load(&path).unwrap()
+    }
+
+    fn config_strict(root: &std::path::Path) -> Config {
+        let path = root.join("arca.toml");
+        std::fs::create_dir_all(root.join("archive")).unwrap();
+        let archive = toml_string(&root.join("archive").display().to_string());
+        let body = format!(
+            "[[volumes]]\nid = \"main\"\nroot = \"{archive}\"\n[sharing]\nenabled = true\nprotocol = \"tcp\"\nencryption = \"disable\"\nlisten = \"127.0.0.1:0\"\npeers = []\n\n[sharing.discovery.dns_seed]\nenabled = false\n\n[sharing.discovery.dht]\nenabled = false\n\n[trust]\nmode = \"strict\"\n",
+        );
+        std::fs::write(&path, body).unwrap();
+        crate::trust::test_support::write_keys_file(
+            &root.join("trust-keys.toml"),
+            &["seeding", "runner", "import"],
+        );
+        Config::load(&path).unwrap()
+    }
+
+    fn seed_item(root: &std::path::Path, signed: bool) -> (Manifest, Lock) {
+        let archive = root.join("archive");
+        let mut manifest = Manifest::empty(&archive, "Test");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "demo",
+                "target": "01_modelli/demo",
+                "repo": "demo/tiny",
+                "kind": "model",
+                "license": "mit",
+                "gated": false,
+                "redistributable": true,
+            }))
+            .unwrap(),
+        );
+        manifest.save(&archive).unwrap();
+        let lock = write_lock_for(&archive, "demo", "01_modelli/demo");
+        std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        if signed {
+            crate::trust::sign_item(
+                &archive,
+                true,
+                &lock,
+                crate::trust::test_support::test_key(),
+                None,
+                "2026-12-24T00:00:00Z",
+            )
+            .unwrap();
+        }
+        (manifest, lock)
+    }
+
+    #[tokio::test]
+    async fn strict_seeding_requires_a_trusted_signature_and_quarantines_tampering() {
+        let root = temp_dir("strict-seed");
+        let config = config_strict(&root);
+        let (_manifest, lock) = seed_item(&root, true);
+        let manager = SharingManager::new(Arc::new(config.clone())).unwrap();
+        manager.enable("demo", ItemMode::Seed, false).unwrap();
+        master_on(&manager);
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert!(results[0].started, "{}", results[0].error);
+        manager
+            .stop_and_wait(Some(vec!["demo".to_string()]), Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        let archive = root.join("archive");
+        let lock_path = archive.join("00_meta/locks/demo.json");
+        let lock_before = std::fs::read(&lock_path).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"tampered").unwrap();
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert!(!results[0].started);
+        assert!(
+            results[0].error.contains("trust policy denied seeding"),
+            "{}",
+            results[0].error
+        );
+        assert!(
+            results[0].error.contains("content_mismatch"),
+            "{}",
+            results[0].error
+        );
+        assert_eq!(std::fs::read(&lock_path).unwrap(), lock_before);
+        let entries: Vec<_> = std::fs::read_dir(archive.join("01_modelli"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            entries
+                .iter()
+                .any(|name| name.starts_with("demo.trust-bad-")),
+            "{entries:?}"
+        );
+        let store = crate::trust::TrustStore::load(config.state_dir()).unwrap();
+        assert!(store.is_blocked("demo"));
+        let events = crate::trust::audit_events(config.state_dir()).unwrap();
+        assert!(events.iter().any(|event| {
+            event.action == "quarantine"
+                && event.destination.is_some()
+                && event.key_id.as_deref() == Some(crate::trust::test_support::test_key().key_id())
+                && event.content_root.is_some()
+        }));
+        let _ = lock;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn strict_seeding_denies_unsigned_items_and_quarantine_persists_across_restarts() {
+        let root = temp_dir("strict-unsigned-seed");
+        let config = config_strict(&root);
+        let (_manifest, _lock) = seed_item(&root, false);
+        let manager = SharingManager::new(Arc::new(config.clone())).unwrap();
+        manager.enable("demo", ItemMode::Seed, false).unwrap();
+        master_on(&manager);
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert!(!results[0].started);
+        assert!(
+            results[0].error.contains("unsigned"),
+            "{}",
+            results[0].error
+        );
+        assert!(root.join("archive/01_modelli/demo/a.txt").exists());
+        assert!(!crate::trust::TrustStore::load(config.state_dir())
+            .unwrap()
+            .is_blocked("demo"));
+
+        let mut store = crate::trust::TrustStore::load(config.state_dir()).unwrap();
+        store
+            .insert(crate::trust::BlockedItem {
+                item_id: "demo".to_string(),
+                reason: "content_mismatch".to_string(),
+                key_id: None,
+                content_root: None,
+                recorded_at: "2026-12-24T00:00:00Z".to_string(),
+                target: Some("01_modelli/demo".to_string()),
+                destination: None,
+                volume: Some("main".to_string()),
+                volume_root: None,
+                detail: Some("tampered".to_string()),
+            })
+            .unwrap();
+        let restarted = SharingManager::new(Arc::new(config)).unwrap();
+        master_on(&restarted);
+        let results = restarted
+            .start(Some(vec!["demo".to_string()]))
+            .await
+            .unwrap();
+        assert!(!results[0].started);
+        assert!(
+            results[0].error.contains("quarantined"),
+            "{}",
+            results[0].error
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn launch_gate_blocks_wide_start_while_trust_mode_is_local_only() {
+        let root = temp_dir("launch-gate");
+        let mut config = config_for(&root, false, &[]);
+        config.sharing.mode = "wide".to_string();
+        let archive = root.join("archive");
+        let mut manifest = Manifest::empty(&archive, "Test");
+        manifest.items.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "demo",
+                "target": "01_modelli/demo",
+                "license": "mit",
+                "redistributable": true,
+            }))
+            .unwrap(),
+        );
+        manifest.save(&archive).unwrap();
+        write_lock_for(&archive, "demo", "01_modelli/demo");
+        std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
+        std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
+        let manager = SharingManager::new(Arc::new(config)).unwrap();
+        manager.enable("demo", ItemMode::Download, false).unwrap();
+        master_on(&manager);
+        let results = manager.start(Some(vec!["demo".to_string()])).await.unwrap();
+        assert!(!results[0].started);
+        assert!(
+            results[0].error.contains("launch gate"),
+            "{}",
+            results[0].error
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     struct NatPmpFixtureBuilder {
@@ -2073,6 +2317,15 @@ mod tests {
         std::fs::create_dir_all(archive.join("01_modelli/demo")).unwrap();
         std::fs::write(archive.join("01_modelli/demo/a.txt"), b"abc").unwrap();
         std::fs::write(archive.join("01_modelli/demo/README.md"), b"demo").unwrap();
+        crate::trust::sign_item(
+            &archive,
+            true,
+            &lock,
+            crate::trust::test_support::test_key(),
+            None,
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
         manager.enable("demo", ItemMode::Seed, true).unwrap();
         master_on(&manager);
 
