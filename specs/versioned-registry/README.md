@@ -1,10 +1,10 @@
 # Versioned local registry and LAN distribution
 
-**Status:** In progress — partially implemented (2026-12-22). The release layer
-(S1), blob store and retention (S2), Ollama source with the complete bundle (S3)
-and runner pull client (S4) are in the tree. Mirror and state backup, git
-history, papers and trust sessions remain planned. No schema change or deployment
-yet.
+**Status:** In progress — partially implemented (2026-12-24). The release layer
+(S1), blob store and retention (S2), Ollama source with the complete bundle (S3),
+runner pull client (S4) and the optional read-only OCI `/v2` endpoint are in the
+tree. Mirror and state backup, git history, papers and trust sessions remain
+planned. No schema change or deployment yet.
 **Scope:** turn Arca into the versioned, pull-only registry between upstream
 sources and LAN runners: models, datasets, git projects, engines and papers, with
 immutable releases, content-addressed blobs, aliases, mirroring and a runner
@@ -37,9 +37,10 @@ ollama run arca/qwen2.5-coder:7b
 ```
 
 The first command materializes the bundle in the local Ollama store. The second
-runs offline, because the model is already local. The native OCI endpoint
-(`ollama run arca.local:8080/arca/...`) is an optional later path, not the
-foundation.
+runs offline, because the model is already local. A stock Ollama client can also
+pull the current release through the read-only OCI `/v2` endpoint
+(`ollama pull --insecure arca.local:8080/arca/...`), but that remains an optional
+path, not the foundation.
 
 ## Why this exists
 
@@ -78,7 +79,7 @@ one client of it.
 | D10 | Licences, gated flags and `redistributable` gate **runner distribution and shared mirrors**. A private local mirror or backup within the operator's own storage remains allowed; Arca never bypasses gating. |
 | D11 | SHA-256 proves integrity, not trust. Signed locks and quarantine remain the Trust layer. |
 | D12 | An Ollama source stores the **complete bundle** (weights, template, parameters, system prompt, licence, config, manifest), not only the `.gguf`. |
-| D13 | The primary Ollama integration is a **runner client** that writes the Ollama store. OCI `/v2` is optional and version-tested. |
+| D13 | The primary Ollama integration is a **runner client** that writes the Ollama store. OCI `/v2` is optional and version-tested; it is now implemented read-only for the current release. |
 | D14 | Git versioning needs a mirror or partial clone plus LFS and submodules; shallow clone plus `reset --hard` is not a version model. |
 | D15 | Papers are **metadata-first**. A PDF is archived only when it is open access or explicitly permitted; paywalled papers stay link-only. |
 | D16 | Source hosts are allowlisted. Link input must not become an SSRF primitive. |

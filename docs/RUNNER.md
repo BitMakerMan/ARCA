@@ -95,8 +95,10 @@ or digit.
 - Only the **current release** of an item is pullable. Historical releases
   need the additive release/blob endpoints and are not exposed by the public
   file routes yet.
-- `ollama pull` against Arca is not supported; the OCI `/v2` endpoint remains
-  optional and is not implemented. Use `arcad runner pull`.
+- A read-only OCI `/v2` endpoint is available for stock Ollama clients; see
+  [OCI.md](OCI.md). `arcad runner pull` remains the path that works with the
+  public runner token and without an Ollama registry client. Ollama 0.40.25 has
+  no documented way to send a static token to a custom registry.
 - A partial `.part` file is resumed when the server honors `Range`. A server
   that ignores it restarts the blob. Concurrent pulls into the same store are
   not coordinated; run one at a time.

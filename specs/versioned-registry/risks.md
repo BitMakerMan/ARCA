@@ -11,7 +11,7 @@
 | R7 | Two writers update the same volume. | Divergent manifest/locks and lost writes. | One writer per volume, mirror single-flight, read-only adoption until promotion. | S5 |
 | R8 | State is lost while the archive survives. | Jobs, docs, proposals, providers and tokens disappear. | State backup with retention and restore drill; document what is reconstructible. | S5 |
 | R9 | Ollama registry or media types change. | Ingest breaks or stores an unusable bundle. | Preserve exact manifest bytes, fake-registry tests, version matrix, fail closed. | S3 |
-| R10 | Private/custom Ollama registries are unreliable across versions. | `ollama run arca.local:8080/...` fails. | Runner client is the primary path; OCI endpoint optional and tested separately. | S3/S4 |
+| R10 | Private/custom Ollama registries are unreliable across versions. | `ollama pull` from Arca fails. | Runner client is the primary path; OCI `/v2` is read-only, optional and tested with Ollama 0.40.25 only. | S3/S4 |
 | R11 | Registry redirects or tokens leak to an untrusted host. | Credential leak / SSRF. | Host allowlist, HTTPS-only redirects, re-check host before sending auth, reject private ranges. | S3 |
 | R12 | A model is redistributed despite a restrictive licence. | Legal exposure. | Reuse manifest/lock licence policy; block runner distribution and shared mirrors for non-redistributable; acknowledgement for gated/unknown; private backup stays the operator's responsibility under the source terms. | S3/S5 |
 | R13 | Ollama bundle stores only the `.gguf`. | Runtime behavior differs; licence/template lost. | Complete bundle requirement; test template/params/licence layers. | S3 |
@@ -42,8 +42,9 @@
    path for old commits.
 4. **Papers: metadata-only service or archive?** Link-only is safe and useful;
    storing PDFs requires a rights decision per paper.
-5. **OCI `/v2` support:** only after a tested Ollama version matrix; never the
-   only distribution path.
+5. **OCI `/v2` support:** implemented read-only and tested with Ollama 0.40.25;
+   extend the version matrix before relying on it for other clients, and never
+   make it the only distribution path.
 6. **Per-runner ACL:** may be deferred until the mirror and pull audit exist.
 
 ## Accepted risks for the first slice
