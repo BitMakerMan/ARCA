@@ -157,11 +157,12 @@ without contacting the Ollama cloud.
 
 **Delivered 2026-12-24 (current release only):** `arcad runner pull` uses the
 existing `/api/items/{id}` and `/files/{id}/{path}` routes, downloads only
-missing blobs, verifies size and SHA-256, writes blobs then the exact manifest
-atomically, and supports `--dry-run`, `--verify` and JSON output. The dedicated
-release/blob registry endpoints, resume, a local pin record and `--pin`,
-hardlink/copy from a local archive, and a Linux/Raspberry Pi runner test remain
-open. The OCI `/v2` endpoint stays optional.
+missing blobs, resumes a partial blob with a `Range` request, verifies size and
+SHA-256, writes blobs then the exact manifest atomically, and supports
+`--dry-run`, `--verify` and JSON output. The dedicated release/blob registry
+endpoints, a local pin record and `--pin`, hardlink/copy from a local archive,
+and a Linux/Raspberry Pi runner test remain open. The OCI `/v2` endpoint stays
+optional.
 
 - [ ] Add `arcad runner pull arca://<artifact>:<alias>` (working name) or a
       dedicated small client; keep it usable without a running Arca server.

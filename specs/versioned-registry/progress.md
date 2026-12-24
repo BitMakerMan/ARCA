@@ -8,7 +8,7 @@
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
 | S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, download-to-object linking, admin UI and tests done. Writing the first bytes into a temporary object remains. |
 | S3 - Ollama source and complete bundle | Done - 2026-12-22 | OCI client, inspect/download, variants, allowlist, bearer auth, lock bundle metadata, UI flow and tests. Runner client and OCI server endpoint remain S4. |
-| S4 — Runner client and Ollama store | Done — 2026-12-24 | `arcad runner pull` reads the public API, verifies every blob, writes blobs then the exact manifest, supports `--dry-run`/`--json`/`--verify`, and was tested with a real Ollama 0.40.25 client. Current release only; OCI `/v2` remains optional. |
+| S4 — Runner client and Ollama store | Done — 2026-12-24 | `arcad runner pull` reads the public API, verifies every blob, resumes a partial blob with a `Range` request, writes blobs then the exact manifest, supports `--dry-run`/`--json`/`--verify`, and was tested with a real Ollama 0.40.25 client. Current release only; OCI `/v2` remains optional. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
 | S6 — Git history, LFS, submodules | Not started | Depends on S1/S2. |
 | S7 — Papers and catalog filters | Not started | Depends on S1. |
@@ -109,9 +109,12 @@ Key findings:
   every config/layer SHA-256 and size, wrote the blobs first and the exact
   manifest last, and reused all blobs on a second run. Ollama 0.40.25 listed and
   described `arca/qwen2.5-coder:1.5b`; `/api/generate` returned `ARCA OK`.
-  `--dry-run` wrote nothing and `--json` reported the plan. New tests cover
-  source parsing, safe store names, exact manifest bytes, the dry run and a
-  missing blob that must fail before the manifest. No production write, restart
+  `--dry-run` wrote nothing and `--json` reported the plan. A partial `.part`
+  blob was resumed with a `Range` request and verified end to end; other tests
+  cover a server that ignores `Range`, a corrupted part restarted from zero and
+  a complete part committed without a request. Source parsing, safe store names,
+  exact manifest bytes, the dry run and a missing blob that must fail before the
+  manifest are also covered. No production write, restart
   or deployment was performed. Full details in `docs/VALIDATION.md`.
 - 2026-12-22: Production smoke test of S3 found that `registry.ollama.ai`
   redirects blob downloads to a public Cloudflare R2 host, which the strict

@@ -113,6 +113,14 @@ struct BlobPlan {
     source_path: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BlobDownload {
+    /// Bytes transferred in this run, excluding the reused partial prefix.
+    bytes: u64,
+    /// The successful attempt continued an existing partial file.
+    resumed: bool,
+}
+
 /// Pull the current release of an Ollama item into a local Ollama store.
 pub async fn pull(options: &PullOptions) -> Result<PullReport> {
     let (item_id, source_tag) = parse_source(&options.source)?;
@@ -276,7 +284,7 @@ pub async fn pull(options: &PullOptions) -> Result<PullReport> {
                 .with_context(|| format!("removing invalid blob {}", target.display()))?;
         }
         let source = endpoint(&server, &["files", &item_id, &plan.source_path])?;
-        download_blob(
+        let download = download_blob(
             &client,
             source,
             &target,
@@ -286,11 +294,16 @@ pub async fn pull(options: &PullOptions) -> Result<PullReport> {
         )
         .await
         .with_context(|| format!("downloading {}", plan.source_path))?;
-        bytes_downloaded = bytes_downloaded.saturating_add(plan.size);
+        bytes_downloaded = bytes_downloaded.saturating_add(download.bytes);
         reports.push(BlobReport {
             digest: plan.digest.clone(),
             size: plan.size,
-            action: "downloaded".to_string(),
+            action: if download.resumed {
+                "resumed"
+            } else {
+                "downloaded"
+            }
+            .to_string(),
             path: target.display().to_string(),
         });
     }
@@ -498,51 +511,189 @@ async fn download_blob(
     size: u64,
     digest: &str,
     token: Option<&str>,
-) -> Result<()> {
+) -> Result<BlobDownload> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let part = target.with_extension(format!("part-{}", std::process::id()));
-    let _ = tokio::fs::remove_file(&part).await;
-    let mut response = get_response(client, url, token).await?;
-    if let Some(length) = response.content_length() {
-        if length != size {
-            bail!("server announced {length} bytes, lock says {size}");
+    let part = part_path(target);
+    let mut resume = match tokio::fs::metadata(&part).await {
+        Ok(meta) if meta.is_file() && meta.len() <= size => meta.len(),
+        Ok(meta) if meta.is_file() => {
+            tokio::fs::remove_file(&part)
+                .await
+                .with_context(|| format!("discarding oversized {}", part.display()))?;
+            0
         }
-    }
-    let mut file = tokio::fs::File::create(&part)
-        .await
-        .with_context(|| format!("creating {}", part.display()))?;
-    let mut hasher = Sha256::new();
-    let mut written = 0u64;
-    while let Some(chunk) = response.chunk().await? {
-        written = written.saturating_add(chunk.len() as u64);
-        if written > size {
-            drop(file);
-            let _ = tokio::fs::remove_file(&part).await;
-            bail!("server sent more than the expected {size} bytes");
+        Ok(_) => {
+            tokio::fs::remove_file(&part)
+                .await
+                .with_context(|| format!("discarding {}", part.display()))?;
+            0
         }
-        hasher.update(&chunk);
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    file.sync_all().await?;
-    drop(file);
-    let actual = hex_bytes(hasher.finalize().as_slice());
-    if written != size || actual != digest {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => {
+            return Err(err).with_context(|| format!("reading {}", part.display()));
+        }
+    };
+
+    if resume == size {
+        if hash_file(&part).await? == digest {
+            commit_part(&part, target).await?;
+            return Ok(BlobDownload {
+                bytes: 0,
+                resumed: true,
+            });
+        }
         let _ = tokio::fs::remove_file(&part).await;
+        resume = 0;
+    }
+
+    let mut fetched = 0u64;
+    let mut retried = false;
+    loop {
+        let had_prefix = resume > 0;
+        let mut response =
+            get_response_from(client, url.clone(), token, had_prefix.then_some(resume)).await?;
+        let status = response.status();
+        let continued = had_prefix && status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let (mut hasher, mut written, mut file) = if continued {
+            check_content_range(&response, resume, size)?;
+            let hasher = hash_prefix(&part).await?;
+            let file = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&part)
+                .await
+                .with_context(|| format!("opening {}", part.display()))?;
+            (hasher, resume, file)
+        } else {
+            if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                bail!("server returned 206 for a request without a Range header");
+            }
+            if had_prefix {
+                tracing::info!(
+                    path = %part.display(),
+                    "server ignored the Range request; restarting the blob"
+                );
+            }
+            let file = tokio::fs::File::create(&part)
+                .await
+                .with_context(|| format!("creating {}", part.display()))?;
+            (Sha256::new(), 0u64, file)
+        };
+        if let Some(length) = response.content_length() {
+            let expected = size.saturating_sub(written);
+            if length != expected {
+                drop(file);
+                bail!("server announced {length} bytes, expected {expected}");
+            }
+        }
+        while let Some(chunk) = response.chunk().await? {
+            fetched = fetched.saturating_add(chunk.len() as u64);
+            written = written.saturating_add(chunk.len() as u64);
+            if written > size {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                bail!("server sent more than the expected {size} bytes");
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        drop(file);
+        let actual = hex_bytes(hasher.finalize().as_slice());
+        if written == size && actual == digest {
+            commit_part(&part, target).await?;
+            return Ok(BlobDownload {
+                bytes: fetched,
+                resumed: continued,
+            });
+        }
+        let _ = tokio::fs::remove_file(&part).await;
+        if had_prefix && !retried {
+            retried = true;
+            resume = 0;
+            tracing::warn!(
+                path = %part.display(),
+                "the resumed blob failed verification; restarting from zero"
+            );
+            continue;
+        }
         bail!("blob verification failed: expected {digest} ({size} bytes), got {actual} ({written} bytes)");
     }
+}
+
+fn part_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_os_string();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+async fn hash_prefix(path: &Path) -> Result<Sha256> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; BLOB_CHUNK];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher)
+}
+
+async fn commit_part(part: &Path, target: &Path) -> Result<()> {
     if target.exists() {
         tokio::fs::remove_file(target)
             .await
             .with_context(|| format!("replacing {}", target.display()))?;
     }
-    tokio::fs::rename(&part, target)
+    tokio::fs::rename(part, target)
         .await
-        .with_context(|| format!("writing {}", target.display()))?;
+        .with_context(|| format!("writing {}", target.display()))
+}
+
+fn check_content_range(response: &reqwest::Response, start: u64, size: u64) -> Result<()> {
+    let Some(value) = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        bail!("server returned 206 without a Content-Range header");
+    };
+    let rest = value
+        .strip_prefix("bytes ")
+        .with_context(|| format!("unsupported Content-Range {value}"))?;
+    let (range, total) = rest
+        .split_once('/')
+        .with_context(|| format!("unsupported Content-Range {value}"))?;
+    let (first, last) = range
+        .split_once('-')
+        .with_context(|| format!("unsupported Content-Range {value}"))?;
+    let first: u64 = first
+        .parse()
+        .with_context(|| format!("unsupported Content-Range {value}"))?;
+    let last: u64 = last
+        .parse()
+        .with_context(|| format!("unsupported Content-Range {value}"))?;
+    let total: u64 = if total == "*" {
+        size
+    } else {
+        total
+            .parse()
+            .with_context(|| format!("unsupported Content-Range {value}"))?
+    };
+    if first != start || last.checked_add(1) != Some(size) || total != size {
+        bail!(
+            "server resumed at {first}-{last}/{total}, expected {start}-{}/{size}",
+            size - 1
+        );
+    }
     Ok(())
 }
 
@@ -589,9 +740,21 @@ async fn get_response(
     url: reqwest::Url,
     token: Option<&str>,
 ) -> Result<reqwest::Response> {
+    get_response_from(client, url, token, None).await
+}
+
+async fn get_response_from(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    token: Option<&str>,
+    range_start: Option<u64>,
+) -> Result<reqwest::Response> {
     let mut request = client.get(url.clone());
     if let Some(token) = token {
         request = request.bearer_auth(token);
+    }
+    if let Some(start) = range_start {
+        request = request.header(reqwest::header::RANGE, format!("bytes={start}-"));
     }
     let response = request
         .send()
@@ -711,7 +874,7 @@ fn normalize_sha256(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use axum::extract::{Path as AxumPath, State};
-    use axum::http::{header, StatusCode};
+    use axum::http::{header, HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::get;
     use axum::{Json, Router};
@@ -936,6 +1099,207 @@ mod tests {
         assert!(!root
             .join("manifests/registry.ollama.ai/arca/demo/test")
             .exists());
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+
+    #[derive(Clone, Copy)]
+    enum RangeMode {
+        Support,
+        Ignore,
+    }
+
+    type SeenRanges = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+    async fn start_blob_server(
+        body: Vec<u8>,
+        mode: RangeMode,
+    ) -> (String, tokio::task::JoinHandle<()>, SeenRanges) {
+        let seen: SeenRanges = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_handler = seen.clone();
+        let app = Router::new().route(
+            "/blob",
+            get(move |headers: HeaderMap| {
+                let body = body.clone();
+                let seen = seen_handler.clone();
+                async move {
+                    let range = headers
+                        .get(header::RANGE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    seen.lock().unwrap().push(range.clone());
+                    if let (RangeMode::Support, Some(range)) = (mode, range) {
+                        if let Some(start) = range
+                            .strip_prefix("bytes=")
+                            .and_then(|rest| rest.strip_suffix('-'))
+                            .and_then(|value| value.parse::<usize>().ok())
+                        {
+                            if start < body.len() {
+                                return (
+                                    StatusCode::PARTIAL_CONTENT,
+                                    [
+                                        (
+                                            header::CONTENT_TYPE,
+                                            "application/octet-stream".to_string(),
+                                        ),
+                                        (
+                                            header::CONTENT_RANGE,
+                                            format!(
+                                                "bytes {start}-{}/{}",
+                                                body.len() - 1,
+                                                body.len()
+                                            ),
+                                        ),
+                                        (header::CONTENT_LENGTH, (body.len() - start).to_string()),
+                                    ],
+                                    body[start..].to_vec(),
+                                )
+                                    .into_response();
+                            }
+                        }
+                    }
+                    (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                            (header::CONTENT_LENGTH, body.len().to_string()),
+                        ],
+                        body,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{address}/blob"), handle, seen)
+    }
+
+    fn test_body(length: usize) -> Vec<u8> {
+        (0..length).map(|index| (index % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn resumes_a_partial_blob_with_a_range_request() {
+        let body = test_body(1024);
+        let digest = digest(&body);
+        let (url, handle, seen) = start_blob_server(body.clone(), RangeMode::Support).await;
+        let root = temp_root("resume");
+        let target = root.join("blobs").join(format!("sha256-{digest}"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(part_path(&target), &body[..300]).unwrap();
+
+        let download = download_blob(
+            &reqwest::Client::new(),
+            url.parse().unwrap(),
+            &target,
+            body.len() as u64,
+            &digest,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(download.bytes, 724);
+        assert!(download.resumed);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!part_path(&target).exists());
+        assert_eq!(*seen.lock().unwrap(), vec![Some("bytes=300-".to_string())]);
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_complete_part_is_verified_without_a_request() {
+        let body = test_body(64);
+        let digest = digest(&body);
+        let root = temp_root("complete-part");
+        let target = root.join("blobs").join(format!("sha256-{digest}"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(part_path(&target), &body).unwrap();
+
+        let download = download_blob(
+            &reqwest::Client::new(),
+            "http://127.0.0.1:9/blob".parse().unwrap(),
+            &target,
+            body.len() as u64,
+            &digest,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(download.bytes, 0);
+        assert!(download.resumed);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!part_path(&target).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ignores_range_restarts_the_blob() {
+        let body = test_body(512);
+        let digest = digest(&body);
+        let (url, handle, seen) = start_blob_server(body.clone(), RangeMode::Ignore).await;
+        let root = temp_root("range-ignored");
+        let target = root.join("blobs").join(format!("sha256-{digest}"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(part_path(&target), &body[..128]).unwrap();
+
+        let download = download_blob(
+            &reqwest::Client::new(),
+            url.parse().unwrap(),
+            &target,
+            body.len() as u64,
+            &digest,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(download.bytes, 512);
+        assert!(!download.resumed);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!part_path(&target).exists());
+        assert_eq!(*seen.lock().unwrap(), vec![Some("bytes=128-".to_string())]);
+        let _ = std::fs::remove_dir_all(&root);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_part_is_restarted_from_zero() {
+        let body = test_body(512);
+        let digest = digest(&body);
+        let (url, handle, seen) = start_blob_server(body.clone(), RangeMode::Support).await;
+        let root = temp_root("corrupt-part");
+        let target = root.join("blobs").join(format!("sha256-{digest}"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let mut prefix = body[..128].to_vec();
+        prefix[0] ^= 0xff;
+        std::fs::write(part_path(&target), prefix).unwrap();
+
+        let download = download_blob(
+            &reqwest::Client::new(),
+            url.parse().unwrap(),
+            &target,
+            body.len() as u64,
+            &digest,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(download.bytes, 384 + 512);
+        assert!(!download.resumed);
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        assert!(!part_path(&target).exists());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Some("bytes=128-".to_string()), None]
+        );
         let _ = std::fs::remove_dir_all(&root);
         handle.abort();
     }

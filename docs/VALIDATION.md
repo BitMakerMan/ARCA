@@ -54,7 +54,7 @@ Live test of `arcad runner pull` against a real Arca server and a real Ollama
 client. The Arca instance was the production v0.6.0 process on
 `127.0.0.1:8080`; it was only read, not restarted or modified.
 
-- **Code:** branch `feat/runner-pull` from `258cb6c`, working tree
+- **Code:** branch `feat/runner-pull`
 - **Environment:** Windows 11 x86_64, Rust 1.100.1, Ollama 0.40.25
 - **Item:** `qwen2.5-coder`, release
   `sha256:d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668`,
@@ -81,8 +81,14 @@ Results:
   manifest. Every blob hash and size matched the lock; the manifest SHA-256
   matched the item revision
   (`d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668`).
-- The second run with `--verify` re-hashed the existing blobs and reported
+- A second run with `--verify` re-hashed the existing blobs and reported
   `reused` for all five plus the manifest, downloading nothing.
+- **Interrupted download:** the 986,048,576-byte model blob was removed and its
+  first 104,857,600 bytes were left in `<blob>.part`. The next run sent
+  `Range: bytes=104857600-`, appended 881,190,976 bytes, reported the blob as
+  `resumed`, removed the part and produced a file with SHA-256
+  `29d8c98fa6b098e200069bfb88b9508dc3e85586d20cba59f8dda9a808165104`. The other
+  four blobs and the manifest were reused, and the manifest was not rewritten.
 - A dry run against the same item reported `planned` for every blob and
   created no directory.
 - With `OLLAMA_MODELS` pointed at the test store and `OLLAMA_HOST` on port
@@ -93,8 +99,10 @@ Results:
   the model from the pulled blob and reported the same name.
 
 Not covered: historical releases (the public API exposes only the current
-release), `ollama pull` against an OCI `/v2` endpoint (not implemented), resume
-of a partial blob, per-runner tokens and a Linux runner.
+release), `ollama pull` against an OCI `/v2` endpoint (not implemented),
+per-runner tokens and a Linux runner. A server that ignores `Range`, a corrupted
+part and a complete part committed without a request are covered by unit tests,
+not by a live run.
 
 ## End-to-end QA run 0.6.x — 2026-12-21
 

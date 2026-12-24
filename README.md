@@ -378,12 +378,13 @@ ollama run arca/qwen2.5-coder:1.5b
 ```
 
 The client reads the public API, verifies every blob against the lock, writes
-the exact manifest last and reuses blobs that are already present. The optional
-tag names the local store tag; Arca currently serves the current release of the
-item. `--dry-run` prints the plan, `--json` prints a machine-readable report and
-`--verify` re-hashes existing blobs. The default store is `OLLAMA_MODELS` or
-`~/.ollama/models`; see [docs/RUNNER.md](docs/RUNNER.md) for the layout,
-limitations and the recorded live test.
+the exact manifest last, reuses blobs that are already present and resumes a
+partial blob with a `Range` request. The optional tag names the local store tag;
+Arca currently serves the current release of the item. `--dry-run` prints the
+plan, `--json` prints a machine-readable report and `--verify` re-hashes existing
+blobs. The default store is `OLLAMA_MODELS` or `~/.ollama/models`; see
+[docs/RUNNER.md](docs/RUNNER.md) for the layout, limitations and the recorded
+live test.
 
 ### Import local files
 

@@ -429,8 +429,9 @@ release layer strengthens it by making versions and blob identity explicit.
   Advanced**. The Ollama source resolves tags through the OCI registry, selects a
   platform or digest, downloads every layer plus the exact manifest bytes, and
   records the bundle in the lock. `arcad runner pull` reads the public API,
-  verifies every blob, writes the Ollama store atomically and preserves the exact
-  manifest. The mirror and state backup, git history and papers remain in
+  verifies every blob, writes the Ollama store atomically, resumes a partial
+  blob with a Range request and preserves the exact manifest. The mirror and
+  state backup, git history and papers remain in
   [`specs/versioned-registry/`](specs/versioned-registry/README.md). No lock or
   manifest schema changed.
 - **Final validation recorded on 2026-12-19:** Windows 11 x86_64, Ubuntu 24.04.1

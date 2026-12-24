@@ -38,9 +38,13 @@ not select a historical release. Arca serves the current release of the item.
 3. For every manifest descriptor (config and layers), it finds the file with
    the same SHA-256 in the lock. A missing or size-mismatched file aborts the
    pull before anything is written to the manifest path.
-4. Missing blobs are downloaded to a temporary file, hashed while streaming,
+4. Missing blobs are downloaded to `<blob>.part`, hashed while streaming,
    verified against the digest and size, then renamed to
-   `blobs/sha256-<hex>`.
+   `blobs/sha256-<hex>`. A leftover `.part` file is resumed with a `Range`
+   request from its current length; the prefix is hashed, the remainder is
+   appended, and the whole blob is verified before the rename. If the server
+   ignores `Range` or the resumed bytes do not match, the client discards the
+   part and starts that blob again.
 5. Existing blobs are reused by size. `--verify` re-hashes them first.
 6. The manifest is written atomically, last, to
    `manifests/registry.ollama.ai/<namespace>/<model>/<tag>`.
@@ -93,8 +97,9 @@ or digit.
   file routes yet.
 - `ollama pull` against Arca is not supported; the OCI `/v2` endpoint remains
   optional and is not implemented. Use `arcad runner pull`.
-- A partial `.part` file is not resumed across runs; the next run starts that
-  blob again. Completed blobs are reused.
+- A partial `.part` file is resumed when the server honors `Range`. A server
+  that ignores it restarts the blob. Concurrent pulls into the same store are
+  not coordinated; run one at a time.
 - The public runner token is the only authentication. Per-runner tokens and
   ACLs belong to the Trust layer.
 
@@ -105,4 +110,7 @@ The client was exercised against a live Arca instance with
 hash matched, the manifest digest matched the release, `ollama list` and
 `ollama show` accepted the entry, and `/api/generate` returned `ARCA OK`.
 Commands and environment are recorded in
-[VALIDATION.md](VALIDATION.md#runner-pull-2026-12-24).
+[VALIDATION.md](VALIDATION.md#runner-pull-2026-12-24). The unit suite also
+covers a partial `.part` resumed with `Range`, a server that ignores `Range`, a
+corrupted part restarted from zero and a complete part committed without a
+request.
