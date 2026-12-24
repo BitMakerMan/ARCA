@@ -5,6 +5,11 @@ evidence, not a roadmap: commands, environment and results are kept together so
 a claim can be checked. The release gates themselves are in
 [RELEASE.md](../RELEASE.md).
 
+> **Historical note (2026-12-24).** This record includes tests of pre-0.7.0
+> builds. Their GitHub releases, assets and tags were withdrawn; pre-0.7.0
+> binaries are no longer distributed. Commands and results remain as evidence.
+> References to old tags below are historical and those tags no longer exist.
+
 ## 0.7.0 — 2026-12-24
 
 - **Code:** `release/0.7.0`, crate version `0.7.0`

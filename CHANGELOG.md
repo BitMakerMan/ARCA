@@ -3,6 +3,11 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+> **Historical note (2026-12-24).** This changelog is kept as the project record.
+> GitHub releases, assets and tags before 0.7.0 were withdrawn; pre-0.7.0
+> binaries are no longer distributed. 0.7.0 is currently the only published
+> release.
+
 ## 0.7.0 - 2026-12-24
 
 ### Added

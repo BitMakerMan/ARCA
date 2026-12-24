@@ -109,20 +109,19 @@ contracts are unchanged. The target was selected on 2026-12-24. The crate
 version in `Cargo.toml` and `Cargo.lock` and the release tag must match; the
 release workflow checks this and refuses a tag that does not.
 
-**Recorded exception (2026-12-24).** The 2026-12-20 `v0.6.0` publication was
-withdrawn before this re-release because it predates the WIP status, git ZIP
-export, inline PDF reading and tokenized search. With maintainer approval the
-`v0.6.0` tag was re-created on the current `main` and the release rebuilt; this
-is the only case where a published 0.6.0 asset was replaced, and it is recorded
-in [docs/VALIDATION.md](docs/VALIDATION.md). The immutability rule above applies
-to the new assets.
+**Withdrawn pre-0.7.0 releases (2026-12-24).** The earlier GitHub releases and
+tags (`v0.2.0` through `v0.6.0`) were withdrawn after 0.7.0 was published.
+Pre-0.7.0 binaries are no longer distributed. The audit trail, including the
+2026-12-20 0.6.0 re-release and the single 0.6.0 asset replacement, remains in
+[CHANGELOG.md](CHANGELOG.md) and [docs/VALIDATION.md](docs/VALIDATION.md). 0.7.0
+is the current release and its assets are immutable.
 
-Linux and Raspberry Pi support became official in 0.2.6; that tag and its
-assets are final and do not move. 0.7.0 keeps the manifest, lock and public wire
-contracts unchanged and remains a pull-only local registry. The 0.6.0 line
-consolidated configuration in the admin Settings area; 0.5.0 reorganized the
-admin workflow and added volume analytics; 0.4.0 introduced volume management,
-the global sharing switch and the review-first **Add & download** flow.
+Linux and Raspberry Pi support became official in the 0.2.6 line. 0.7.0 keeps
+the manifest, lock and public wire contracts unchanged and remains a pull-only
+local registry. The 0.6.0 line consolidated configuration in the admin Settings
+area; 0.5.0 reorganized the admin workflow and added volume analytics; 0.4.0
+introduced volume management, the global sharing switch and the review-first
+**Add & download** flow.
 
 The number and the public timing are product decisions, not packaging details.
 Both maintainers must agree before the release issue is opened. Do not tag a
