@@ -609,10 +609,11 @@ without it.
 The current release line is **0.6.0**. It includes the empty-start portable
 layout, manifest and lock contracts, native Hugging Face downloads, local import
 and archive adoption, bulk import from a read-only source scan, multi-volume
-serving, the Hugging Face-compatible API, the read-only public server, the admin
-console, job queue, documentation pipeline, the folder browser, Linux and
-Raspberry Pi systemd packaging, and an opt-in sharing runtime with
-manifest-based redistribution guardrails.
+serving, the Hugging Face-compatible API, the read-only public server with inline
+PDF reading and git ZIP export, tokenized catalog search, the admin console, job
+queue, documentation pipeline, the folder browser, Linux and Raspberry Pi
+systemd packaging, and an opt-in sharing runtime with manifest-based
+redistribution guardrails.
 
 The **0.6.0** line consolidates configuration in **Settings**: access and
 security, Hugging Face access, download engine, AI providers, sharing,
@@ -643,12 +644,12 @@ yet.
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
 [docs/PLATFORMS.md](docs/PLATFORMS.md). The recorded validation is in
-[docs/VALIDATION.md](docs/VALIDATION.md): the 0.6.0 Settings browser run and
-release-asset verification, the 0.5.0 Windows E2E and 69-check browser run plus
-the full Rust suite, and the earlier 0.4.0 admin run, Linux x86_64, Docker
-interoperability, crash-recovery, native arm64 smoke and 0.3.0 network-flow
-records. The physical Raspberry Pi, 10 TB disk, power-loss, restore and 72-hour
-soak gates remain open and are not claimed.
+[docs/VALIDATION.md](docs/VALIDATION.md): the 0.6.0 WIP re-release asset and
+live-server verification, the earlier Settings browser run, the 0.5.0 Windows
+E2E and 69-check browser run plus the full Rust suite, and the earlier 0.4.0
+admin run, Linux x86_64, Docker interoperability, crash-recovery, native arm64
+smoke and 0.3.0 network-flow records. The physical Raspberry Pi, 10 TB disk,
+power-loss, restore and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 

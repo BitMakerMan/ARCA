@@ -3,7 +3,10 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
-## Unreleased
+## 0.6.0 WIP re-release - 2026-12-24
+
+Rebuild of the withdrawn 0.6.0 release from `main` at `91ca232`. The `v0.6.0`
+tag and all assets were replaced; manifest, lock and job formats are unchanged.
 
 ### Added
 
@@ -83,7 +86,10 @@ versioning.
   un-gated by the manifest, and blocks wide-mode seeding when no documentation
   is archived. The catalog and Sharing table show the licence source and files.
 
-## 0.6.0 - 2026-12-20
+## 0.6.0 - 2026-12-20 (withdrawn)
+
+These notes describe the original publication. Its assets were withdrawn and
+rebuilt on 2026-12-24; see the WIP re-release section above.
 
 Configuration moves into one **Settings** area in the admin console. Secrets are
 write-only, the CLI and console share one engine/Hugging Face configuration, and
