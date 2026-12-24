@@ -117,8 +117,7 @@ is enabled and marks it metadata-only otherwise.
 bundle as a normal item plus release.
 
 **Status:** done — 2026-12-22. Archiving side only: the OCI client and bundle
-download exist; the runner client and OCI `/v2` endpoint are deliberately left
-to S4.
+download exist; the runner client and OCI `/v2` endpoint were delivered in S4.
 
 - [x] Parse `ollama.com/library/...`, `ollama://...`, `name:tag` and registry
       manifest URLs into a registry repository and tag.
@@ -155,6 +154,16 @@ dependency.
 **Goal:** a LAN runner pulls an Arca release and runs it locally with Ollama,
 without contacting the Ollama cloud.
 
+**Delivered 2026-12-24 (current release only):** `arcad runner pull` uses the
+existing `/api/items/{id}` and `/files/{id}/{path}` routes, downloads only
+missing blobs, resumes a partial blob with a `Range` request, verifies size and
+SHA-256, writes blobs then the exact manifest atomically, and supports
+`--dry-run`, `--verify` and JSON output. The dedicated release/blob registry
+endpoints, a local pin record and `--pin`, hardlink/copy from a local archive,
+and a Linux/Raspberry Pi runner test remain open. The optional read-only OCI
+`/v2` endpoint was also delivered and tested with Ollama 0.40.25
+([OCI.md](../../docs/OCI.md)).
+
 - [ ] Add `arcad runner pull arca://<artifact>:<alias>` (working name) or a
       dedicated small client; keep it usable without a running Arca server.
 - [ ] Add release and blob endpoints to the public read-only API:
@@ -175,7 +184,7 @@ without contacting the Ollama cloud.
 
 **Exit:** after one pull, `ollama run arca/<model>:<tag>` works offline; a second
 pull downloads no unchanged blob.
-**Non-goals:** no push, no remote mount, no OCI `/v2` yet.
+**Non-goals:** no push, no remote mount.
 
 ---
 

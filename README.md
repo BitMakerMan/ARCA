@@ -16,6 +16,8 @@
 
 **An offline archive for AI models, datasets, and git repositories.**
 
+Project site: [bitmakerman.github.io/ARCA](https://bitmakerman.github.io/ARCA/).
+
 Arca is a single Rust binary that runs a local HTTP archive. It starts empty:
 you decide what to plan, download, clone, or import. Completed content is
 described in `manifest.json` and recorded in a lock: per-file SHA-256 hashes for
@@ -225,8 +227,10 @@ volumes work**.
 
 The public side is read-only. It serves the catalog, item metadata, published
 documentation, file downloads with Range support, and a Hugging Face-compatible
-subset. `GET /` and `GET /health` are always open. If `server.token` is set, all
-other public routes require `Authorization: Bearer <token>` or `?token=`.
+subset, plus a read-only OCI `/v2` registry surface for complete Ollama
+bundles. `GET /`, `GET /health`, `GET /v2` and `GET /v2/` are always open. If
+`server.token` is set, all other public routes, including OCI manifests and
+blobs, require `Authorization: Bearer <token>` or `?token=`.
 
 Complete git items also have a ZIP export: the catalog card and the detail panel
 link to `GET /zip/{id}`. Arca builds the archive from the lock's file list,
@@ -364,6 +368,38 @@ Example:
 
 Git items are cloned with `git`, which must be available in `PATH`. Manual
 items are catalog entries that are populated by import rather than download.
+
+### Pull an Ollama bundle on a runner
+
+`arcad runner pull` writes an archived Ollama bundle into the local Ollama store
+without contacting the Ollama cloud:
+
+```text
+arcad runner pull arca://qwen2.5-coder:1.5b --server http://192.168.1.10:8080
+ollama run arca/qwen2.5-coder:1.5b
+```
+
+The client reads the public API, verifies every blob against the lock, writes
+the exact manifest last, reuses blobs that are already present and resumes a
+partial blob with a `Range` request. The optional tag names the local store tag;
+Arca currently serves the current release of the item. `--dry-run` prints the
+plan, `--json` prints a machine-readable report and `--verify` re-hashes existing
+blobs. The default store is `OLLAMA_MODELS` or `~/.ollama/models`; see
+[docs/RUNNER.md](docs/RUNNER.md) for the layout, limitations and the recorded
+live test.
+
+A recent Ollama client can also pull the same bundle through Arca's read-only
+OCI `/v2` endpoint:
+
+```text
+ollama pull --insecure 192.168.1.10:8080/arca/qwen2.5-coder:1.5b
+ollama run 192.168.1.10:8080/arca/qwen2.5-coder:1.5b
+```
+
+Plain HTTP needs `--insecure`. Ollama 0.40.25 has no documented option for a
+static registry token, so an Arca with the runner token enabled needs
+`arcad runner pull` or a reverse proxy that adds the header. See
+[docs/OCI.md](docs/OCI.md).
 
 ### Import local files
 
@@ -598,12 +634,14 @@ installer remain on the roadmap.
 | [docs/DISCOVERY.md](docs/DISCOVERY.md) | Opt-in DNS, DHT and PEX discovery configuration |
 | [docs/METAINFO.md](docs/METAINFO.md) | Piece metainfo, swarm identity and backfill |
 | [docs/nat-traversal.md](docs/nat-traversal.md) | Opt-in UPnP-IGD, NAT-PMP and PCP reachability |
+| [docs/RUNNER.md](docs/RUNNER.md) | Pull an archived Ollama bundle into a local store |
+| [docs/OCI.md](docs/OCI.md) | Read-only OCI `/v2` endpoint for stock Ollama clients |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | Recorded final validation for Windows, Linux, aarch64 and the sharing stack |
 | [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 0.6.0 and 0.5.0, operator surface and known limitations |
 | [RELEASE.md](RELEASE.md) | Release phases, gates, test matrix, risk register and checklist |
 | [SECURITY.md](SECURITY.md) | Security model, reporting and residual risks |
 | [PLAN.md](PLAN.md) | Architecture, phases, principles, and open design questions |
-| [specs/versioned-registry/](specs/versioned-registry/README.md) | Planned versioned registry: releases, blobs, aliases, Ollama source, runner pull, mirror and papers |
+| [specs/versioned-registry/](specs/versioned-registry/README.md) | Partially implemented versioned registry: releases, blobs, aliases, Ollama source, runner pull and read-only OCI `/v2`; mirror and papers planned |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 ## Status and roadmap
@@ -634,19 +672,22 @@ volume filter in the public catalog. The **0.4.0** line added volume management,
 the global sharing switch (off by default) and the review-first Add & download
 flow.
 
-The next planned program is a **versioned, pull-only local registry** between
+The current program is a **versioned, pull-only local registry** between
 upstream sources and LAN runners. It adds immutable releases, SHA-256 blobs,
 aliases, an Ollama source with the complete bundle, a runner client that writes
 the local Ollama store, volume mirroring and state backup, git history and paper
 metadata. It is additive: the current manifest, locks, item APIs and public file
 routes keep working. The design and phased plan are in
 [`specs/versioned-registry/`](specs/versioned-registry/README.md). The release
-layer, retention snapshots and the additive blob store are implemented:
+layer, retention snapshots, the additive blob store, the Ollama source, the
+runner pull client and a read-only OCI `/v2` endpoint are implemented:
 immutable descriptors, aliases, synthetic releases for old locks, an admin
 backfill, hardlink/copy snapshots before an update, per-artifact retention with
-pinning, and content-addressed objects with previewed garbage collection. The
-Ollama source, runner client, mirror, git history and papers are not implemented
-yet.
+pinning, content-addressed objects with previewed garbage collection, complete
+Ollama bundles with every layer and the exact manifest bytes, a client that
+verifies and writes the local Ollama store, and a registry surface that lets a
+stock Ollama client pull the current release over plain HTTP. The mirror, git
+history and papers are not implemented yet.
 
 One `main` branch and one version cover Windows, Linux and Raspberry Pi. The
 support status and the evidence behind it are in
@@ -660,8 +701,9 @@ power-loss, restore and 72-hour soak gates remain open and are not claimed.
 
 Not implemented yet:
 
-1. An Ollama registry source, complete bundle import and a runner pull client
-   that materializes the local Ollama store.
+1. Per-runner ACLs and token-aware OCI client authentication. The read-only
+   `/v2` endpoint exists, but a stock Ollama client cannot send Arca's static
+   runner token.
 2. Volume mirroring and automated state backup.
 3. Git history, LFS and submodules; paper and engine artifact metadata.
 4. Multi-location deduplication by SHA-256, with one catalog entry and several

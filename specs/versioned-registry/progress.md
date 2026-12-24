@@ -7,8 +7,8 @@
 | S0 — Specification and study | Done — 2026-12-22 | Baseline studied; spec written; no code changed. |
 | S1 - Release layer and compatibility | Done - 2026-12-22 | Descriptor, aliases, synthetic old-lock releases, API/UI, read-only backfill and tests. |
 | S2 - Blob store, materialization, retention | In progress - 2026-12-22 | Object store, ingest/restore, GC preview/apply, update snapshots, per-artifact retention, release pinning, import-from-object, download-to-object linking, admin UI and tests done. Writing the first bytes into a temporary object remains. |
-| S3 - Ollama source and complete bundle | Done - 2026-12-22 | OCI client, inspect/download, variants, allowlist, bearer auth, lock bundle metadata, UI flow and tests. Runner client and OCI server endpoint remain S4. |
-| S4 — Runner client and Ollama store | Not started | Depends on S3. |
+| S3 - Ollama source and complete bundle | Done - 2026-12-22 | OCI client, inspect/download, variants, allowlist, bearer auth, lock bundle metadata, UI flow and tests. Runner client and OCI server endpoint were delivered in S4. |
+| S4 - Runner client and Ollama store | Done - 2026-12-24 | `arcad runner pull` reads the public API, verifies every blob, resumes a partial blob with a `Range` request, writes blobs then the exact manifest, supports `--dry-run`/`--json`/`--verify`, and was tested with a real Ollama 0.40.25 client. The same release adds a read-only OCI `/v2` endpoint for the current release, also verified with `ollama pull --insecure`. Current release only; no push or catalog. |
 | S5 — Mirror and state backup | Not started | Depends on S1; can move before S3/S4. |
 | S6 — Git history, LFS, submodules | Not started | Depends on S1/S2. |
 | S7 — Papers and catalog filters | Not started | Depends on S1. |
@@ -103,6 +103,30 @@ Key findings:
 
 ## Verification log
 
+- 2026-12-24: S4 OCI surface implemented and verified. `GET /v2/`, manifest
+  GET/HEAD by tag and digest, blob GET/HEAD with `Range`/`206`, exact archived
+  manifest bytes, the OCI error envelope and `Docker-Content-Digest` are in the
+  tree. `ollama pull --insecure 127.0.0.1:18080/arca/qwen2.5-coder:1.5b` with
+  Ollama 0.40.25 downloaded and verified the 986 MB bundle; `/api/generate`
+  returned `ARCA OCI OK`. After Arca was stopped and Ollama restarted,
+  `/api/generate` returned `ARCA OFFLINE OK`. The host kept internet access
+  during that check, so this is not an air-gap claim. The runner token still
+  protects manifests and blobs while `/v2/` stays open. Tests cover repository
+  forms, current-release-only tags, exact manifest bytes, blob allowlisting and
+  Range responses. Full details in `docs/VALIDATION.md`.
+- 2026-12-24: S4 implemented and verified. `arcad runner pull
+  arca://qwen2.5-coder:1.5b` pulled a 986 MB bundle from a live Arca server into
+  an isolated Ollama models directory. The client checked the manifest digest,
+  every config/layer SHA-256 and size, wrote the blobs first and the exact
+  manifest last, and reused all blobs on a second run. Ollama 0.40.25 listed and
+  described `arca/qwen2.5-coder:1.5b`; `/api/generate` returned `ARCA OK`.
+  `--dry-run` wrote nothing and `--json` reported the plan. A partial `.part`
+  blob was resumed with a `Range` request and verified end to end; other tests
+  cover a server that ignores `Range`, a corrupted part restarted from zero and
+  a complete part committed without a request. Source parsing, safe store names,
+  exact manifest bytes, the dry run and a missing blob that must fail before the
+  manifest are also covered. No production write, restart
+  or deployment was performed. Full details in `docs/VALIDATION.md`.
 - 2026-12-22: Production smoke test of S3 found that `registry.ollama.ai`
   redirects blob downloads to a public Cloudflare R2 host, which the strict
   redirect allowlist rejected; inspection silently lost the config facts and a
@@ -175,9 +199,8 @@ Key findings:
 
 ## Next step
 
-S3 is complete for the archiving side: no runner client, OCI `/v2` endpoint or
-`ollama` binary dependency was added. S2 still has one open item: write the
-first bytes into a temporary object before the target path exists. S4 (runner
-client and Ollama store) is the next session; read `target-architecture.md`
-sections 5 and 6, the lock and release layout in `src/release.rs`, and the
-download flow in `src/engine.rs` and `src/ollama.rs`.
+S4 is complete for the current-release runner path and the optional read-only
+OCI `/v2` endpoint. Historical releases, mirror/state backup, git history and
+papers remain. S5 (mirror and state backup) is the next session; read
+`target-architecture.md` sections 5 and 6 and the state layout in
+`src/control.rs` first.

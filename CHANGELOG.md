@@ -7,6 +7,24 @@ versioning.
 
 ### Added
 
+- **Read-only OCI `/v2` endpoint**: complete Ollama bundles are served to stock
+  OCI clients for the current release. `GET /v2/` is anonymous; manifest
+  `GET`/`HEAD` by tag or digest returns the exact archived bytes with
+  `Docker-Content-Digest`, and blob `GET`/`HEAD` supports `Range`/`206` and only
+  files referenced by the manifest. A configured runner token still protects
+  manifests and blobs. Ollama 0.40.25 has no documented static-token option, so
+  token-protected instances need `arcad runner pull` or a reverse proxy. Verified
+  with `ollama pull --insecure` and `qwen2.5-coder:1.5b`; see `docs/OCI.md`.
+- **Runner pull client**: `arcad runner pull arca://<item>[:<tag>]` materializes
+  an archived Ollama bundle in a local Ollama store. The client reads the public
+  read-only API, verifies the exact manifest and every config/layer SHA-256
+  against the lock, writes blobs first and the manifest last, reuses blobs that
+  are already present and resumes a partial blob with a `Range` request.
+  `--dry-run` prints the plan without writing, `--json` prints a
+  machine-readable report, `--verify` re-hashes existing blobs and
+  `--models-dir`/`--name`/`--tag` control the destination. Only the current
+  release is pullable. See `docs/RUNNER.md` and the recorded test in
+  `docs/VALIDATION.md`.
 - **Manual update check**: the admin console asks the server for the latest
   published GitHub release, compares it semantically with the running `arcad`,
   and shows an admin-only banner plus an **Updates** card under
