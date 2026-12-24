@@ -55,6 +55,12 @@ a claim can be checked. The release gates themselves are in
   Ubuntu 22.04 environment with and without `ARCA_VERSION`; both runs installed
   `arcad 0.7.1`. The 0.7.1 update check then returned `latest=0.7.1`,
   `available=false`, `error=null`.
+- **Linux uninstall:** in the same environment, `./uninstall.sh` from the
+  extracted 0.7.1 bundle removed `/usr/local/bin/arcad` and kept the
+  configuration, state and archive, including `manifest.json`. With
+  `ARCA_PURGE_CONFIG=1 ARCA_PURGE_STATE=1` it also removed the configuration
+  and state and left the archive and manifest in place. This run used
+  `ARCA_NO_SYSTEMD=1`, so no unit was present.
 - **Update check:** the running 0.7.1 instance returned `current=0.7.1`,
   `latest=0.7.1`, `available=false`, `error=null`, with
   `https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1` as the release URL.

@@ -324,16 +324,19 @@ rimuovilo con gli strumenti di Windows.
 
 ### Linux
 
-```console
-sudo ./packaging/linux/uninstall.sh
-```
+Il comando dipende da come hai installato:
+
+- **Bundle della release:** dalla cartella estratta `arca-install-0.7.1`, esegui
+  `sudo ./uninstall.sh`.
+- **Checkout dei sorgenti:** esegui `sudo ./packaging/linux/uninstall.sh`.
 
 Lo script ferma e disabilita il servizio e rimuove binario e unità, ma conserva
 configurazione, stato e archivio. Per rimuovere anche i file piccoli di
-configurazione e stato:
+configurazione e stato, aggiungi le due variabili al comando giusto, ad esempio
+dal bundle:
 
 ```console
-sudo env ARCA_PURGE_CONFIG=1 ARCA_PURGE_STATE=1 ./packaging/linux/uninstall.sh
+sudo env ARCA_PURGE_CONFIG=1 ARCA_PURGE_STATE=1 ./uninstall.sh
 ```
 
 L'archivio non viene mai rimosso automaticamente. Dettagli in
