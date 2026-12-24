@@ -155,7 +155,7 @@ La console mostra due indirizzi:
 
 ```text
 Open in browser:  http://0.0.0.0:8080
-Network:          http://192.168.1.29:8080
+Network:          http://IP-DEL-SERVER:8080
 ```
 
 Nel browser usa l'indirizzo **Network** con l'IP del PC che esegue Arca, non
@@ -182,7 +182,7 @@ fidato. Non disattivare il firewall e non aprire la porta sul router.
 Apri:
 
 ```text
-http://192.168.1.29:8080
+http://IP-DEL-SERVER:8080
 ```
 
 Sostituisci l'IP con quello stampato dal server. La pagina pubblica chiede il
@@ -193,7 +193,7 @@ portare entrambi. I runner non devono mai ricevere il token admin.
 Per un controllo rapido dal PC server o da un altro PC:
 
 ```powershell
-Invoke-RestMethod "http://192.168.1.29:8080/health"
+Invoke-RestMethod "http://IP-DEL-SERVER:8080/health"
 ```
 
 La risposta deve contenere `"status": "ok"` e la versione `0.7.1`. Se dal PC
@@ -202,29 +202,53 @@ classificata come pubblica o isolamento client sulla Wi-Fi.
 
 ## 5. Prelevare un bundle Ollama
 
-Questi comandi funzionano solo se l'archivio contiene già un bundle Ollama
-**completo**. Nell'esempio uso `smollm-135m`, un modello da circa 92 MB che ho
-provato con Arca 0.7.1. L'id e il tag devono corrispondere a quelli del tuo
-catalogo.
+### Aggiungere un modello Ollama ad Arca
+
+Prima di prelevare un bundle, l'archivio deve contenerlo. Puoi aggiungerlo
+dall'interfaccia. Ho provato questi passaggi con Arca 0.7.1 e `smollm:135m`,
+un modello da circa 92 MB.
+
+1. Apri `http://127.0.0.1:8080`, scegli **Download** e la scheda
+   **Aggiungi e scarica**.
+2. Nel campo **Origine** incolla
+   `https://ollama.com/library/smollm:135m`. Lascia **Volume** su `archivio` e
+   **Tipo** su **Rilevamento automatico**.
+3. Premi Tab o clicca fuori dal campo. In **ID elemento** compare `smollm`; apri
+   **Campi avanzati** e controlla che **Revisione** sia `135m`.
+4. Premi **Rivedi e aggiungi**. Controlla **Rivedi il nuovo elemento**:
+   repository `ollama://library/smollm`, licenza `Apache-2.0`, circa 92 MB.
+5. Premi **Aggiungi e scarica**. Il job scarica e verifica i sei file. Quando la
+   scheda nel catalogo mostra **COMPLETATO**, il bundle è pronto.
+6. Apri la voce `smollm` nel catalogo. L'ID è il titolo `smollm`; il tag è
+   **Identità** > **Revisione**, cioè `135m`.
+
+Nei comandi seguenti usa quindi `arca://smollm` e `arca/smollm:135m`: l'ID va
+dopo `arca://`, il tag dopo i due punti. Se il tuo modello ha un nome o un tag
+diverso, leggi gli stessi due valori nella sua scheda.
+
+I comandi che seguono funzionano solo se l'archivio contiene già un bundle
+Ollama **completo**. Nell'esempio uso `smollm` con tag `135m`, lo stesso modello
+da circa 92 MB che ho provato con Arca 0.7.1.
 
 ### Con `arcad runner pull` (consigliato con il token)
 
 Sul PC runner, dalla cartella che contiene `arcad.exe`:
 
 ```powershell
-.\arcad.exe runner pull arca://smollm-135m `
-  --server http://192.168.1.29:8080 `
+.\arcad.exe runner pull arca://smollm `
+  --server http://IP-DEL-SERVER:8080 `
   --token "TOKEN_RUNNER"
 ```
 
-Il client legge l'API pubblica, verifica ogni blob contro il lock, riusa i blob
-già presenti e scrive il manifest per ultimo. Con `--dry-run` mostra il piano
-senza scrivere; con `--json` stampa un report leggibile da uno script.
+Sostituisci `IP-DEL-SERVER` con l'indirizzo del PC che esegue Arca. Il client
+legge l'API pubblica, verifica ogni blob contro il lock, riusa i blob già
+presenti e scrive il manifest per ultimo. Con `--dry-run` mostra il piano senza
+scrivere; con `--json` stampa un report leggibile da uno script.
 
 Poi:
 
 ```powershell
-ollama run arca/smollm-135m:135m
+ollama run arca/smollm:135m
 ```
 
 Il nome esatto viene stampato dal comando (`Run: ...`).
@@ -237,8 +261,8 @@ l'header. Ollama 0.40.25 non ha un'opzione documentata per inviare un token
 statico a un registry personalizzato.
 
 ```powershell
-ollama pull --insecure 192.168.1.29:8080/arca/smollm-135m:135m
-ollama run 192.168.1.29:8080/arca/smollm-135m:135m
+ollama pull --insecure IP-DEL-SERVER:8080/arca/smollm:135m
+ollama run IP-DEL-SERVER:8080/arca/smollm:135m
 ```
 
 Se Arca ha un token runner, questo comando riceve `401 Unauthorized`: è il
