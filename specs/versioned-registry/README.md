@@ -100,6 +100,8 @@ one client of it.
 - [`risks.md`](risks.md) — risks, impact, mitigation and decision points.
 - [`progress.md`](progress.md) — study baseline, status table, decisions and open
   questions.
+- [`papers-proposal.md`](papers-proposal.md) — proposal for paper artifacts,
+  schema-1 compatibility and link-only paywalled PDFs.
 - [`NEXT-SESSION-PROMPT.md`](NEXT-SESSION-PROMPT.md) — copy/paste prompt for the
   next working session.
 
