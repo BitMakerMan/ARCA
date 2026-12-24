@@ -362,16 +362,27 @@ do not copy a live ext4 filesystem with `cp -a` and expect a consistent result.
 
 ## 9. Uninstall
 
+If you installed from the published bundle, run the uninstaller from the
+extracted bundle directory:
+
+```console
+cd arca-install-X.Y.Z
+sudo ./uninstall.sh
+```
+
+From a source checkout, use the script under `packaging/linux/`:
+
 ```console
 sudo ./packaging/linux/uninstall.sh
 ```
 
 This stops and disables the service and removes the binary and unit. It keeps
 the configuration, state and archive by default. Explicitly opt in to removing
-the small files:
+the small files by adding the variables to the command for your layout, for
+example from the bundle:
 
 ```console
-sudo env ARCA_PURGE_CONFIG=1 ARCA_PURGE_STATE=1 ./packaging/linux/uninstall.sh
+sudo env ARCA_PURGE_CONFIG=1 ARCA_PURGE_STATE=1 ./uninstall.sh
 ```
 
 The archive is never removed. The service account is not removed
