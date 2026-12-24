@@ -294,10 +294,74 @@ def write_arca_config(path, protocol, encryption, listen, peers, wide=False):
                 "lease_secs = 3600",
                 "renew_secs = 1800",
                 "refresh_secs = 600",
+                "",
+                "[trust]",
+                'mode = "strict"',
             ]
         )
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def prepare_wide_trust(arcad, config, base, log):
+    seed_dir = Path(base) / "seed"
+    private_key = seed_dir / "publisher.pkey"
+    public_key = seed_dir / "publisher.spki"
+    keys_file = seed_dir / "trust-keys.toml"
+    log.section("prepare trusted fixture")
+    commands = [
+        (
+            [
+                arcad,
+                "trust",
+                "key",
+                "generate",
+                "--output",
+                private_key,
+                "--public-output",
+                public_key,
+                "--force",
+            ],
+            120,
+        ),
+        (
+            [
+                arcad,
+                "--config",
+                config,
+                "trust",
+                "key",
+                "add",
+                "--public-key",
+                public_key,
+                "--scopes",
+                "seeding,runner,import",
+                "--keys-file",
+                keys_file,
+            ],
+            60,
+        ),
+        (
+            [
+                arcad,
+                "--config",
+                config,
+                "trust",
+                "sign",
+                "demo",
+                "--key",
+                private_key,
+            ],
+            120,
+        ),
+    ]
+    for cmd, timeout in commands:
+        proc = run_cmd(cmd, timeout, log=log)
+        if proc.returncode != 0:
+            raise CellFailure(
+                "trust fixture preparation failed: %s"
+                % (proc.stderr or proc.stdout).strip()
+            )
 
 
 class ArcaProcess:
@@ -1009,6 +1073,7 @@ class Runner:
             [],
             wide=True,
         )
+        prepare_wide_trust(self.arcad, config, base, log)
         state_path = base / "gateway-state.json"
         gateway_proc = subprocess.Popen(
             [

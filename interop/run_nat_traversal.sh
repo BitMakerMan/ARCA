@@ -166,7 +166,22 @@ ipv6 = "disable"
 lease_secs = 3600
 renew_secs = 1800
 refresh_secs = 600
+
+[trust]
+mode = "strict"
 EOF
+
+ARCA_CONFIG="$BASE/seed/arca.toml"
+"$ARCAD" trust key generate \
+    --output "$BASE/seed/publisher.pkey" \
+    --public-output "$BASE/seed/publisher.spki" \
+    --force >/dev/null
+"$ARCAD" --config "$ARCA_CONFIG" trust key add \
+    --public-key "$BASE/seed/publisher.spki" \
+    --scopes seeding,runner,import \
+    --keys-file "$BASE/seed/trust-keys.toml" >/dev/null
+"$ARCAD" --config "$ARCA_CONFIG" trust sign demo \
+    --key "$BASE/seed/publisher.pkey" >/dev/null
 
 python3 "$ROOT/interop/natpmp_gateway.py" \
     --bind "$GATEWAY_IP" \
@@ -202,7 +217,6 @@ log "qBittorrent version: $VERSION"
 log "qBittorrent image: $QBT_IMAGE"
 log "Arca image: $ARCA_IMAGE"
 
-ARCA_CONFIG="$BASE/seed/arca.toml"
 docker run --rm --network none \
     -u "$(id -u):$(id -g)" \
     -v "$ARCAD:/usr/local/bin/arcad:ro" \

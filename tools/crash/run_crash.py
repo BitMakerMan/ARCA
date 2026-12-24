@@ -434,12 +434,69 @@ def write_config(
                 "lease_secs = 3600",
                 "renew_secs = 1800",
                 "refresh_secs = 600",
+                "",
+                "[trust]",
+                'mode = "strict"',
             ]
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     path.write_text(text, encoding="utf-8")
     return text
+
+
+def prepare_wide_trust(arcad, config, workdir, log):
+    private_key = workdir / "publisher.pkey"
+    public_key = workdir / "publisher.spki"
+    keys_file = workdir / "trust-keys.toml"
+    log.section("prepare trusted fixture")
+    run_cmd(
+        [
+            arcad,
+            "trust",
+            "key",
+            "generate",
+            "--output",
+            private_key,
+            "--public-output",
+            public_key,
+            "--force",
+        ],
+        120,
+        log=log,
+    )
+    run_cmd(
+        [
+            arcad,
+            "--config",
+            config,
+            "trust",
+            "key",
+            "add",
+            "--public-key",
+            public_key,
+            "--scopes",
+            "seeding,runner,import",
+            "--keys-file",
+            keys_file,
+        ],
+        60,
+        log=log,
+    )
+    run_cmd(
+        [
+            arcad,
+            "--config",
+            config,
+            "trust",
+            "sign",
+            "demo",
+            "--key",
+            private_key,
+        ],
+        120,
+        log=log,
+    )
 
 
 def start_foreground(cmd, log_path):
@@ -1037,6 +1094,7 @@ class MappingContext:
         (self.log.path.parent / "arca.toml").write_text(
             sanitize(config_text), encoding="utf-8"
         )
+        prepare_wide_trust(self.arcad, self.config, self.workdir, self.log)
         self.log.section("enable seed item")
         docker(
             [
