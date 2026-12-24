@@ -34,10 +34,11 @@ it can be advertised as an official install path.
 
 The portable path was validated on 2026-12-19 on Windows 11 x86_64: 512 tests,
 a release build, an empty-start `init`, `/health`, `/api/catalog`, the embedded
-UI with CSP, and the loopback admin sharing status. The exact commands and the
-remaining platform gaps are in
-[docs/VALIDATION.md](../../docs/VALIDATION.md). Windows Server and a service
-installer are not validated.
+UI with CSP, and the loopback admin sharing status. The 2026-12-23 re-release
+smoke repeated the release build and live-server checks with 637 tests, the git
+ZIP export and inline PDF headers. The exact commands and the remaining platform
+gaps are in [docs/VALIDATION.md](../../docs/VALIDATION.md). Windows Server and a
+service installer are not validated.
 
 ## Not implemented
 

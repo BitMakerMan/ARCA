@@ -11,6 +11,33 @@ AI providers, Sharing, Documentation and Advanced. The old **Engines** tab is
 replaced by **Settings > AI providers**; **Sharing** remains the live-session
 view. The manifest, lock, job and sharing wire contracts are unchanged.
 
+### WIP re-release (2026-12-24)
+
+The 2026-12-20 assets were withdrawn. This re-release is built from the current
+`main` and keeps version `0.6.0`; the manifest, lock and job formats are
+unchanged.
+
+- **WIP status.** The UI shows a persistent work-in-progress banner, and
+  `README.md`, `RELEASE.md` and these notes say that Arca is pre-1.0 and not
+  production-ready.
+- **P2P is experimental.** The Sharing tab, Settings > Sharing and the sharing
+  documentation say to keep peer-to-peer sharing off until further notice.
+  Nothing starts without the global switch, an item opt-in and a session.
+- **ZIP export for git items.** Complete `kind = "git"` items expose
+  `GET /zip/{id}` and a **ZIP** action on the catalog card and in the detail
+  panel. The archive is built from the lock's file list with safe-path and size
+  checks and cached under `state/zips/<id>/<revision>.zip`. Other kinds are
+  downloaded file by file.
+- **Read PDFs in place.** PDFs are served with `Content-Disposition: inline` and
+  open in a new tab from the file list, with a PDF badge.
+- **Search descriptions and topics.** Catalog search requires every
+  whitespace-separated word, ignores accents, and covers type, revision,
+  hardware and the published documentation as well as the manifest fields. It
+  runs in the browser over catalog metadata and docs; file contents are not
+  indexed.
+- **Dependency security.** `serde_bencode` is updated to `0.2.5` and `zip` to
+  `9.10.1` to close the recorded RUSTSEC advisories; `cargo deny check` passes.
+
 ### What shipped
 
 - **One Settings area.** Access & security edits the bind address, runner token
@@ -45,6 +72,9 @@ view. The manifest, lock, job and sharing wire contracts are unchanged.
   Hugging Face fields default to empty and fall back to the previous behavior.
 - `GET/PUT /api/admin/control` keeps its masking rules: `***` preserves a saved
   secret. New settings endpoints are additive.
+- `GET /zip/{id}` is additive and read-only; existing `/files` downloads keep
+  their Range, ETag and header contract. PDF responses gain
+  `Content-Disposition: inline`.
 - No archive, manifest, lock or public API format changed.
 
 ## Arca 0.5.0

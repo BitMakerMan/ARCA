@@ -76,10 +76,11 @@ Arca is designed for a trusted local network and a single administrator.
 - Verify release assets against the published SHA-256 before installing or
   upgrading. The release workflow creates a draft for review, but the artifacts
   are not yet cryptographically signed by a maintainer key.
-- Torrent sharing is opt-in and inert at startup. It binds no port and makes no
-  network request until an item is enabled and a session is started. The info
-  hash is the swarm capability; MSE/PE encryption is not peer authentication.
-  Keep discovery and wide-network reachability off unless you need them. Do not
+- **Peer-to-peer sharing is experimental.** Keep it off until further notice.
+  It is opt-in and inert at startup: it binds no port and makes no network
+  request until an item is enabled and a session is started. The info hash is
+  the swarm capability; MSE/PE encryption is not peer authentication. Keep
+  discovery and wide-network reachability off unless you need them. Do not
   share with untrusted peers until the Trust layer is implemented.
 - Sharing refuses items marked `redistributable = false`, blocks gated,
   conditional or undeclared-licence items in wide mode, and requires a recorded

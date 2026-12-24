@@ -10,7 +10,7 @@ version numbers.
 
 | Platform | Architecture | Status | Install path | Evidence |
 |---|---|---|---|---|
-| Windows 10/11 | x86_64 | Supported | Release zip; `arcad.exe` portable | CI on `windows-latest`; 512 tests; release build and live server smoke on 2026-12-19 ([VALIDATION](VALIDATION.md)) |
+| Windows 10/11 | x86_64 | Supported | Release zip; `arcad.exe` portable | CI on `windows-latest`; 637 tests; release build and live server smoke on 2026-12-23 ([VALIDATION](VALIDATION.md)) |
 | Debian 12+ / Ubuntu 22.04+ | x86_64 | Supported | systemd installer | CI; installer, upgrade, mount-guard and uninstall lifecycle on Ubuntu 24.04.1 on 2026-12-19 ([VALIDATION](VALIDATION.md)) |
 | Raspberry Pi OS 64-bit Bookworm+ (Pi 4 or newer) | aarch64 | Packaging supported; hardware validation pending | systemd installer | Cross build plus native arm64 `--version` smoke in CI; physical Pi gate open ([VALIDATION](VALIDATION.md)) |
 | Other 64-bit Linux with systemd | x86_64 / aarch64 | Expected; not in the test matrix | systemd installer | Community reports only |

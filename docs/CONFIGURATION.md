@@ -586,6 +586,9 @@ state/
   sharing.json       sharing schema 2: global switch, opt-ins, pause and licence acknowledgements
   server.lock        single-instance lock
   logs/              job logs
+  zips/
+    <item-id>/
+      <revision>.zip cached ZIP export of a complete git item
   proposals/
     <id>.json        staged documentation proposals
   docs/
@@ -595,6 +598,10 @@ state/
       docs.it.json   approved Italian document
       docs.it.md     rendered Italian Markdown
 ```
+
+`zips/` is a disposable cache for `GET /zip/{id}`: deleting it only forces the
+next request to rebuild the archive. A build that fails leaves no `.zip`, and a
+new revision replaces the previous cache entry.
 
 English keeps the historical `docs.json` and `docs.md` names. Other languages
 use `docs.<lang>.json` and `docs.<lang>.md`. A document without a `lang` field
