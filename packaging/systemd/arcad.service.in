@@ -1,6 +1,6 @@
 [Unit]
 Description=Arca model archive server
-Documentation=https://github.com/BitMakerMan/ARCA
+Documentation=https://github.com/arca-localhub/ARCA
 After=network-online.target
 Wants=network-online.target
 # ARCA_MOUNT_GUARD_BEGIN

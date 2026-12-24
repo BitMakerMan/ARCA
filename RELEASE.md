@@ -101,22 +101,21 @@ moderated. "Public" does not mean "unmoderated".
 
 ## Version numbering
 
-The version for this release is **0.7.0**. It adds the `arcad runner pull`
-client for complete Ollama bundles, the read-only OCI `/v2` endpoint, resumed
-blob downloads, the manual update check in the admin console, and the archive
-response-header and Italian-status fixes. The manifest, lock, job and public wire
-contracts are unchanged. The target was selected on 2026-12-24. The crate
-version in `Cargo.toml` and `Cargo.lock` and the release tag must match; the
-release workflow checks this and refuses a tag that does not.
+The version for this release is **0.7.1**. It is a maintenance release that
+updates the repository addresses after the move to `arca-localhub/ARCA`; it adds
+no features and leaves the archive, manifest, lock, job and public wire
+contracts unchanged. The crate version in `Cargo.toml` and `Cargo.lock` and the
+release tag must match; the release workflow checks this and refuses a tag that
+does not.
 
 **Withdrawn pre-0.7.0 releases (2026-12-24).** The earlier GitHub releases and
 tags (`v0.2.0` through `v0.6.0`) were withdrawn after 0.7.0 was published.
 Pre-0.7.0 binaries are no longer distributed. The audit trail, including the
 2026-12-20 0.6.0 re-release and the single 0.6.0 asset replacement, remains in
 [CHANGELOG.md](CHANGELOG.md) and [docs/VALIDATION.md](docs/VALIDATION.md). 0.7.0
-is the current release and its assets are immutable.
+and its assets are immutable.
 
-Linux and Raspberry Pi support became official in the 0.2.6 line. 0.7.0 keeps
+Linux and Raspberry Pi support became official in the 0.2.6 line. 0.7.1 keeps
 the manifest, lock and public wire contracts unchanged and remains a pull-only
 local registry. The 0.6.0 line consolidated configuration in the admin Settings
 area; 0.5.0 reorganized the admin workflow and added volume analytics; 0.4.0

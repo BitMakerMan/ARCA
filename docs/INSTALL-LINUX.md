@@ -108,7 +108,7 @@ the guard; a full root filesystem can make the whole server unusable.
 ### From a source checkout
 
 ```console
-git clone https://github.com/BitMakerMan/ARCA.git
+git clone https://github.com/arca-localhub/ARCA.git
 cd ARCA
 ./build.sh
 sudo ARCA_BINARY=target/release/arcad ./packaging/linux/install.sh
@@ -136,15 +136,15 @@ the matching `arcad` binary for `x86_64` or `aarch64` and verifies its
 ```console
 # Replace X.Y.Z with the release shown on the Releases page.
 VERSION=vX.Y.Z
-curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
-curl -fSLO "https://github.com/BitMakerMan/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
+curl -fSLO "https://github.com/arca-localhub/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz"
+curl -fSLO "https://github.com/arca-localhub/ARCA/releases/download/$VERSION/arca-install-${VERSION#v}.tar.gz.sha256"
 sha256sum -c "arca-install-${VERSION#v}.tar.gz.sha256"
 tar -xzf "arca-install-${VERSION#v}.tar.gz"
 cd "arca-install-${VERSION#v}"
 sudo ARCA_VERSION="$VERSION" ./install.sh
 ```
 
-Use the version that actually exists. Arca 0.2.6 is the first release that
+Use the version that actually exists. Arca 0.7.1 is the current release and
 includes this installer bundle and the Linux x86_64/aarch64 assets. For a
 private repository, build from source and pass `ARCA_BINARY` instead.
 

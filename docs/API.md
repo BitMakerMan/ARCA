@@ -71,7 +71,7 @@ baseline security headers; archived files are served under a CSP sandbox.
 {
   "status": "ok",
   "product": "Arca",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "uptime_secs": 42,
   "generated_at": "2026-12-14T10:00:00+01:00",
   "items": 3,
@@ -765,7 +765,7 @@ restarts; the response reports `"restart_required": true`.
 
 ### Update check
 
-`GET /update` reads the latest published release of `BitMakerMan/ARCA` from the
+`GET /update` reads the latest published release of `arca-localhub/ARCA` from the
 GitHub Releases API and compares its semantic version with the running `arcad`.
 `POST /update/check` forces the same check. The result is cached for 24 hours in
 `<state_dir>/update.json`; the GET reuses a fresh cache, the POST always
@@ -779,24 +779,24 @@ null, `available` is false, `release_url` points at the releases page and
 
 ```json
 {
-  "current": "0.6.0",
-  "latest": "0.7.0",
+  "current": "0.7.0",
+  "latest": "0.7.1",
   "available": true,
-  "release_url": "https://github.com/BitMakerMan/ARCA/releases/tag/v0.7.0",
-  "release_name": "Arca v0.7.0",
+  "release_url": "https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1",
+  "release_name": "Arca v0.7.1",
   "published_at": "2026-12-24T00:00:00Z",
   "checked_at": "2026-12-24T12:00:00Z",
   "stale": false,
   "error": null,
   "platform": "windows-x86_64",
   "asset": {
-    "name": "arcad-0.7.0-x86_64-pc-windows-msvc.zip",
-    "url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/arcad-0.7.0-x86_64-pc-windows-msvc.zip",
+    "name": "arcad-0.7.1-x86_64-pc-windows-msvc.zip",
+    "url": "https://github.com/arca-localhub/ARCA/releases/download/v0.7.1/arcad-0.7.1-x86_64-pc-windows-msvc.zip",
     "size": 12345678,
-    "sha256_url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/arcad-0.7.0-x86_64-pc-windows-msvc.zip.sha256"
+    "sha256_url": "https://github.com/arca-localhub/ARCA/releases/download/v0.7.1/arcad-0.7.1-x86_64-pc-windows-msvc.zip.sha256"
   },
   "installer": null,
-  "sums_url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/SHA256SUMS"
+  "sums_url": "https://github.com/arca-localhub/ARCA/releases/download/v0.7.1/SHA256SUMS"
 }
 ```
 

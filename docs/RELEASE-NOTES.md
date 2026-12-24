@@ -5,7 +5,51 @@
 
 > **Historical note (2026-12-24).** Notes for versions before 0.7.0 are kept as
 > history. Their GitHub releases, assets and tags were withdrawn; those binaries
-> are no longer distributed. 0.7.0 is currently the only published release.
+> are no longer distributed. 0.7.0 is the latest published release before 0.7.1.
+
+## Arca 0.7.1
+
+Arca 0.7.1 is a maintenance release. The project moved from `BitMakerMan/ARCA`
+to `arca-localhub/ARCA`; this release updates the repository addresses used by
+the documentation, the Linux installer, the systemd unit and the manual update
+check. It adds no features and leaves the archive, manifest, lock, job and
+public wire contracts unchanged.
+
+### Upgrade from 0.7.0
+
+The 0.7.0 update check hardcodes the old repository address. After the transfer
+it can fail or keep returning a cached result, so do not rely on it for this
+transition. Install 0.7.1 manually from
+<https://github.com/arca-localhub/ARCA/releases/latest>, verify the `.sha256`
+sidecar, replace the binary and restart the service. The update check in 0.7.1
+uses the new address and works again afterwards.
+
+### Install
+
+Linux and Raspberry Pi: download `arca-install-0.7.1.tar.gz` and its `.sha256`
+sidecar, verify it, extract it and run:
+
+```console
+sha256sum -c arca-install-0.7.1.tar.gz.sha256
+tar -xzf arca-install-0.7.1.tar.gz
+cd arca-install-0.7.1
+sudo ARCA_VERSION=v0.7.1 ./install.sh
+```
+
+Windows: download `arcad-0.7.1-x86_64-pc-windows-msvc.zip`, verify it against
+the `.sha256` sidecar, extract `arcad.exe` and run it.
+
+### Verify
+
+Linux and macOS: `sha256sum -c <asset>.sha256`. Windows PowerShell:
+`Get-FileHash .\<asset> -Algorithm SHA256`.
+
+### Known limitations
+
+Arca is pre-1.0 and not production-ready. Peer-to-peer sharing remains
+experimental and must stay off. Release assets are checksummed but unsigned and
+have not been externally audited. The physical Raspberry Pi, 10 TB disk,
+power-loss, restore and 72-hour soak gates remain open.
 
 ## Arca 0.7.0
 

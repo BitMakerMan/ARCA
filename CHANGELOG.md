@@ -5,8 +5,27 @@ versioning.
 
 > **Historical note (2026-12-24).** This changelog is kept as the project record.
 > GitHub releases, assets and tags before 0.7.0 were withdrawn; pre-0.7.0
-> binaries are no longer distributed. 0.7.0 is currently the only published
-> release.
+> binaries are no longer distributed. 0.7.0 is the latest published release
+> before 0.7.1.
+
+## 0.7.1 - 2026-12-24
+
+### Changed
+
+- **Repository move.** The project moved from `BitMakerMan/ARCA` to
+  `arca-localhub/ARCA`. Documentation, the Linux installer default, the systemd
+  unit and the update-check target now use the new repository and site
+  addresses. No functional changes.
+
+### Fixed
+
+- **Update check after the move.** 0.7.0 hardcodes the old repository address,
+  so its update check can fail or report a stale result after the transfer.
+  0.7.1 uses `arca-localhub/ARCA`. Because 0.7.0 cannot be relied on to find the
+  new release, install 0.7.1 manually, verify its checksum and restart the
+  service; later upgrade checks work again.
+
+The 0.7.0 release, its tag and its assets are unchanged.
 
 ## 0.7.0 - 2026-12-24
 
