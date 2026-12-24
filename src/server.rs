@@ -666,6 +666,14 @@ async fn serve_item_path(state: &AppState, item: &Item, rel: String, req: Reques
     match ServeFile::new(full.clone()).oneshot(req).await {
         Ok(resp) => {
             let (mut parts, body) = resp.into_parts();
+            // Any archived file reached here may be an HTML or SVG document,
+            // including the Hugging Face-compatible `/resolve/` routes that do
+            // not match the prefix list in `security_headers`. The sandbox CSP
+            // keeps such a document in an opaque origin and blocks script.
+            parts.headers.insert(
+                HeaderName::from_static("content-security-policy"),
+                HeaderValue::from_static("sandbox; default-src 'none'"),
+            );
             if let Ok(value) = HeaderValue::from_str(&item.id) {
                 parts.headers.insert("x-arca-item", value);
             }
@@ -1160,6 +1168,7 @@ async fn index_page() -> Response {
 #[cfg(test)]
 mod security_tests {
     use super::*;
+    use crate::index::VolumeInfo;
 
     #[test]
     fn loopback_host_accepts_only_loopback_names() {
@@ -1406,6 +1415,234 @@ mod security_tests {
         assert!(INDEX_JS.contains("Experimental · do not use yet"));
         assert!(INDEX_I18N.contains("\"Work in progress.\""));
         assert!(INDEX_I18N.contains("\"Experimental · do not use yet\""));
+    }
+
+    const SANDBOX_CSP: &str = "sandbox; default-src 'none'";
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    struct Fixture {
+        root: std::path::PathBuf,
+        state: AppState,
+    }
+
+    fn fixture(stamp: &str) -> Fixture {
+        let root =
+            std::env::temp_dir().join(format!("arca-server-csp-{}-{stamp}", std::process::id()));
+        let data = root.join("data");
+        std::fs::create_dir_all(data.join("01_modelli/demo")).unwrap();
+        std::fs::create_dir_all(data.join("02_dataset/data")).unwrap();
+        let html = b"<html><body><script>alert(document.cookie)</script></body></html>";
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+        let pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n";
+        for name in ["page.html", "image.svg", "paper.pdf"] {
+            let bytes: &[u8] = match name {
+                "page.html" => html,
+                "image.svg" => svg,
+                _ => pdf,
+            };
+            std::fs::write(data.join("01_modelli/demo").join(name), bytes).unwrap();
+            std::fs::write(data.join("02_dataset/data").join(name), bytes).unwrap();
+        }
+        let files: Vec<Value> = ["page.html", "image.svg", "paper.pdf"]
+            .iter()
+            .map(|name| {
+                let bytes: &[u8] = match *name {
+                    "page.html" => html,
+                    "image.svg" => svg,
+                    _ => pdf,
+                };
+                json!({ "path": name, "size": bytes.len(), "sha256": sha256_hex(bytes) })
+            })
+            .collect();
+        let model: Item = serde_json::from_value(json!({
+            "id": "demo",
+            "kind": "model",
+            "repo": "org/demo",
+            "revision": "abc1234",
+            "volume": "vol",
+            "target": "01_modelli/demo",
+            "complete": true,
+            "files": files,
+        }))
+        .unwrap();
+        let dataset: Item = serde_json::from_value(json!({
+            "id": "data",
+            "kind": "dataset",
+            "repo": "org/data",
+            "revision": "abc1234",
+            "volume": "vol",
+            "target": "02_dataset/data",
+            "complete": true,
+            "files": files,
+        }))
+        .unwrap();
+        let index = ArchiveIndex {
+            schema: 1,
+            generated_at: "test".to_string(),
+            volumes: vec![VolumeInfo {
+                id: "vol".to_string(),
+                root: data.display().to_string(),
+                items: 2,
+                complete: 2,
+                read_only: false,
+            }],
+            items: vec![model, dataset],
+        };
+        let config_path = root.join("arca.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[server]\nbind = \"127.0.0.1:0\"\n\n[admin]\nstate_dir = \"state\"\n\n[[volumes]]\nid = \"vol\"\nroot = '{}'\n",
+                data.display()
+            ),
+        )
+        .unwrap();
+        let config = Arc::new(Config::load(&config_path).unwrap());
+        let control = Arc::new(RwLock::new(Control::load(&config).unwrap()));
+        let index = Arc::new(RwLock::new(Arc::new(index)));
+        let jobs = JobManager::new(
+            config.clone(),
+            config_path.clone(),
+            control.clone(),
+            index.clone(),
+        );
+        Fixture {
+            root,
+            state: AppState {
+                config,
+                config_path,
+                index,
+                control,
+                jobs,
+                token: Arc::new(String::new()),
+                started: Instant::now(),
+                manifest_lock: Arc::new(tokio::sync::Mutex::new(())),
+                config_lock: Arc::new(tokio::sync::Mutex::new(())),
+            },
+        }
+    }
+
+    async fn routed_request(
+        state: &AppState,
+        method: axum::http::Method,
+        uri: &str,
+        range: Option<&str>,
+    ) -> Response {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8080")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+        if let Some(range) = range {
+            req.headers_mut()
+                .insert(header::RANGE, HeaderValue::from_str(range).unwrap());
+        }
+        router(state.clone()).oneshot(req).await.unwrap()
+    }
+
+    /// Archived HTML/SVG must never run script in the Arca origin, including
+    /// the Hugging Face-compatible resolve routes that bypass the prefix
+    /// list in `security_headers`.
+    #[tokio::test]
+    async fn archived_documents_are_sandboxed_on_every_file_route() {
+        let fixture = fixture("sandbox");
+        let routes = [
+            "/files/demo/page.html",
+            "/org/demo/resolve/main/page.html",
+            "/datasets/org/data/resolve/main/page.html",
+            "/files/demo/image.svg",
+            "/org/demo/resolve/main/image.svg",
+            "/datasets/org/data/resolve/main/image.svg",
+            "/files/demo/paper.pdf",
+            "/org/demo/resolve/main/paper.pdf",
+            "/datasets/org/data/resolve/main/paper.pdf",
+        ];
+        for route in routes {
+            let get = routed_request(&fixture.state, axum::http::Method::GET, route, None).await;
+            assert_eq!(get.status(), StatusCode::OK, "GET {route}");
+            assert_eq!(
+                get.headers()
+                    .get("content-security-policy")
+                    .map(|value| value.to_str().unwrap()),
+                Some(SANDBOX_CSP),
+                "GET {route} must carry the sandbox CSP"
+            );
+
+            let head = routed_request(&fixture.state, axum::http::Method::HEAD, route, None).await;
+            assert_eq!(head.status(), StatusCode::OK, "HEAD {route}");
+            assert_eq!(
+                head.headers()
+                    .get("content-security-policy")
+                    .map(|value| value.to_str().unwrap()),
+                Some(SANDBOX_CSP),
+                "HEAD {route} must carry the sandbox CSP"
+            );
+            let head_body = to_bytes(head.into_body(), usize::MAX).await.unwrap();
+            assert!(head_body.is_empty(), "HEAD {route} must not return bytes");
+
+            let ranged = routed_request(
+                &fixture.state,
+                axum::http::Method::GET,
+                route,
+                Some("bytes=0-1"),
+            )
+            .await;
+            assert_eq!(
+                ranged.status(),
+                StatusCode::PARTIAL_CONTENT,
+                "Range {route}"
+            );
+            assert_eq!(
+                ranged
+                    .headers()
+                    .get("content-security-policy")
+                    .map(|value| value.to_str().unwrap()),
+                Some(SANDBOX_CSP),
+                "Range {route} must carry the sandbox CSP"
+            );
+            assert!(ranged
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.starts_with("bytes 0-1/"))
+                .unwrap_or(false));
+            let body = to_bytes(ranged.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body.len(), 2, "Range {route} must return two bytes");
+        }
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    #[tokio::test]
+    async fn resolve_routes_keep_hugging_face_response_headers() {
+        let fixture = fixture("hf");
+        for route in [
+            "/org/demo/resolve/main/paper.pdf",
+            "/datasets/org/data/resolve/main/paper.pdf",
+        ] {
+            let response =
+                routed_request(&fixture.state, axum::http::Method::GET, route, None).await;
+            assert_eq!(response.status(), StatusCode::OK, "{route}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_DISPOSITION)
+                    .map(|value| value.to_str().unwrap()),
+                Some("inline"),
+                "PDF must stay inline on {route}"
+            );
+            assert!(response.headers().get("x-arca-sha256").is_some());
+            assert!(response.headers().get("x-linked-size").is_some());
+            assert!(response.headers().get(header::ETAG).is_some());
+            assert!(response.headers().get("x-repo-commit").is_some());
+        }
+        let _ = std::fs::remove_dir_all(&fixture.root);
     }
 
     #[test]
