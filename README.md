@@ -487,6 +487,13 @@ the interface is organized by task:
   validate the complete TOML, back it up, and use a base hash; a restart is
   requested where the runtime needs one. Rare settings stay visible in
   **Advanced** instead of hidden menus.
+- **Update check**: when the admin console opens, the server reads the public
+  GitHub release feed and shows an admin-only banner plus an **Updates** card
+  under **Settings > Advanced** when a newer `arcad` exists. The card links
+  to the release page, the archive for the running platform, its SHA-256
+  sidecar and `SHA256SUMS`, with platform-specific manual upgrade steps. Arca
+  never downloads or replaces the binary. Results are cached for 24 hours in
+  `state/update.json`; an offline check keeps the last known result.
 - **Documentation**: per-item documentation status and generation beside the
   staged proposals; approve or reject each language separately. The section
   shows the latest documentation job, its progress and any provider error, so a

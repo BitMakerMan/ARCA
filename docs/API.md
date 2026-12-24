@@ -298,6 +298,8 @@ described above. They are not reachable through the public read-only surface.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/status` | Archive, provider, job, proposal, and documentation status. |
+| `GET` | `/update` | Latest published GitHub release, using the 24-hour cache and refreshing it when stale. |
+| `POST` | `/update/check` | Force a GitHub release check and refresh the cache. |
 | `POST` | `/plan` | Read-only plan preview for a volume and selection. |
 | `GET` | `/control` | Current control document with secrets masked. |
 | `PUT` | `/control` | Replace the control document. Secrets sent as `***` are preserved. |
@@ -746,6 +748,51 @@ the normal configuration loader on a same-directory temporary file, writes a
 timestamped backup, replaces the file after validation, and verifies the bytes on
 disk. A stale hash returns `409`. The change takes effect after `arcad`
 restarts; the response reports `"restart_required": true`.
+
+### Update check
+
+`GET /update` reads the latest published release of `BitMakerMan/ARCA` from the
+GitHub Releases API and compares its semantic version with the running `arcad`.
+`POST /update/check` forces the same check. The result is cached for 24 hours in
+`<state_dir>/update.json`; the GET reuses a fresh cache, the POST always
+refreshes it. Conditional requests use the stored ETag.
+
+The check is informational. Arca never downloads or replaces its binary, and the
+response contains no install action. When GitHub is unreachable, a cached result
+is returned with `stale: true` and `error` set; without a cache, `latest` is
+null, `available` is false, `release_url` points at the releases page and
+`error` describes the failure.
+
+```json
+{
+  "current": "0.6.0",
+  "latest": "0.7.0",
+  "available": true,
+  "release_url": "https://github.com/BitMakerMan/ARCA/releases/tag/v0.7.0",
+  "release_name": "Arca v0.7.0",
+  "published_at": "2026-12-24T00:00:00Z",
+  "checked_at": "2026-12-24T12:00:00Z",
+  "stale": false,
+  "error": null,
+  "platform": "windows-x86_64",
+  "asset": {
+    "name": "arcad-0.7.0-x86_64-pc-windows-msvc.zip",
+    "url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/arcad-0.7.0-x86_64-pc-windows-msvc.zip",
+    "size": 12345678,
+    "sha256_url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/arcad-0.7.0-x86_64-pc-windows-msvc.zip.sha256"
+  },
+  "installer": null,
+  "sums_url": "https://github.com/BitMakerMan/ARCA/releases/download/v0.7.0/SHA256SUMS"
+}
+```
+
+`asset` is the archive whose name matches the running platform (`windows-x86_64`,
+`linux-x86_64`, or `linux-aarch64`); it is null on an unsupported platform.
+`installer` is present only on Linux and points at
+`arca-install-<version>.tar.gz`. `asset.sha256_url` and `sums_url` point at the
+sidecar and `SHA256SUMS`. Release and asset URLs are accepted only from the
+project's GitHub release pages. The response is intended for the admin console;
+it is not exposed publicly.
 
 ### Other admin bodies
 

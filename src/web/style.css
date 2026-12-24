@@ -2451,6 +2451,24 @@ select:focus {
 
 .admin-head { margin-bottom: 20px; }
 .admin-notice { margin: 0 0 18px; border-color: rgba(251, 191, 36, 0.32); background: rgba(251, 191, 36, 0.05); }
+.admin-update { margin-bottom: 18px; }
+.admin-update .admin-actions { margin-top: 12px; }
+.update-card .admin-line a { color: var(--accent); }
+.update-state { padding: 2px 0; }
+.update-state strong { font-size: 13px; }
+.update-guide { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+.update-guide h3 { font-size: 13px; }
+.update-steps {
+  margin: 8px 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.update-steps code { color: var(--text-soft); font-size: 10.5px; overflow-wrap: anywhere; }
 .admin-lock { max-width: 640px; }
 .inline-form { display: flex; gap: 9px; margin-top: 14px; flex-wrap: wrap; }
 .inline-form .form-input { flex: 1 1 240px; }

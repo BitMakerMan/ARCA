@@ -96,6 +96,7 @@ dependencies = [
  "librqbit-utp",
  "percent-encoding",
  "reqwest",
+ "semver",
  "serde",
  "serde_bencode",
  "serde_json",

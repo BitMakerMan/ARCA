@@ -24,6 +24,7 @@ mod scan;
 mod server;
 mod settings;
 mod sharing;
+mod update;
 mod volumes;
 
 use anyhow::{bail, Context, Result};

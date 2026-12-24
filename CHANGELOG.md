@@ -3,6 +3,20 @@
 All notable changes to Arca are documented here. The project uses semantic
 versioning.
 
+## Unreleased
+
+### Added
+
+- **Manual update check**: the admin console asks the server for the latest
+  published GitHub release, compares it semantically with the running `arcad`,
+  and shows an admin-only banner plus an **Updates** card under
+  **Settings > Advanced** when a newer version exists. The card links to the release page, the archive for the
+  running platform, its SHA-256 sidecar and `SHA256SUMS`, and documents the
+  manual upgrade steps. Results are cached for 24 hours in `state/update.json`
+  with ETag support; an offline check keeps the last known result. Arca does not
+  download, replace or run the binary: release assets are checksummed but
+  unsigned.
+
 ## 0.6.0 WIP re-release - 2026-12-24
 
 Rebuild of the withdrawn 0.6.0 release from `main` at `91ca232`. The `v0.6.0`

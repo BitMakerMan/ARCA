@@ -39,6 +39,14 @@ def build(files_count, file_size, piece_size, name):
     for index in range(files_count):
         path = "f%04d.bin" % index
         files.append((path, content_for(index, file_size)))
+    # Wide-mode sharing requires archived documentation, not only a licence
+    # declaration in the archive manifest.
+    files.append(
+        (
+            "README.md",
+            b"# Arca crash fixture\n\nSynthetic item for the crash/restart harness. MIT licensed.\n",
+        )
+    )
     files.sort()
     stream = b"".join(data for _, data in files)
     pieces = [

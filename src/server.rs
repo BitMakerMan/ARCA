@@ -1234,6 +1234,16 @@ mod security_tests {
     }
 
     #[test]
+    fn update_check_is_wired_into_the_admin_console() {
+        assert!(INDEX_HTML.contains("id=\"adminUpdate\""));
+        assert!(INDEX_JS.contains("function loadUpdateStatus"));
+        assert!(INDEX_JS.contains("function updateCardHTML"));
+        assert!(INDEX_JS.contains("data-update-check"));
+        assert!(INDEX_JS.contains("data-update-dismiss"));
+        assert!(!INDEX_JS.contains("data-update-install"));
+    }
+
+    #[test]
     fn cockpit_and_volume_overview_are_wired() {
         assert!(INDEX_HTML.contains("id=\"cockpit\""));
         assert!(INDEX_HTML.contains("data-cockpit-goto=\"downloads\""));

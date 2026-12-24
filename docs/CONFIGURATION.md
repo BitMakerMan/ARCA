@@ -141,7 +141,9 @@ runner tokens are independent; when both are set, admin requests must send both
 headers.
 
 `state_dir` can be on a separate disk from the archive. It contains provider
-credentials and job history, so protect it accordingly.
+credentials and job history, so protect it accordingly. It also holds
+`update.json`, the cached GitHub release check used by the admin update notice
+(24-hour TTL). That file contains only public release metadata.
 
 ## [engine]
 
