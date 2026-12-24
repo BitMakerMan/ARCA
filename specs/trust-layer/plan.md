@@ -203,20 +203,29 @@ expiry; exposure posture is explicit; discovery counters are observable without 
 
 ## Session 006 — Bootstrap exposure: DHT announce and seed readiness
 
+**Status:** Done — 2026-12-24.
+
 **Goal:** prepare wide/bootstrap exposure so it cannot run ahead of trust and verification, without
 implementing a production seed server.
 
-- [ ] Replace `AnnounceInput::lookup()` in the live provider with session-aware announce input:
+- [x] Replace `AnnounceInput::lookup()` in the live provider with session-aware announce input:
       shared + verified (trust) + mode-permitted + effective listener port.
-- [ ] Announce only from seed sessions for trusted/verified items; download-only lookups and startup
+- [x] Announce only from seed sessions for trusted/verified items; download-only lookups and startup
       never announce; bound frequency and avoid announce-on-every-refresh hot loops.
-- [ ] Add tests for each gate branch (shared/unshared, verified/unverified, lan/wide, port zero,
+- [x] Add tests for each gate branch (shared/unshared, verified/unverified, lan/wide, port zero,
       trust denied) and for counts/log privacy.
-- [ ] Document the seed operator readiness contract per `peer-discovery` D20: authoritative DNS,
+- [x] Document the seed operator readiness contract per `peer-discovery` D20: authoritative DNS,
       A/AAAA/TXT `v1`, TTL/refresh rotation, liveness removal, no swarm key/credentials/extra
       leakage, private LAN seed pilot and failure fallback.
-- [ ] Confirm production seed server/crawler remains a separate future spec; no implementation here.
-- [ ] Update operator docs and progress/plan/prompt/note.
+- [x] Confirm production seed server/crawler remains a separate future spec; no implementation here.
+- [x] Update operator docs and progress/plan/prompt/note.
+
+**Notes:** Added additive `sharing.discovery.dht.announce_interval_secs` (default 900, clamped
+60..=86400) with a per-session cooldown consumed before the network result; effective listener port
+comes from the bound TCP/uTP sockets; mode permission requires explicit `wide` + `strict`; verified
+reuses the existing seeding `PolicyOutcome`. Announce decisions reuse counts-only
+`announce_allowed`/`announce_refused` and static-label debug logs. Seed readiness is documented in
+`docs/DISCOVERY.md`/`docs/SHARING.md`; no seed server/crawler added.
 
 **Exit:** DHT announce is gated by trust/verified/mode with tests; seed readiness contract is
 documented; bootstrap cannot expose untrusted/unverified items; no seed server added.

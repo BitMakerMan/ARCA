@@ -7,7 +7,7 @@
 > history. Their GitHub releases, assets and tags were withdrawn; those binaries
 > are no longer distributed. 0.7.0 is currently the only published release.
 
-## Unreleased — trust-layer hardening (Sessions 001–005)
+## Unreleased — trust-layer hardening (Sessions 001–006)
 
 > In-progress work on the trust layer; not a release-gate claim. P2P sharing
 > remains experimental and off by default.
@@ -29,6 +29,20 @@
   outcomes, duration) are exposed in admin status JSON and as 14 additional
   fixed OpenMetrics signals (26 total) with the existing whitelist and
   100-series cap; no addresses, item ids, hashes or secrets.
+- **Session-gated DHT announce**: live DHT announce is wired only for seed
+  sessions with a trusted/verified item, explicit `sharing.mode = "wide"` plus
+  `trust.mode = "strict"`, a real bound listener port and an additive
+  `sharing.discovery.dht.announce_interval_secs` cooldown (default `900`,
+  clamped `60..=86400`). `lan`, download-only sessions, startup, metadata
+  lookups, missing/zero ports and unsigned/untrusted/unverified/quarantined/
+  trust-denied items never announce; logs/counters carry static labels only.
+- **Seed operator readiness**: `docs/DISCOVERY.md` and `docs/SHARING.md`
+  document the seed contract/runbook (authoritative DNS `A`/`AAAA`/TXT `v1`,
+  TTL/refresh rotation, liveness removal, global/private scope, no
+  keys/tokens/secret leakage, private LAN pilot vs wide mode, fallback to
+  static peers/`dht.bootstrap`/empty set, PEX only after the first connection).
+  No production seed server or crawler is implemented; that remains a separate
+  future spec.
 - **Dependency advisory triage**: `cargo-audit 0.23.0` scanned `Cargo.lock` on
   2026-12-24 (RustSec DB 1691 advisories). `rsa 0.9.10`'s RUSTSEC-2023-0071 was
   fixed by upgrading to `rsa 0.10.0`; `ringbuf 0.4.8` (RUSTSEC-2026-0293 via

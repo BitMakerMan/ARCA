@@ -12,9 +12,14 @@ const MAX_RAW_RESULTS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnnounceInput {
+    /// Shared intent: true only for a seed session, false for download-only,
+    /// startup and metadata-only lookups.
     pub shared: bool,
+    /// Trust/verification decision for the shared item.
     pub verified: bool,
+    /// Explicit mode permission (`wide` opt-in); `lan` never announces.
     pub mode_allows: bool,
+    /// Effective listener port from the bound listener, or 0 when absent.
     pub local_port: u16,
 }
 
@@ -25,6 +30,20 @@ impl AnnounceInput {
             verified: false,
             mode_allows: false,
             local_port: 0,
+        }
+    }
+
+    pub fn for_session(
+        seed_session: bool,
+        verified: bool,
+        mode_allows: bool,
+        local_port: Option<u16>,
+    ) -> Self {
+        Self {
+            shared: seed_session,
+            verified,
+            mode_allows,
+            local_port: local_port.unwrap_or(0),
         }
     }
 
@@ -236,6 +255,7 @@ mod tests {
         DhtConfig {
             enabled: true,
             bootstrap: bootstrap.iter().map(|value| value.to_string()).collect(),
+            ..DhtConfig::default()
         }
     }
 
@@ -377,6 +397,24 @@ mod tests {
     #[test]
     fn lookup_mode_never_announces() {
         assert_eq!(AnnounceInput::lookup().announce_port(), None);
+    }
+
+    #[test]
+    fn session_announce_input_carries_seed_verified_mode_and_port() {
+        let announce = AnnounceInput::for_session(true, true, true, Some(6881));
+        assert_eq!(announce.announce_port(), Some(6881));
+        assert_eq!(
+            AnnounceInput::for_session(true, true, true, Some(0)).announce_port(),
+            None
+        );
+        assert_eq!(
+            AnnounceInput::for_session(true, true, true, None).announce_port(),
+            None
+        );
+        assert_eq!(
+            AnnounceInput::for_session(false, true, true, Some(6881)).announce_port(),
+            None
+        );
     }
 
     #[tokio::test]

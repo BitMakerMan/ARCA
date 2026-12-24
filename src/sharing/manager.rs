@@ -15,8 +15,8 @@ use crate::sharing::reachability::{
 };
 use crate::sharing::runtime::{
     CombinedEndpoints, GlobalLimitStatsSnapshot, LiveEndpoints, ProvisionalSessionRequest,
-    RuntimeLimits, RuntimeStatsSnapshot, SessionHandle, SessionOutcome, SessionProgressSnapshot,
-    SessionRequest, ShareMode, SharingRuntime, StaticEndpoints,
+    RuntimeLimits, RuntimeStatsSnapshot, SessionAnnounce, SessionHandle, SessionOutcome,
+    SessionProgressSnapshot, SessionRequest, ShareMode, SharingRuntime, StaticEndpoints,
 };
 use crate::sharing::session::SessionConfig;
 use crate::sharing::state::{ItemMode, SharingState};
@@ -700,8 +700,8 @@ impl SharingManager {
             .ok()
             .and_then(|manifest| manifest.items.into_iter().find(|item| item.id == id));
         let store = crate::trust::TrustStore::load(&self.state_dir)?;
-        if mode == ShareMode::Seed {
-            crate::trust::enforce_lock(
+        let trust_verified = if mode == ShareMode::Seed {
+            let outcome = crate::trust::enforce_lock(
                 &self.config,
                 &volume.root,
                 Some(&volume.id),
@@ -711,19 +711,23 @@ impl SharingManager {
                 crate::trust::TrustScope::Seeding,
                 true,
             )?;
-        } else if let Some(blocked) = store.get(id) {
-            let policy = crate::trust::TrustPolicy::from_config(&self.config)
-                .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
-            let outcome = policy.evaluate_lock_at(
-                &volume.root,
-                &lock,
-                manifest_item.as_ref(),
-                crate::trust::TrustScope::Serving,
-                Some(blocked),
-                false,
-            );
-            return Err(crate::trust::TrustDenied { outcome }.into());
-        }
+            outcome.allowed && outcome.verified && !outcome.blocked
+        } else {
+            if let Some(blocked) = store.get(id) {
+                let policy = crate::trust::TrustPolicy::from_config(&self.config)
+                    .map_err(|error| anyhow::anyhow!("cannot load trust policy: {error}"))?;
+                let outcome = policy.evaluate_lock_at(
+                    &volume.root,
+                    &lock,
+                    manifest_item.as_ref(),
+                    crate::trust::TrustScope::Serving,
+                    Some(blocked),
+                    false,
+                );
+                return Err(crate::trust::TrustDenied { outcome }.into());
+            }
+            false
+        };
         let trust = Some(crate::trust::TrustContext::from_config(
             &self.config,
             volume.read_only,
@@ -770,6 +774,11 @@ impl SharingManager {
         };
         let connector = Connector::new(transport.clone(), utp);
         let listener = self.bind_listener(&transport).await?;
+        let announce = self.session_announce(
+            mode,
+            trust_verified,
+            listener.as_ref().and_then(Listeners::effective_port),
+        );
         let reachability_targets =
             ReachabilityTargets::resolve(&self.reachability_policy, listener.as_ref());
         let reachability = Arc::new(ReachabilityHandle::new(
@@ -779,7 +788,7 @@ impl SharingManager {
             Arc::clone(&self.reachability_stats),
             Arc::clone(&self.mapping_metrics),
         ));
-        let endpoints = self.endpoints()?;
+        let endpoints = self.endpoints_with_session(announce)?;
         let session = SessionConfig {
             max_peers: sharing.max_connections,
             upload_slots: sharing.upload_slots,
@@ -1015,7 +1024,35 @@ impl SharingManager {
         None
     }
 
+    fn session_announce(
+        &self,
+        mode: ShareMode,
+        verified: bool,
+        listener_port: Option<u16>,
+    ) -> SessionAnnounce {
+        let mode_allows = self.config.sharing.mode.trim().eq_ignore_ascii_case("wide")
+            && crate::trust::TrustMode::parse(self.config.trust.mode.trim())
+                .map(|mode| mode == crate::trust::TrustMode::Strict)
+                .unwrap_or(false);
+        SessionAnnounce::new(
+            mode == ShareMode::Seed,
+            verified,
+            mode_allows,
+            listener_port,
+            self.config.sharing.discovery.dht.announce_interval(),
+        )
+    }
+
     fn endpoints(&self) -> Result<Box<dyn crate::sharing::runtime::EndpointSource>> {
+        let announce =
+            SessionAnnounce::lookup(self.config.sharing.discovery.dht.announce_interval());
+        self.endpoints_with_session(announce)
+    }
+
+    fn endpoints_with_session(
+        &self,
+        announce: SessionAnnounce,
+    ) -> Result<Box<dyn crate::sharing::runtime::EndpointSource>> {
         self.require_master()?;
         self.config.enforce_runtime_launch_gate()?;
         let mut static_peers = Vec::new();
@@ -1026,9 +1063,10 @@ impl SharingManager {
             static_peers.push(Endpoint::new(addr, Source::Static));
         }
         let live = if self.trust_gate_open() {
-            LiveEndpoints::from_config_with_stats(
+            LiveEndpoints::from_config_with_stats_and_session(
                 &self.config.sharing,
                 self.discovery_stats.clone(),
+                announce,
             )?
         } else {
             None
@@ -2406,6 +2444,232 @@ mod tests {
         assert_eq!(json["global_limits"]["connection_rate_per_sec"], 64);
         assert_eq!(json["exposure"]["wide"], false);
         assert_eq!(json["exposure"]["reachability_enabled"], false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn announce_gate_requires_seed_verified_wide_strict_and_bound_port() {
+        let root = temp_dir("announce-gates");
+        let mut wide = config_strict(&root);
+        wide.sharing.mode = "wide".to_string();
+        let manager = SharingManager::new(Arc::new(wide)).unwrap();
+        assert_eq!(
+            manager
+                .session_announce(ShareMode::Seed, true, Some(6881))
+                .input()
+                .announce_port(),
+            Some(6881)
+        );
+        for (mode, verified, port) in [
+            (ShareMode::Download, true, Some(6881)),
+            (ShareMode::Seed, false, Some(6881)),
+            (ShareMode::Seed, true, None),
+            (ShareMode::Seed, true, Some(0)),
+        ] {
+            assert_eq!(
+                manager
+                    .session_announce(mode, verified, port)
+                    .input()
+                    .announce_port(),
+                None,
+                "mode={mode:?} verified={verified} port={port:?}"
+            );
+        }
+
+        let lan_root = temp_dir("announce-gates-lan");
+        let lan = config_strict(&lan_root);
+        let lan_manager = SharingManager::new(Arc::new(lan)).unwrap();
+        assert_eq!(
+            lan_manager
+                .session_announce(ShareMode::Seed, true, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let lan_trusted_root = temp_dir("announce-gates-lan-trusted");
+        let mut lan_trusted = config_strict(&lan_trusted_root);
+        lan_trusted.sharing.mode = "wide".to_string();
+        lan_trusted.trust.mode = "lan_trusted".to_string();
+        let lan_trusted_manager = SharingManager::new(Arc::new(lan_trusted)).unwrap();
+        assert_eq!(
+            lan_trusted_manager
+                .session_announce(ShareMode::Seed, true, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let local_root = temp_dir("announce-gates-local");
+        let local = config_for(&local_root, false, &[]);
+        let local_manager = SharingManager::new(Arc::new(local)).unwrap();
+        assert_eq!(
+            local_manager
+                .session_announce(ShareMode::Seed, true, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&lan_root);
+        let _ = std::fs::remove_dir_all(&lan_trusted_root);
+        let _ = std::fs::remove_dir_all(&local_root);
+    }
+
+    #[test]
+    fn announce_gate_follows_trust_verification_and_denial() {
+        let signed_root = temp_dir("announce-trust-signed");
+        let mut signed_config = config_strict(&signed_root);
+        signed_config.sharing.mode = "wide".to_string();
+        let (_manifest, signed_lock) = seed_item(&signed_root, true);
+        let verified = crate::trust::enforce_lock(
+            &signed_config,
+            &signed_root.join("archive"),
+            Some("main"),
+            false,
+            &signed_lock,
+            None,
+            crate::trust::TrustScope::Seeding,
+            true,
+        )
+        .unwrap();
+        assert!(verified.allowed && verified.verified && !verified.blocked);
+        let manager = SharingManager::new(Arc::new(signed_config)).unwrap();
+        assert_eq!(
+            manager
+                .session_announce(ShareMode::Seed, verified.verified, Some(6881))
+                .input()
+                .announce_port(),
+            Some(6881)
+        );
+
+        let unsigned_root = temp_dir("announce-trust-local-unsigned");
+        let local_config = config_for(&unsigned_root, false, &[]);
+        let (_manifest, unsigned_lock) = seed_item(&unsigned_root, false);
+        let legacy = crate::trust::enforce_lock(
+            &local_config,
+            &unsigned_root.join("archive"),
+            Some("main"),
+            false,
+            &unsigned_lock,
+            None,
+            crate::trust::TrustScope::Seeding,
+            true,
+        )
+        .unwrap();
+        assert!(legacy.allowed && !legacy.verified);
+        let local_manager = SharingManager::new(Arc::new(local_config)).unwrap();
+        assert_eq!(
+            local_manager
+                .session_announce(ShareMode::Seed, legacy.verified, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let strict_root = temp_dir("announce-trust-strict-unsigned");
+        let strict_config = config_strict(&strict_root);
+        let (_manifest, strict_unsigned) = seed_item(&strict_root, false);
+        let denied = crate::trust::enforce_lock(
+            &strict_config,
+            &strict_root.join("archive"),
+            Some("main"),
+            false,
+            &strict_unsigned,
+            None,
+            crate::trust::TrustScope::Seeding,
+            true,
+        )
+        .unwrap_err();
+        assert!(denied.to_string().contains("unsigned"), "{denied}");
+        let strict_manager = SharingManager::new(Arc::new(strict_config)).unwrap();
+        assert_eq!(
+            strict_manager
+                .session_announce(ShareMode::Seed, false, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let untrusted_root = temp_dir("announce-trust-local-unknown-key");
+        let untrusted_config = config_for(&untrusted_root, false, &[]);
+        let (_manifest, untrusted_lock) = seed_item(&untrusted_root, true);
+        let untrusted = crate::trust::enforce_lock(
+            &untrusted_config,
+            &untrusted_root.join("archive"),
+            Some("main"),
+            false,
+            &untrusted_lock,
+            None,
+            crate::trust::TrustScope::Seeding,
+            true,
+        )
+        .unwrap();
+        assert!(untrusted.allowed && !untrusted.verified);
+        let untrusted_manager = SharingManager::new(Arc::new(untrusted_config)).unwrap();
+        assert_eq!(
+            untrusted_manager
+                .session_announce(ShareMode::Seed, untrusted.verified, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let tampered_root = temp_dir("announce-trust-tampered");
+        let tampered_config = config_strict(&tampered_root);
+        let (_manifest, tampered_lock) = seed_item(&tampered_root, true);
+        std::fs::write(
+            tampered_root.join("archive/01_modelli/demo/a.txt"),
+            b"tampered",
+        )
+        .unwrap();
+        let tampered = crate::trust::enforce_lock(
+            &tampered_config,
+            &tampered_root.join("archive"),
+            Some("main"),
+            false,
+            &tampered_lock,
+            None,
+            crate::trust::TrustScope::Seeding,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            tampered.to_string().contains("content_mismatch"),
+            "{tampered}"
+        );
+        let tampered_manager = SharingManager::new(Arc::new(tampered_config)).unwrap();
+        assert_eq!(
+            tampered_manager
+                .session_announce(ShareMode::Seed, false, Some(6881))
+                .input()
+                .announce_port(),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&signed_root);
+        let _ = std::fs::remove_dir_all(&unsigned_root);
+        let _ = std::fs::remove_dir_all(&strict_root);
+        let _ = std::fs::remove_dir_all(&untrusted_root);
+        let _ = std::fs::remove_dir_all(&tampered_root);
+    }
+
+    #[tokio::test]
+    async fn startup_remains_inert_with_wide_strict_dht_configured() {
+        let root = temp_dir("announce-startup-inert");
+        let mut config = config_strict(&root);
+        config.sharing.mode = "wide".to_string();
+        config.sharing.discovery.dht.enabled = true;
+        let manager = SharingManager::new(Arc::new(config)).unwrap();
+        let status = manager.status();
+        assert!(status.config_enabled);
+        assert!(!status.master_enabled);
+        assert!(status.sessions.is_empty());
+        assert_eq!(
+            status.discovery,
+            crate::discovery::stats::DiscoveryStatsSnapshot::default()
+        );
+        assert_eq!(manager.runtime().active_sessions(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

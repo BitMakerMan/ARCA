@@ -460,8 +460,15 @@ supported pilot path. `sharing.mode = "wide"` requires explicit
 downloads) repeat the guard, and live discovery endpoints are skipped while the
 gate is closed. Explicit config/state opt-in (`sharing.enabled`, an explicit
 `lan_trusted`/`strict` trust mode and the persisted switch) is required to open
-discovery; nothing auto-starts. Opening wide/strict remains gated on later
-announce/seed and release-gate evidence. Existing explicit static-LAN tests
+discovery; nothing auto-starts. DHT announce is wired only for seed sessions
+with an allowed verified trust decision, explicit `sharing.mode = "wide"` plus
+`trust.mode = "strict"`, and an effective bound listener port; `mode = "lan"`
+never announces, and `sharing.discovery.dht.announce_interval_secs` (default
+`900`, clamped `60..=86400`) bounds announce frequency. The seed operator
+readiness contract is documented in
+[DISCOVERY.md](DISCOVERY.md#seed-operator-readiness-contract); a production seed
+server/crawler remains a separate future spec. Opening wide/strict remains
+gated on final release-gate evidence. Existing explicit static-LAN tests
 continue to use static peers only.
 
 ## [[volumes]]

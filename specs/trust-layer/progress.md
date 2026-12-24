@@ -1,6 +1,6 @@
 # Progress
 
-**Status:** In progress — Session 005 done (2026-12-24); Sessions 006–007 pending
+**Status:** In progress — Session 006 done (2026-12-24); Session 007 pending
 **Branch:** `feat/trust-layer`
 **Created:** 2026-12-24
 
@@ -14,7 +14,7 @@
 | 003 | Trust policy, verification before use, quarantine | Done | Added `[trust]`/`trust-keys.toml`, structured policy evaluation, boundary enforcement (seeding, swarm completion, runner, import/update, serving), D34 visibility, quarantine/audit fallback, basic launch gate; old configs/tests remain compatible |
 | 004 | Key lifecycle, rotation/revocation, tamper matrix | Done | Added additive `not_after` retirement, key lifecycle CLI/admin/audit, `retired_key` policy reason, `.arcalink` policy checks, full tamper matrix, bounded streaming test and recovery/rotation runbook; no persisted checkpoint format (recorded deviation) |
 | 005 | Launch gate, dependency triage, exposure, discovery metrics | Done | Launch gate enforced/tested with inert-startup negatives; real cargo-audit scan triaged (rsa 0.10 fixes RUSTSEC-2023-0071; ringbuf/chrono time-boxed accepted in deny.toml); global connection/rate bounds; documented/tested exposure contract; 26 counts-only OpenMetrics signals + status JSON discovery/global/exposure views |
-| 006 | DHT announce wiring and seed readiness | Not started | S003 trust gating and S005 exposure controls/observability now ready |
+| 006 | DHT announce wiring and seed readiness | Done | Live provider session-aware announce gated by seed + verified trust outcome + explicit wide/strict + effective bound port, bounded `announce_interval_secs` cooldown, counts-only decisions, all gate/cooldown/startup tests; seed operator readiness documented; no seed server/crawler |
 | 007 | Trust UX/admin/docs/release gate | Not started | Depends on all prior sessions |
 
 ## Baseline observations
@@ -30,9 +30,10 @@
   trust policy or audit-backed trust quarantine.
 - `src/sharing/policy.rs` evaluates licence/gated/redistributable and stores fingerprinted
   acknowledgements; it is a redistribution guardrail, not legal verification.
-- `src/sharing/manager.rs::endpoints()` builds static + live discovery; `runtime/provider.rs:85`
-  always calls `AnnounceInput::lookup()`, so live DHT announce is not wired. `runtime/driver.rs:440`
-  refreshes endpoints every 60 s (`runtime/limits.rs::discovery_refresh`).
+- `src/sharing/manager.rs::endpoints()` builds static + live discovery; at study time
+  `runtime/provider.rs:85` always called `AnnounceInput::lookup()`, so live DHT announce was not
+  wired (superseded by Session 006 session-aware announce). `runtime/driver.rs:440` refreshes
+  endpoints every 60 s (`runtime/limits.rs::discovery_refresh`).
 - `src/discovery/` has DNS seed, DHT, PEX, peer set, pipeline and `DiscoveryStats`; discovery stats
   are not exposed in `SharingStatus`/admin metrics.
 - No production seed server exists (`specs/peer-discovery` D20); DNS seed is global and carries no
@@ -52,6 +53,21 @@
 
 ## Session log
 
+- **Session 006 — Bootstrap exposure: DHT announce and seed readiness (2026-12-24).** Replaced the live
+  provider's lookup-only path with `SessionAnnounce` carrying seed intent, the existing `enforce_lock`
+  verification decision, explicit `wide` + `strict` mode permission, and the effective bound listener
+  port from `Listeners::effective_port()` (real TCP/uTP socket port, never the config string). Live
+  announce is refused for download-only sessions, startup, metadata lookups, `lan`, missing/zero
+  ports, and unsigned/untrusted/unverified/quarantined/trust-denied items; verified decisions are
+  counted through existing `announce_allowed`/`announce_refused` and debug-logged with static
+  reasons only. Added additive `sharing.discovery.dht.announce_interval_secs` (default 900, clamped
+  60..=86400) with a per-session cooldown consumed before the network result to prevent hot loops.
+  Added offline tests for every gate branch, injected-time cooldown, pipeline announce fixture,
+  trust decisions, startup inertness, effective bound port and privacy. Documented the seed operator
+  readiness contract (authoritative DNS A/AAAA/TXT `v1`, TTL/rotation, liveness removal,
+  global/private scope, no leakage, client config, fallbacks, PEX ordering) in `docs/DISCOVERY.md`
+  and `docs/SHARING.md`; no production seed server/crawler was added. No Session 007 work, schema
+  change or commit. See `sessions/SESSION-006.md`.
 - **Session 005 — Launch gate, dependency advisory triage and exposure controls (2026-12-24).** Confirmed
   and enforced the launch gate in config validation and runtime start/metadata/endpoint paths (`wide`
   requires strict; public DNS-seed/DHT blocked under `local_only`; static/private peers preserved) and
@@ -157,6 +173,7 @@
 | Q21 | Large-item checkpoint format | S004, `docs/CONFIGURATION.md` | Resolved — no persisted cross-process checkpoint format (SHA-256 midstate not serialized; untrusted checkpoint could bypass verification); bounded 64 KiB streaming and item-level restartable verification documented/tested |
 | Q22 | Global sharing connection/rate bounds | S005, `src/sharing/runtime/global.rs`, `docs/CONFIGURATION.md` | Resolved — process-wide gate shared by all sessions/metadata downloads: `global_max_connections=128` (1..=4096) and `global_connection_rate_per_sec=64` (1..=65536) over a deterministic one-second attempt/accept window; RAII permits; per-session limits remain |
 | Q23 | Dependency advisory triage | S005, `deny.toml`, `specs/sharing-hardening/release-gate.md` | Resolved — real cargo-audit 0.23.0 scan; RUSTSEC-2023-0071 fixed by `rsa 0.10.0`; RUSTSEC-2026-0293 (ringbuf) and RUSTSEC-2026-0543 (chrono warning) time-boxed accepted risks with owner/evidence/expiry `2027-03-24`; `security/dependency-audit` closed |
+| Q24 | DHT announce frequency bound | S006, `src/config.rs`, `src/sharing/runtime/provider.rs`, `docs/DISCOVERY.md` | Resolved — additive `sharing.discovery.dht.announce_interval_secs` (default 900, clamped 60..=86400); per-session cooldown consumed before the network result; static reason labels only in counts/debug logs |
 
 ## Blockers
 
@@ -186,6 +203,12 @@
   moving to `rsa 0.10.0`, and remaining ringbuf/chrono findings are recorded with expiry in
   `deny.toml`. Global limits use a fixed one-second window (documented) and cover inbound accepts
   plus outbound connect attempts; discovery duration is exported as integer microseconds.
+- Session 006 completed with no blocker. Deviation/decision recorded: announce cooldown is an
+  additive `sharing.discovery.dht.announce_interval_secs` key (default 900, clamp 60..=86400) with a
+  per-session pre-network attempt timestamp; effective listener port prefers bound TCP then uTP when
+  an ephemeral `:0` bind yields distinct ports; mode permission requires `wide` + `strict` in
+  addition to the launch gate. No production seed server/crawler exists or was added (separate
+  future spec per `peer-discovery` D20).
 - Later gates depend on them:
   - Trust release gate (`RELEASE.md` Phase 2): required before untrusted-peer sharing.
   - `security/dependency-audit`: closed 2026-12-24 by Session 005 with real scan evidence;
@@ -260,3 +283,14 @@
   - `/tmp/arca-tools/bin/cargo-deny --locked check` → success (exit 0;
     `advisories ok, bans ok, licenses ok, sources ok`).
   - Session note: `sessions/SESSION-005.md`.
+- **Session 006 (2026-12-24):**
+  - `cargo fmt --all` → success (exit 0).
+  - `cargo fmt --all -- --check` → success (exit 0).
+  - `cargo clippy --all-targets -- -D warnings` → success (exit 0, no warnings).
+  - `cargo test --all-targets` → success (exit 0): lib unittests 776 passed, 0 failed, 0 ignored
+    (22.16 s); main unittests 779 passed, 0 failed, 0 ignored (16.73 s); offline; 11 new tests
+    (session announce input, provider gate/cooldown/privacy, pipeline recording fixture, effective
+    bound port, manager announce/trust/startup-gate coverage).
+  - `/tmp/arca-tools/bin/cargo-deny --locked check` → success (exit 0; `advisories ok, bans ok,
+    licenses ok, sources ok`; no dependency change).
+  - Session note: `sessions/SESSION-006.md`.

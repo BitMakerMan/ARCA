@@ -596,9 +596,12 @@ The compatible routes and their exact behavior are documented in
   action; no listener or discovery traffic starts otherwise. The launch gate
   stays closed under the default `trust.mode = "local_only"` (wide mode and
   public DNS-seed/DHT discovery are rejected; static/private peers are the
-  pilot path). Sharing has process-wide connection/rate bounds and counts-only
-  discovery metrics on the admin plane. Sharing with untrusted peers is not
-  supported until the Trust layer in [RELEASE.md](RELEASE.md) is complete.
+  pilot path). Sharing has process-wide connection/rate bounds, counts-only
+  discovery metrics on the admin plane, and session-gated DHT announce (seed
+  sessions only, trusted/verified items, explicit `wide` + `strict`, effective
+  listener port, bounded cooldown); the seed operator readiness contract is
+  documented without shipping a seed server. Sharing with untrusted peers is
+  not supported until the Trust layer in [RELEASE.md](RELEASE.md) is complete.
 
 ## Build from source
 

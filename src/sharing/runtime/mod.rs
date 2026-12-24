@@ -14,7 +14,10 @@ pub use global::{
 pub use limits::RuntimeLimits;
 pub use orchestrator::{SessionHandle, SessionOutcome, SharingRuntime};
 pub use policy::{PolicyDecision, PolicyDenial, ShareMode, SharingPolicy};
-pub use provider::{CombinedEndpoints, EndpointSource, LiveEndpoints, StaticEndpoints};
+pub use provider::{
+    AnnounceDecision, AnnounceRefusal, CombinedEndpoints, EndpointSource, LiveEndpoints,
+    SessionAnnounce, StaticEndpoints,
+};
 pub use stats::{RuntimeStats, RuntimeStatsSnapshot, SessionProgress, SessionProgressSnapshot};
 
 use crate::archive::Lock;

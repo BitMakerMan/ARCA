@@ -28,6 +28,7 @@ default_port = 6881
 [sharing.discovery.dht]
 enabled = true
 bootstrap = ["router.bittorrent.com:6881"]
+announce_interval_secs = 900        # 60..86400; min time between announces per seed session
 
 [sharing.discovery.pex]
 enabled = true
@@ -42,20 +43,33 @@ max_peers = 256
 - A/AAAA answers use `default_port`. TXT answers use the `v1` grammar
   (`endpoint=host:port`) or a bare whitespace/comma-separated list.
 - `mode = "lan"` is the default. `wide` is an explicit opt-in for wider
-  announcing and network exposure.
+  announcing and network exposure; it requires `trust.mode = "strict"`.
+- `announce_interval_secs` bounds how often one seed session may announce to
+  the DHT. It defaults to `900` and is clamped to `60..=86400` at load. The
+  60 s discovery refresh still looks up peers, but it cannot re-announce until
+  the cooldown elapses.
 - Changing these values requires a restart.
 
-## Seed-server contract
+## Seed operator readiness contract
 
-Arca does not ship a seed server. If you operate one, the client only requires
-this data contract (see the peer-discovery spec, target architecture §12):
+Arca does not ship, host, crawl or operate a seed server. It adds no seed-server
+or crawler code here. Producing a production seed server, crawler, liveness
+automation and hosting runbook remains a separate future spec (peer-discovery
+D20); this section only states the contract an operator must satisfy if they
+run a seed, and the client-side contract is validated by the offline loopback
+authoritative-DNS fixture in the test suite.
 
-- The seed name is served by an authoritative DNS server that the configured
-  `server` resolver can reach. The client asks for the configured `host` only;
-  it sends no swarm key, credentials, tokens or other secret.
-- `A` and `AAAA` records point at live endpoints. They carry no port, so the
-  client applies `default_port`.
-- `TXT` records use the line-oriented `v1` grammar, or a bare
+An operator readiness runbook:
+
+- **Authoritative DNS.** Serve the seed name from an authoritative DNS server
+  reachable through the client's configured `sharing.discovery.dns_seed.server`
+  (or the system resolver when `server` is empty). The client queries only the
+  configured `host`; it sends no swarm key, item id, credentials, tokens or
+  other secret.
+- **Records.** Publish `A` and/or `AAAA` records pointing at live endpoints;
+  address records carry no port, so the client applies
+  `sharing.discovery.dns_seed.default_port` (default `6881`). Publish `TXT`
+  records with the line-oriented `v1` grammar, or a bare
   whitespace/comma-separated list:
 
   ```text
@@ -66,18 +80,78 @@ this data contract (see the peer-discovery spec, target architecture §12):
 
   Unknown keys are ignored. Bare lists such as
   `203.0.113.10 203.0.113.11:7000` are accepted for simple seeds.
-- Publish low TTLs and rotate answers so dead nodes age out quickly. The client
-  refreshes no earlier than `max(TTL, refresh_secs)`, so a low TTL does not make
-  it hammer the server.
-- Do not keep returning known-dead endpoints indefinitely. Maintain the list by
-  crawling, health checks or volunteer reports; the mechanism is the operator's
-  choice.
-- A seed is a public entry point. DNS already reveals which name a client asked
-  for; do not add logging or payloads that expose more than that.
+- **TTL and rotation.** Publish low TTLs and rotate answers so dead nodes age
+  out quickly. The client refreshes no earlier than `max(TTL, refresh_secs)`,
+  so a low TTL does not make it hammer the server.
+- **Liveness removal.** Do not keep returning known-dead endpoints
+  indefinitely. Maintain the list with crawling, health checks or volunteer
+  reports; the mechanism is the operator's choice.
+- **Global vs private scope.** A global seed is a public bootstrap hint and
+  lists only endpoints intended for wide/public discovery. A private seed for
+  a LAN or closed community should be authoritative only on an internal
+  resolver/LAN (for example a private/VPN DNS view) and must not be published
+  as a public global answer. The private LAN/closed-community seed is the
+  pilot path; wide mode is a separate explicit opt-in that also requires
+  `trust.mode = "strict"` and the exposure contract in
+  [SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract).
+- **No extra leakage.** DNS already reveals which seed name a client asked
+  for; do not log or return more than that. Do not put tokens, credentials,
+  private keys, swarm keys, item ids or per-client payloads in the hostname,
+  resolver config or TXT records. A seed is a public entry point and every
+  answer is treated as untrusted hint data; piece hashes and publisher
+  signatures remain the integrity/trust roots.
+- **Client configuration.** For a private LAN seed pilot, configure an explicit
+  trust mode and keep DHT/reachability off unless needed:
 
-A production seed server, hosting runbook and crawler are a separate future spec
-(D20); the client-side contract is validated against an offline loopback fixture
-in the test suite.
+  ```toml
+  [sharing]
+  enabled = true
+  mode = "lan"
+  peers = ["192.0.2.10:6881"]   # static fallback / explicit pilot peer
+
+  [sharing.discovery.dns_seed]
+  enabled = true
+  server = "192.0.2.53:53"      # private authoritative resolver
+  host = "seed.internal.example"
+  record = "auto"
+  refresh_secs = 300
+  max_endpoints = 64
+  default_port = 6881
+
+  [sharing.discovery.dht]
+  enabled = false
+
+  [sharing.discovery.pex]
+  enabled = true
+
+  [sharing.reachability]
+  enabled = false
+
+  [trust]
+  mode = "lan_trusted"
+  ```
+
+  For an explicit wide pilot, use `mode = "wide"` with `trust.mode = "strict"`,
+  enable the DNS seed and DHT with bounded `announce_interval_secs`, and apply
+  the reverse-proxy/firewall contract. Wide mode remains experimental until the
+  release-gate evidence is recorded; configuration support is not a release
+  claim. Operators then opt items in and start sessions with the normal client
+  commands:
+
+  ```console
+  arcad share on
+  arcad share enable demo --mode seed
+  arcad share start --id demo
+  ```
+- **Failure fallback.** A dead resolver, empty seed answer or malformed record
+  is logged and dropped. The DHT stage falls back to static
+  `sharing.discovery.dht.bootstrap` nodes when the seed yields nothing, and an
+  empty peer set is a valid degraded outcome. Explicit `sharing.peers` static
+  peers are always returned first so an operator can bootstrap even when live
+  discovery is unavailable. PEX only runs after the first connected peer
+  completes the extension handshake and advertises `ut_pex`; it cannot
+  cold-start discovery. No bootstrap failure blocks startup or the public
+  plane.
 
 ## Sources and ordering
 
@@ -99,6 +173,38 @@ capped before it enters one in-memory peer set.
 The total lookup budget is about 30 seconds, shared by all stages. Each stage
 also has its own timeout. A stalled source cannot keep the lookup alive past the
 deadline.
+
+## DHT announce
+
+Live discovery in an explicit session uses a session-aware announce input
+instead of lookup-only mode. An announce is passed to the DHT only when every
+gate allows it:
+
+- **Seed session only.** `share enable --mode seed` (or `--mode auto` with a
+  complete item) may announce; download-only sessions never advertise.
+- **Trust/verification.** Only an item with an allowed, verified trust decision
+  (trusted publisher key and matching content root) may announce. Unsigned,
+  unknown/untrusted, unverified, quarantined, revoked and trust-denied items
+  never announce, and a denied start creates no session.
+- **Explicit wide mode.** `sharing.mode = "wide"` with
+  `trust.mode = "strict"` is required. `mode = "lan"` never announces to the
+  public DHT, and the launch gate rejects wide mode without strict trust.
+- **Effective listener port.** The port comes from the actual bound listener,
+  not the configured string. An empty `sharing.listen`, a `None` listener or a
+  port of `0` never announces; an ephemeral `:0` bind uses the resolved bound
+  port.
+- **Inert paths.** Startup, metadata-only lookups and download-only sessions
+  never announce.
+- **Cooldown.** `announce_interval_secs` (default `900`, clamped `60..=86400`)
+  limits announces per seed session. The first allowed attempt consumes the
+  cooldown before the network result is known, so failures and denials cannot
+  hot-loop on every 60 s discovery refresh.
+
+Announce decisions are counted as `announce_allowed`/`announce_refused` (also in
+the admin metrics) and logged only with static outcome/reason labels
+(`not_seed`, `not_verified`, `mode_not_wide`, `no_listener_port`, `cooldown`,
+`all_gates`). Logs and counters carry no peer addresses, item ids, swarm keys,
+info hashes, file names or secrets.
 
 ## Read the counters
 
@@ -171,9 +277,9 @@ Discovery treats every source as best-effort and untrusted:
 - No credentials or tokens are sent to seeds, DHT nodes or PEX peers.
 - Seed answers are hints only, never trusted; piece hashes remain the integrity
   root.
-- In this cut the live provider uses lookup-only discovery (`AnnounceInput::lookup()`);
-  no DHT announce is wired. The announce counters remain counts-only and will
-  be exercised when announce wiring lands in a later session.
+- Announce is wired only through the session-aware gates above; `mode = "lan"`,
+  download-only sessions, startup and metadata lookups stay lookup-only. The
+  announce counters and debug decision logs are counts-only.
 - `mode = "wide"` broadens the network scope, requires explicit
   `trust.mode = "strict"`, and requires the reverse-proxy/firewall contract
   documented in [SHARING.md](SHARING.md#exposure-and-reverse-proxyfirewall-contract)

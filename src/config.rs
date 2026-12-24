@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -356,6 +357,10 @@ impl Default for DnsSeedConfig {
     }
 }
 
+pub const DHT_ANNOUNCE_INTERVAL_MIN_SECS: u64 = 60;
+pub const DHT_ANNOUNCE_INTERVAL_MAX_SECS: u64 = 86_400;
+pub const DHT_ANNOUNCE_INTERVAL_DEFAULT_SECS: u64 = 900;
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct DhtConfig {
@@ -363,6 +368,10 @@ pub struct DhtConfig {
     pub enabled: bool,
     #[serde(default = "default_dht_bootstrap")]
     pub bootstrap: Vec<String>,
+    /// Minimum interval between DHT announces for one seed session. The
+    /// discovery refresh (default 60 s) does not re-announce on every pass.
+    #[serde(default = "default_dht_announce_interval_secs")]
+    pub announce_interval_secs: u64,
 }
 
 impl Default for DhtConfig {
@@ -370,8 +379,22 @@ impl Default for DhtConfig {
         Self {
             enabled: true,
             bootstrap: default_dht_bootstrap(),
+            announce_interval_secs: default_dht_announce_interval_secs(),
         }
     }
+}
+
+impl DhtConfig {
+    pub fn announce_interval(&self) -> Duration {
+        Duration::from_secs(self.announce_interval_secs.clamp(
+            DHT_ANNOUNCE_INTERVAL_MIN_SECS,
+            DHT_ANNOUNCE_INTERVAL_MAX_SECS,
+        ))
+    }
+}
+
+fn default_dht_announce_interval_secs() -> u64 {
+    DHT_ANNOUNCE_INTERVAL_DEFAULT_SECS
 }
 
 #[allow(dead_code)]
@@ -825,6 +848,11 @@ impl Config {
             anyhow::bail!("sharing.discovery.dns_seed.default_port must be non-zero");
         }
         seed.max_endpoints = seed.max_endpoints.clamp(1, 4096);
+        sharing.discovery.dht.announce_interval_secs =
+            sharing.discovery.dht.announce_interval_secs.clamp(
+                DHT_ANNOUNCE_INTERVAL_MIN_SECS,
+                DHT_ANNOUNCE_INTERVAL_MAX_SECS,
+            );
         sharing.discovery.pex.max_peers = sharing.discovery.pex.max_peers.clamp(1, 4096);
 
         crate::sharing::transport::Protocol::parse(sharing.protocol.trim())?;
@@ -948,6 +976,11 @@ mod tests {
         assert_eq!(
             cfg.sharing.discovery.dht.bootstrap[0],
             "router.bittorrent.com:6881"
+        );
+        assert_eq!(cfg.sharing.discovery.dht.announce_interval_secs, 900);
+        assert_eq!(
+            cfg.sharing.discovery.dht.announce_interval(),
+            Duration::from_secs(900)
         );
         assert!(cfg.sharing.discovery.pex.enabled);
         assert_eq!(cfg.sharing.discovery.pex.max_peers, 256);
@@ -1234,6 +1267,29 @@ max_peers = 99999
         .unwrap();
         assert_eq!(cfg.sharing.discovery.dns_seed.max_endpoints, 1);
         assert_eq!(cfg.sharing.discovery.pex.max_peers, 4096);
+
+        let cfg = load(
+            r#"
+[sharing.discovery.dht]
+announce_interval_secs = 0
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.sharing.discovery.dht.announce_interval_secs,
+            DHT_ANNOUNCE_INTERVAL_MIN_SECS
+        );
+        let cfg = load(
+            r#"
+[sharing.discovery.dht]
+announce_interval_secs = 9999999
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.sharing.discovery.dht.announce_interval_secs,
+            DHT_ANNOUNCE_INTERVAL_MAX_SECS
+        );
 
         let err = load(
             r#"

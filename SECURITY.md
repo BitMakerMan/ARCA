@@ -96,7 +96,12 @@ Arca is designed for a trusted local network and a single administrator.
   need them. Do not share with untrusted peers until the Trust release gates
   pass. Discovery counts are exposed counts-only through the admin plane
   (status JSON and OpenMetrics) with fixed labels, a 100-series cap and no
-  peer addresses, item ids, info hashes or secrets.
+  peer addresses, item ids, info hashes or secrets. Live DHT announce is
+  restricted to seed sessions for trusted/verified items in explicit
+  `wide` + `strict` mode with a real bound listener port and a bounded
+  `announce_interval_secs` cooldown; `lan`, download-only sessions, startup,
+  metadata lookups, unsigned/untrusted/quarantined items and missing/zero ports
+  never announce, and announce logs/counters carry only static reason labels.
 - **Trust policy and key lifecycle.** The additive `[trust]` section with
   default `mode = "local_only"` preserves legacy local/static pilot behavior
   while blocking wide/public discovery and rejecting `sharing.mode = "wide"`

@@ -8,7 +8,7 @@ versioning.
 > binaries are no longer distributed. 0.7.0 is currently the only published
 > release.
 
-## Unreleased — trust-layer hardening (Sessions 001–005)
+## Unreleased — trust-layer hardening (Sessions 001–006)
 
 ### Security
 
@@ -34,6 +34,21 @@ versioning.
 
 ### Added
 
+- **Session-gated DHT announce**: live discovery now passes a session-aware
+  announce input instead of lookup-only mode. Only seed sessions with an
+  allowed verified trust decision, explicit `sharing.mode = "wide"` plus
+  `trust.mode = "strict"`, and an effective bound listener port announce;
+  download-only sessions, startup, metadata lookups, `lan`, missing/zero ports
+  and unsigned/untrusted/unverified/quarantined/trust-denied items never
+  announce. Additive `sharing.discovery.dht.announce_interval_secs` (default
+  `900`, clamped `60..=86400`) bounds announce frequency; decisions are counted
+  and debug-logged with static reason labels only.
+- **Seed operator readiness contract**: documented the authoritative-DNS
+  `A`/`AAAA`/TXT `v1`, TTL/rotation, liveness, global/private scope, privacy,
+  client configuration, failure fallback and PEX ordering contract for seed
+  operators in `docs/DISCOVERY.md`/`docs/SHARING.md`. No seed server, crawler
+  or hosting implementation was added; production seed work remains a separate
+  future spec.
 - **Counts-only discovery observability**: admin sharing status JSON now exposes
   the shared cumulative `discovery` snapshot and `global_limits`;
   `GET /api/admin/sharing/metrics` grew from 12 to 26 fixed, whitelisted

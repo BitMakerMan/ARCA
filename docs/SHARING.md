@@ -34,6 +34,7 @@ enabled = false                # set a host if you enable the DNS seed
 
 [sharing.discovery.dht]
 enabled = false
+# announce_interval_secs = 900   # 60..86400; min interval between DHT announces
 
 [sharing.discovery.pex]
 enabled = false
@@ -98,8 +99,44 @@ sharing boundaries:
   (`sharing.enabled`, an explicit `lan_trusted`/`strict` trust mode and the
   persisted master switch); nothing auto-starts. Static/private LAN and
   `lan_trusted` remain the staged pilot, while wide/strict opening still depends
-  on the later announce/seed and release-gate evidence. This configuration
-  enforcement is not a claim that those later gates have passed.
+  on the final release-gate evidence. This configuration enforcement is not a
+  claim that those final gates have passed.
+
+### DHT announce and seed operator readiness
+
+The live provider now uses a session-aware announce input and can announce to
+the DHT only when every gate allows it:
+
+- the session is a **seed** session (download-only sessions, metadata lookups
+  and startup never announce);
+- the item has an allowed, **verified** trust decision (unsigned, untrusted,
+  unverified, quarantined, revoked and trust-denied items never announce);
+- the configuration is explicit **`sharing.mode = "wide"`** with
+  **`trust.mode = "strict"`** (`mode = "lan"` never announces to the public DHT,
+  and the launch gate still rejects wide without strict);
+- the **effective listener port** comes from the actual bound listener, and an
+  empty listener, `None` listener or port `0` never announces.
+
+Announce frequency is bounded by additive
+`sharing.discovery.dht.announce_interval_secs` (default `900`, clamped
+`60..=86400`; set on a seed session). The cooldown is consumed before the
+network result, so failures and denials do not hot-loop on the 60 s discovery
+refresh. Announce decisions are counted in `announce_allowed`/`announce_refused`
+and logged only with static outcome/reason labels; no peer addresses, item ids,
+swarm keys, hashes or secrets are logged.
+
+The seed side is a contract, not an implementation in this tree. A production
+seed server, crawler, liveness automation and hosting runbook remain a separate
+future spec (`specs/peer-discovery` D20), and no seed-server or crawler code is
+added here. Operators who run a seed must provide authoritative DNS with
+`A`/`AAAA`/TXT `v1`, low-TTL refresh rotation, liveness removal, a clear
+global-vs-private scope, and no swarm-key/credential/token/extra leakage. The
+private LAN/closed-community seed is the pilot path; wide mode is an explicit
+opt-in with the exposure contract below. A seed is only a bootstrap hint:
+failures fall back to static `sharing.peers`, then `dht.bootstrap`, then an
+empty peer set, and PEX runs only after the first extension-capable connection.
+See [DISCOVERY.md](DISCOVERY.md#seed-operator-readiness-contract) for the full
+operator readiness contract and client configuration examples.
 
 Policy outcomes use structured reasons (`unsigned`, `unknown_key`,
 `revoked_key`, `retired_key`, `signature_mismatch`, `content_mismatch`,
