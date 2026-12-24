@@ -33,6 +33,12 @@ def main(base):
         [
             ("a.bin", b"ARCA-INTEROP-A\n" * 9000),
             ("b.txt", b"hello from arca interop\n"),
+            # Wide-mode sharing requires archived documentation, not only a
+            # licence declaration in the archive manifest.
+            (
+                "README.md",
+                b"# Arca interop fixture\n\nSynthetic item for the interoperability matrix. MIT licensed.\n",
+            ),
         ]
     )
     stream = b"".join(data for _, data in files)
