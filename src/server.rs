@@ -1334,6 +1334,18 @@ mod security_tests {
     }
 
     #[test]
+    fn single_item_status_is_singular_in_italian() {
+        assert_eq!(
+            INDEX_JS
+                .matches("(ready ? \"Completed\" : \"planned\")")
+                .count(),
+            2
+        );
+        assert!(INDEX_I18N.contains("\"Completed\": \"Completato\""));
+        assert!(INDEX_I18N.contains("\"Complete\": \"Completi\""));
+    }
+
+    #[test]
     fn workflow_actions_are_pinned_to_full_commit_shas() {
         const WORKFLOWS: &[(&str, &str)] = &[
             ("ci.yml", include_str!("../.github/workflows/ci.yml")),
