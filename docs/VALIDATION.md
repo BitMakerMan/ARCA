@@ -10,6 +10,66 @@ a claim can be checked. The release gates themselves are in
 > binaries are no longer distributed. Commands and results remain as evidence.
 > References to old tags below are historical and those tags no longer exist.
 
+## 0.7.1 — 2026-12-24
+
+- **Code:** `main` `b3b3b69`, tagged `v0.7.1` (`d2273ee` -> `b3b3b69`),
+  [release 496219966](https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1).
+- **CI:** [CI run 51602185028](https://github.com/arca-localhub/ARCA/actions/runs/51602185028)
+  and [Release run 51602232947](https://github.com/arca-localhub/ARCA/actions/runs/51602232947)
+  completed with conclusion `success` on `b3b3b69`.
+- **Release assets:** all 9 assets are present on the public release; the four
+  archives match `SHA256SUMS` (Windows x86_64, Linux x86_64, Linux aarch64 and
+  the installer bundle) and each sidecar matches its archive. The executable is
+  not code-signed. `releases/latest` redirects to `v0.7.1`.
+- **Clean Windows install:** downloaded the Windows zip and `.sha256` sidecar,
+  checked SHA-256 `102121996b4bf160a2bc6ddfe27ec85e092dd848dd6a3c79b118d1eb1e4275e2`,
+  extracted `arcad.exe`, and ran `arcad.exe --version` -> `arcad 0.7.1`. First
+  start created `config\arca.toml`, `config\state\` and an empty `archivio\`;
+  `/health` returned version `0.7.1`. Because port 8080 was already in use, the
+  launcher selected `127.0.0.1:8081` and printed it.
+- **First download and UI:** added `hf-internal-testing/tiny-random-bert` through
+  **Download > Review & add > Add & download**. The job finished `done`, the
+  item had 7 files and 539,539 bytes, and the Italian catalog showed
+  **COMPLETATO** after reload.
+- **Ollama runner:** archived `smollm-135m` (`ollama://library/smollm:135m`,
+  91,740,268 bytes, five blobs). `arcad runner pull arca://smollm-135m` verified
+  every blob, wrote the manifest last and exited 0; an isolated Ollama daemon
+  using that store then ran `arca/smollm-135m:135m` and generated a response.
+  The same pull with `--token` succeeded against a token-protected instance; a
+  wrong token returned `HTTP 401` before any file was written.
+- **Ollama OCI pull:** with Ollama 0.40.25 and an isolated `OLLAMA_MODELS`
+  directory, `ollama pull --insecure 127.0.0.1:8081/arca/smollm-135m:135m`
+  verified every digest and wrote the model; `ollama list` showed it at 91 MB.
+  This was an instance **without** a runner token, because Ollama 0.40.25 has no
+  documented static-token option.
+- **LAN and tokens:** a clean 0.7.1 instance used `bind = "0.0.0.0:18080"` with
+  separate runner and admin tokens. `/health` was public; `/api/catalog`
+  returned `401` without the runner token and `200` with it; `/api/admin/status`
+  returned `401` with only the admin token or only the runner token, and `200`
+  with both. In the browser the public token gate and the admin login worked
+  from the LAN address. This was a same-host request through `192.168.1.29`;
+  there was no second physical PC. The firewall inbound path was not exercised:
+  the network profile on the test machine was **Public** and the shell was not
+  elevated.
+- **Linux installer:** the 0.7.1 installer bundle was exercised in a clean
+  Ubuntu 22.04 environment with and without `ARCA_VERSION`; both runs installed
+  `arcad 0.7.1`. The 0.7.1 update check then returned `latest=0.7.1`,
+  `available=false`, `error=null`.
+- **Update check:** the running 0.7.1 instance returned `current=0.7.1`,
+  `latest=0.7.1`, `available=false`, `error=null`, with
+  `https://github.com/arca-localhub/ARCA/releases/tag/v0.7.1` as the release URL.
+- **Public site:** the seven published files matched their local SHA-256 hashes,
+  both Rizzo AI Academy links returned HTTP 200, all external links on the page
+  returned HTTP 200, and the internal anchors resolved. The language switch
+  worked in English and Italian.
+
+**Not verified for 0.7.1:** a physical Raspberry Pi, a 10 TB disk, power-loss and
+restore drills, the 72-hour soak, a second physical PC through the Windows
+firewall, the SmartScreen dialog itself (the download was made with PowerShell
+and the executable was launched by `Start-Process`), Firefox and Safari, social
+crawlers, and code-signing. These remain open gates; see
+[RELEASE.md](../RELEASE.md).
+
 ## 0.7.0 — 2026-12-24
 
 - **Code:** `release/0.7.0`, crate version `0.7.0`
