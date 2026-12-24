@@ -120,8 +120,9 @@ Linux, a volume root can be written as `root = "/srv/arca/archivio"`.
 | `refresh_secs` | integer | `30` | Index refresh interval in seconds. `0` disables periodic refresh. |
 | `cache` | path | `arca-index.json` | Index snapshot written by `serve` at startup and by `index`. Relative paths are resolved from the configuration directory. |
 
-The public UI and `/health` remain reachable without the runner token. Every
-other public route requires the token when it is enabled. See
+The public UI, `/health`, `GET /v2` and `GET /v2/` remain reachable without the
+runner token. Every other public route, including OCI manifests and blobs,
+requires the token when it is enabled. See
 [API.md](API.md#authentication).
 
 The launcher can try subsequent ports when the configured port is busy. An

@@ -590,7 +590,7 @@ Rules:
 - support `--dry-run`, `--verify`, `--pin` and a JSON output mode;
 - do not require the `ollama` binary; only write its store format.
 
-### Optional OCI endpoint
+### Optional OCI endpoint (implemented 2026-12-24)
 
 After the runner client works and a version matrix is tested, Arca can expose:
 
@@ -603,11 +603,30 @@ HEAD ...
 Then a recent Ollama may use:
 
 ```text
+ollama pull --insecure arca.local:8080/arca/<model>:<tag>
 ollama run arca.local:8080/arca/<model>:<tag>
 ```
 
 This is optional because custom/private registry support varies by Ollama
 version and TLS configuration. It must not become the only path.
+
+Implementation notes:
+
+- the repository is `arca/<item>`; `<item>` and the upstream path stored in the
+  lock (for example `library/<model>`) are also accepted;
+- only the current release is served; tags must resolve to it and digest
+  requests must match it exactly;
+- the manifest is the exact locked byte sequence, with the original media type
+  and digest;
+- only config and layer digests named by that manifest are served, and each must
+  match a lock entry by SHA-256 and size;
+- `GET /v2/` is anonymous; manifests and blobs keep the public runner token;
+- there is no push, delete, mount or catalog endpoint.
+- Ollama 0.40.25 has no documented static-token support, so token-protected
+  instances use the runner client or a reverse proxy. Plain HTTP requires
+  `--insecure`.
+
+The full client-facing contract is in [`docs/OCI.md`](../../docs/OCI.md).
 
 ## 10. Catalog and UX
 

@@ -61,6 +61,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/files/{id}/{*path}", get(serve_file))
         .route("/zip/{id}", get(download_zip))
+        .route("/v2", get(oci_version))
+        .route("/v2/", get(oci_version))
+        .route("/v2/{*rest}", get(oci_get))
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .layer(
@@ -207,7 +210,10 @@ async fn auth(
         }
     }
 
-    if path == "/" || path == "/health" {
+    // Registry version discovery is anonymous by design, like the OCI
+    // specification's `/v2/` endpoint. Manifests and blobs keep the normal
+    // token check.
+    if path == "/" || path == "/health" || path == "/v2" || path == "/v2/" {
         return next.run(req).await;
     }
     if state.token.is_empty() {
@@ -324,6 +330,19 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "admin_enabled": state.config.admin_enabled(),
         "hf_compatible": true,
     }))
+}
+
+async fn oci_version() -> Response {
+    crate::oci::version_response()
+}
+
+async fn oci_get(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    req: Request,
+) -> Response {
+    let index = state.index.read().await.clone();
+    crate::oci::handle(&state.config, &index, &rest, req).await
 }
 
 #[derive(Debug, Default, Deserialize)]

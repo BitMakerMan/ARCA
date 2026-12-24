@@ -11,7 +11,7 @@ manifest entries, and locks. The public API has no write endpoints.
 
 | Plane | Credential | When it is required |
 |---|---|---|
-| Public | `Authorization: Bearer <token>` or `?token=<token>` | When the runner token is enabled (`server.token` or `ARCA_TOKEN`). `GET /` and `GET /health` stay open. |
+| Public | `Authorization: Bearer <token>` or `?token=<token>` | When the runner token is enabled (`server.token` or `ARCA_TOKEN`). `GET /`, `GET /health`, `GET /v2` and `GET /v2/` stay open. |
 | Admin | `X-Arca-Admin: <admin-token>` | When the admin token is enabled (`admin.token` or `ARCA_ADMIN_TOKEN`). Without it, admin is loopback-only. |
 | Hugging Face clients | The public token as `HF_TOKEN` | When the public token is enabled. |
 
@@ -61,6 +61,9 @@ baseline security headers; archived files are served under a CSP sandbox.
 | `GET` | `/api/docs/{id}` | Published documentation for an item; optional `?lang=en|it`. |
 | `GET` | `/files/{id}/{path}` | Download a file from a complete item. |
 | `GET` | `/zip/{id}` | ZIP export of a complete `git` item. |
+| `GET` | `/v2/` | OCI registry version discovery; always open. |
+| `GET`, `HEAD` | `/v2/{repository}/manifests/{tag-or-digest}` | Current Ollama bundle manifest. |
+| `GET`, `HEAD` | `/v2/{repository}/blobs/{digest}` | Manifest-referenced config or layer, with `Range`. |
 
 ### GET /health
 
@@ -231,6 +234,17 @@ serve the cache, and a new commit replaces it. The response uses
 ```powershell
 curl.exe -OJ "http://127.0.0.1:8080/zip/llama.cpp"
 ```
+
+## OCI registry compatibility
+
+Complete Ollama bundles are also exposed through a read-only OCI `/v2` surface.
+Manifests are served byte for byte from the lock, blobs are limited to the config
+and layers named by that manifest, and only the current release is visible.
+`GET /v2/` is anonymous; manifests and blobs use the public token when it is
+enabled. Stock Ollama 0.40.25 can pull from an unauthenticated Arca with
+`ollama pull --insecure <host>/arca/<item>:<tag>`, but has no documented static
+token option. The routes, headers, error envelope and limitations are documented
+in [OCI.md](OCI.md).
 
 ## Hugging Face compatibility
 

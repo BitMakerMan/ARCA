@@ -16,6 +16,7 @@ mod init;
 mod jobs;
 mod llm;
 mod metainfo;
+mod oci;
 mod ollama;
 mod planning;
 mod release;

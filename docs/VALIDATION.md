@@ -99,12 +99,83 @@ Results:
   the model from the pulled blob and reported the same name.
 
 Not covered: historical releases (the public API exposes only the current
-release), `ollama pull` against an OCI `/v2` endpoint (not implemented),
-per-runner tokens and a Linux runner. A server that ignores `Range`, a corrupted
-part and a complete part committed without a request are covered by unit tests,
-not by a live run.
+release), per-runner tokens and a Linux runner. A server that ignores `Range`, a
+corrupted part and a complete part committed without a request are covered by
+unit tests, not by a live run. The OCI `/v2` path is covered in the next section.
 
-## End-to-end QA run 0.6.x — 2026-12-21
+## OCI `/v2` pull (2026-12-24)
+
+Live test of the read-only OCI endpoint with a real Ollama client. The Arca
+instance was isolated from the production server, which was not restarted or
+modified.
+
+- **Code:** branch `feat/oci-v2` on top of `feat/runner-pull`
+- **Environment:** Windows 11 x86_64, Rust 1.100.1, Ollama 0.40.25, debug build
+- **Item:** `qwen2.5-coder`, release
+  `sha256:d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668`,
+  857-byte manifest, five blobs, 986,062,946 bytes in total
+- **Isolation:** Arca on `127.0.0.1:18080` with configuration, cache and state
+  under `%TEMP%\arca-oci`; the volume pointed at `D:\ARCA_SERVER\archivio` with
+  `read_only = true`. Ollama used `127.0.0.1:11435` and
+  `%TEMP%\arca-oci\ollama-models`; the default store and port were untouched.
+  Production Arca on `127.0.0.1:8080` stayed as it was.
+
+Commands:
+
+```powershell
+cargo build --locked
+.\target\debug\arcad.exe --config $env:TEMP\arca-oci\arca.toml serve
+
+$env:OLLAMA_HOST = "127.0.0.1:11435"
+$env:OLLAMA_MODELS = "$env:TEMP\arca-oci\ollama-models"
+ollama serve
+
+ollama pull --insecure 127.0.0.1:18080/arca/qwen2.5-coder:1.5b
+ollama list
+```
+
+Results:
+
+- `GET /v2/` returned `200` with
+  `Docker-Distribution-API-Version: registry/2.0`. The manifest route returned
+  the archived 857 bytes with `Content-Type:
+  application/vnd.docker.distribution.manifest.v2+json` and
+  `Docker-Content-Digest: sha256:d7372fd8...`.
+- `ollama pull` discovered each blob, requested the 986,048,576-byte model layer
+  in ten parallel 100 MB `Range` requests, verified the SHA-256 of every layer,
+  printed `verifying sha256 digest`, wrote the manifest and reported `success`.
+- `ollama list` showed
+  `127.0.0.1:18080/arca/qwen2.5-coder:1.5b` (986 MB). The isolated blob store
+  contained six files totalling 986,062,946 bytes.
+- `POST /api/generate` with a fixed prompt returned `ARCA OCI OK` and
+  `done=true`.
+- **After Arca stopped:** `curl http://127.0.0.1:18080/v2/` failed to connect.
+  The Ollama daemon was stopped and restarted with the same isolated store and
+  no Arca process; `POST /api/generate` returned `ARCA OFFLINE OK` with
+  `done=true`. The `llama-server` log showed the `--offline` launch flag. The
+  host kept its internet connection because this test session depends on it, so
+  the check proves independence from Arca, not a physically disconnected
+  machine; no air-gap claim is made.
+- **Token enforcement:** with `server.token = "oci-test-token"` on port 18081,
+  `/v2/` returned `200` anonymously, the manifest returned `401` without a
+  token, `200` with `Authorization: Bearer`, and `200` with `?token=`. A blob
+  `HEAD` with the query token returned `200`, `POST` to a manifest returned
+  `405`, and an unknown repository returned `404`.
+- **Local gates:** `cargo fmt --all -- --check`, `cargo clippy --locked
+  --all-targets -- -D warnings`, `cargo test --locked --all-targets`
+  (658 passed in the library and binary suites), `node --check
+  src/web/app.js` and `node --check src/web/i18n.js` passed. Seven new tests
+  cover route parsing, repository forms, current-release-only resolution,
+  exact manifest bytes, blob allowlisting, traversal rejection and Range
+  responses.
+
+Not covered: a physically disconnected host, HTTPS/TLS, a reverse proxy, a
+stock Ollama client sending the static runner token, historical releases,
+manifest lists and multi-platform indexes, Docker or other OCI clients,
+tensor-layer models that use Ollama's transfer downloader, and Linux or macOS
+clients.
+
+## End-to-end QA run 0.6.x - 2026-12-21
 
 Real end-to-end run on the 0.6.0 line, on the release binary, with isolated
 configuration, state and archives. No tag or asset was produced from that
