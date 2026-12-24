@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arca, the local AI hub</title>
+<meta name="claude:search" content="Bilingual English and Italian website for Arca, an open source local hub that stores and serves AI models, datasets, software and papers on a private network. Explains how it works, compatibility, licence-aware sharing, status and installation. Illustrated with a cutaway ark on the sea; includes a download savings calculator.">
+<meta name="description" content="Arca is an open source hub that keeps selected AI models, datasets and software on your own network. One executable, verified files, Hugging Face compatible.">
+<meta name="author" content="Craicek">
+<link rel="canonical" href="https://bitmakerman.github.io/ARCA/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Arca, the local hub for AI models">
+<meta property="og:description" content="Download once, verify, and serve your chosen models, datasets and software across your own network.">
+<meta property="og:image" content="https://bitmakerman.github.io/ARCA/anteprima.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23053238'/%3E%3Cpath d='M17 47V31a15 15 0 0 1 30 0v16h-7V31a8 8 0 0 0-16 0v16z' fill='%232dd4bf'/%3E%3Ccircle cx='32' cy='40' r='3.4' fill='%23fff'/%3E%3C/svg%3E">
+<script>{let l;try{l=localStorage.getItem('arca-lang')}catch{}document.documentElement.lang=l||(/^it/i.test(navigator.language)?'it':'en')}</script>
+<style>
+@font-face{font-family:"Arca Sans";src:url(arca-sans.woff) format("woff");font-weight:400 800;font-stretch:75% 100%;font-display:swap}
+:root{color-scheme:light;--sky:#c9f0e6;--ink:#04262b;--sea:#053f47;--deep:#032a31;--red:#d63a26;--teal:#2dd4bf;--white:#fff;--foam:#e9faf6}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+html[lang=en] [lang=it],html[lang=it] [lang=en]{display:none!important}
+body{margin:0;background:var(--white);color:var(--ink);font:17px/1.6 "Arca Sans",Roboto,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.w{width:min(1200px,100% - 40px);margin-inline:auto}
+section{padding-block:clamp(56px,8vw,112px)}
+h1,h2{font-weight:800;font-stretch:75%;line-height:1.02;letter-spacing:-.01em;margin:0;text-wrap:balance}
+h1{font-size:clamp(42px,6.4vw,84px)}h2{font-size:clamp(34px,4.6vw,58px)}
+h3{font-size:22px;line-height:1.2;margin:0 0 8px;font-weight:700;font-stretch:85%}
+p{margin:0 0 16px;max-width:66ch}.lead{font-size:19px;margin-top:18px}
+a{color:inherit;text-underline-offset:3px}:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+.dark{background:var(--sea);color:var(--foam)}.dark :focus-visible{outline-color:var(--teal)}
+pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace}code{font-size:.9em;overflow-wrap:anywhere}
+pre{margin:0;overflow-x:auto;font-size:14px;line-height:1.7}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 24px;font-weight:700;text-decoration:none;border-radius:4px;background:var(--red);color:#fff}
+.btn:hover{background:#b92c1a}.btn.two{background:transparent;color:inherit;box-shadow:inset 0 0 0 2px currentColor}.btn.two:hover{background:var(--ink);color:#fff}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important}}
+.nb{white-space:nowrap}
+</style>
+</head>
+<body>
+<style>
+.skip{position:absolute;left:-999px}.skip:focus{left:16px;top:8px;z-index:9;background:#fff;padding:10px}
+header{position:sticky;top:0;z-index:5;background:var(--ink);color:#fff}
+header .w{display:flex;align-items:center;gap:26px;min-height:64px}
+.logo{display:flex;align-items:center;gap:10px;font-size:24px;font-weight:800;font-stretch:75%;text-decoration:none;margin-right:auto}
+.logo svg{width:30px;height:30px}
+nav{display:flex;gap:24px}nav a{text-decoration:none;font-size:16px;padding:10px 0}nav a:hover{text-decoration:underline}
+.lang{display:flex}.lang button{min-width:44px;min-height:44px;border:0;background:none;color:#a9cfcb;font:700 15px "Arca Sans",sans-serif;cursor:pointer}
+.lang button[aria-pressed=true]{color:#fff;box-shadow:inset 0 -3px var(--teal)}
+.wip{background:var(--red);color:#fff;font-size:15px;line-height:1.4;padding:9px 0}.wip p{margin-block:0;max-width:1200px}
+@media(max-width:860px){nav a:not(.gh){display:none}header .w{gap:14px}}
+</style>
+<a class="skip" href="#main"><span lang="en">Skip to content</span><span lang="it">Vai al contenuto</span></a>
+<header><div class="w">
+<a class="logo" href="#main"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.5 26V15.5a9.5 9.5 0 0 1 19 0V26h-4.6V15.5a4.9 4.9 0 0 0-9.8 0V26z" fill="#2dd4bf"/><circle cx="16" cy="21.4" r="2.1" fill="#fff"/></svg>Arca</a>
+<nav aria-label="Menu"><a href="#how"><span lang="en">How it works</span><span lang="it">Come funziona</span></a><a href="#cargo"><span lang="en">What it holds</span><span lang="it">Cosa conserva</span></a><a href="#clients"><span lang="en">Compatibility</span><span lang="it">Compatibilità</span></a><a href="#sharing"><span lang="en">Sharing</span><span lang="it">Condivisione</span></a><a href="#status"><span lang="en">Status</span><span lang="it">Stato</span></a><a class="gh" href="https://github.com/BitMakerMan/ARCA">GitHub</a></nav>
+<div class="lang" role="group" aria-label="Language / Lingua"><button type="button" data-set="en" aria-label="English">EN</button><button type="button" data-set="it" aria-label="Italiano">IT</button></div>
+</div></header>
+<div class="wip"><p class="w"><span lang="en">Arca is in development, before version 1.0, and is not ready for production. Keep a backup.</span><span lang="it">Arca è in sviluppo, prima della versione 1.0, e non è pronta per la produzione. Tieni sempre un backup.</span></p></div>
+<main id="main">
+<style>
+.hero{background:var(--sky);padding:clamp(36px,5vw,72px) 0 0;overflow:hidden}
+.top{display:grid;grid-template-columns:1.25fr 1fr;gap:24px 64px;align-items:end}
+.top p{font-size:19px}.acts{display:flex;flex-wrap:wrap;gap:12px}
+.ark{display:block;width:max(100%,860px);margin-left:50%;transform:translateX(-50%);margin-top:clamp(-40px,-2vw,0px)}
+.ark text{font-family:"Arca Sans",sans-serif;font-weight:700;fill:#fff;font-size:20px;text-anchor:middle}
+.bob{animation:bob 5s ease-in-out infinite alternate}.bob.b{animation-duration:6.5s}
+@keyframes bob{to{transform:translateY(7px) rotate(.6deg)}}
+@media(max-width:860px){.top{grid-template-columns:1fr}.ark{margin-top:24px}}
+@media(max-width:640px){.ark{width:max(100%,540px)}.ark text{font-size:34px}}
+</style>
+<section class="hero">
+<div class="w top"><h1><span lang="en">Your AI models, brought aboard once.</span><span lang="it">I tuoi modelli AI, a bordo una volta sola.</span></h1>
+<div><p><span lang="en">Arca is an open source hub for your own network. It downloads the models, datasets and software you choose, verifies them, and serves them to every computer in the office. After that, the internet is optional.</span><span lang="it">Arca è un hub open source per la tua rete. Scarica i modelli, i dataset e il software che scegli tu, li verifica e li serve a ogni computer dell’ufficio. Da lì in poi, internet è facoltativo.</span></p>
+<div class="acts"><a class="btn" href="https://github.com/BitMakerMan/ARCA/releases/latest"><span lang="en">Download Arca</span><span lang="it">Scarica Arca</span></a><a class="btn two" href="https://github.com/BitMakerMan/ARCA"><span lang="en">Read the code</span><span lang="it">Leggi il codice</span></a></div></div></div>
+<svg class="ark" viewBox="0 0 1440 560" role="img" aria-labelledby="at"><title id="at">Arca: a ship with three holds, models, datasets and software. Small boats collect copies.</title>
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b6b72"/><stop offset="1" stop-color="#053f47"/></linearGradient><clipPath id="h"><path d="M205 236C222 352 268 470 372 506H1068C1172 470 1218 352 1235 236Z"/></clipPath></defs>
+<circle cx="1130" cy="120" r="58" fill="#fff"/>
+<path d="M0 330C120 268 240 268 330 318C470 250 640 262 760 316C900 262 1090 252 1220 312C1310 280 1390 286 1440 306V420H0Z" fill="#9fdccf"/>
+<path d="M0 372Q60 356 120 372T240 372T360 372T480 372T600 372T720 372T840 372T960 372T1080 372T1200 372T1320 372T1440 372V560H0Z" fill="url(#g)"/>
+<!-- house -->
+<path d="M430 236V122H1010V236Z" fill="#fff"/><path d="M850 122H1010V236H850Z" fill="#d7ebe7"/><path d="M392 130L470 58H970L1048 130Z" fill="#04262b"/><path d="M890 58H970L1048 130H928Z" fill="#021a1e"/>
+<path d="M652 236V170a68 68 0 0 1 136 0V236H754V170a34 34 0 0 0-68 0V236Z" fill="#14b8a6"/><circle cx="720" cy="206" r="15" fill="#04262b"/>
+<g fill="#04262b"><rect x="484" y="160" width="40" height="40" rx="20"/><rect x="560" y="160" width="40" height="40" rx="20"/><rect x="840" y="160" width="40" height="40" rx="20"/><rect x="916" y="160" width="40" height="40" rx="20"/></g>
+<!-- hull -->
+<g clip-path="url(#h)"><rect x="180" y="230" width="1080" height="290" fill="#04262b"/><rect x="180" y="392" width="1080" height="130" fill="#d63a26"/><path d="M1010 230H1260V520H930C990 440 1010 330 1010 230Z" fill="#000" opacity=".16"/><rect x="180" y="386" width="1080" height="7" fill="#fff"/></g>
+<rect x="190" y="226" width="1060" height="20" rx="4" fill="#0f5a5f"/>
+<!-- holds -->
+<g fill="#0b4d54"><rect x="330" y="276" width="244" height="196" rx="6"/><rect x="598" y="276" width="244" height="196" rx="6"/><rect x="866" y="276" width="244" height="196" rx="6"/></g>
+<g><rect x="348" y="400" width="66" height="60" fill="#ffd9a0"/><rect x="420" y="400" width="66" height="60" fill="#f4bd72"/><rect x="492" y="400" width="66" height="60" fill="#ffd9a0"/><rect x="384" y="336" width="66" height="60" fill="#f4bd72"/><rect x="456" y="336" width="66" height="60" fill="#ffd9a0"/>
+<path d="M348 420H414M420 420H486M492 420H558M384 356H450M456 356H522" stroke="#04262b" stroke-width="4" opacity=".55"/></g>
+<g><path d="M620 412v40a28 8 0 0 0 56 0v-40zM692 412v40a28 8 0 0 0 56 0v-40zM764 412v40a28 8 0 0 0 56 0v-40zM656 346v40a28 8 0 0 0 56 0v-40zM728 346v40a28 8 0 0 0 56 0v-40z" fill="#2dd4bf"/><g fill="#c9f0e6"><ellipse cx="648" cy="412" rx="28" ry="8"/><ellipse cx="720" cy="412" rx="28" ry="8"/><ellipse cx="792" cy="412" rx="28" ry="8"/><ellipse cx="684" cy="346" rx="28" ry="8"/><ellipse cx="756" cy="346" rx="28" ry="8"/></g></g>
+<g fill="#fff"><rect x="888" y="340" width="92" height="56" rx="3"/><rect x="996" y="340" width="92" height="56" rx="3" fill="#c9f0e6"/><rect x="888" y="404" width="92" height="56" rx="3" fill="#c9f0e6"/><rect x="996" y="404" width="92" height="56" rx="3"/></g>
+<path d="M916 356l-12 12 12 12M952 356l12 12-12 12M1024 420l-12 12 12 12M1060 420l12 12-12 12M1022 368h40M914 432h40" fill="none" stroke="#04262b" stroke-width="5"/>
+<g lang="en"><text x="452" y="312">Models</text><text x="720" y="312">Datasets</text><text x="988" y="312">Software</text></g><g lang="it"><text x="452" y="312">Modelli</text><text x="720" y="312">Dataset</text><text x="988" y="312">Software</text></g>
+<!-- boats -->
+<path d="M150 398Q180 412 226 340M1290 398Q1260 412 1214 340" fill="none" stroke="#fff" stroke-width="3"/>
+<g class="bob"><path d="M52 392H176L156 436H74Z" fill="#fff"/><path d="M134 392H176L156 436H122Z" fill="#c9f0e6"/><rect x="88" y="348" width="46" height="44" fill="#f4bd72"/><path d="M88 364h46" stroke="#04262b" stroke-width="3" opacity=".55"/></g>
+<g class="bob b"><path d="M1264 392H1388L1366 436H1284Z" fill="#fff"/><path d="M1346 392H1388L1366 436H1332Z" fill="#c9f0e6"/><path d="M1300 356v32a22 6 0 0 0 44 0v-32z" fill="#2dd4bf"/><ellipse cx="1322" cy="356" rx="22" ry="6" fill="#c9f0e6"/></g>
+<path d="M0 520Q60 506 120 520T240 520T360 520T480 520T600 520T720 520T840 520T960 520T1080 520T1200 520T1320 520T1440 520V562H0Z" fill="#053f47"/></svg>
+</section>
+<style>
+#how{padding-top:clamp(40px,5vw,72px)}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:32px;margin:44px 0 0;padding:0;list-style:none;counter-reset:s}
+.steps li{counter-increment:s;border-top:3px solid var(--teal);padding-top:18px}.steps li::before{content:counter(s);display:block;font-size:54px;line-height:1;font-weight:800;font-stretch:75%;color:var(--teal);margin-bottom:12px}
+.steps p{margin:0;font-size:16px}
+.calc{margin-top:72px;background:var(--deep);border-radius:6px;padding:clamp(22px,4vw,44px);display:grid;grid-template-columns:1fr 1.5fr;gap:32px 56px;align-items:center}
+.calc label{display:flex;justify-content:space-between;gap:12px;margin-top:18px}.calc output{font-weight:700;white-space:nowrap}
+.calc input{width:100%;height:44px;accent-color:var(--teal);margin:0}
+.bar{margin-bottom:22px}.bar>div{display:flex;justify-content:space-between;gap:16px;margin-bottom:6px}.bar b{font-size:26px;line-height:1.1;font-stretch:75%;white-space:nowrap}
+.bar i{display:block;height:34px;background:var(--red);min-width:3px}.bar.a i{background:var(--teal)}.calc small{font-size:14px;color:#a9cfcb}
+@media(max-width:900px){.steps{grid-template-columns:1fr 1fr}.calc{grid-template-columns:1fr}}@media(max-width:480px){.steps{grid-template-columns:1fr}}
+</style>
+<section class="dark" id="how"><div class="w">
+<h2><span lang="en">You choose the cargo. Arca looks after it.</span><span lang="it">Tu scegli il carico. Arca lo custodisce.</span></h2>
+<ol class="steps">
+<li><h3><span lang="en">Choose</span><span lang="it">Scegli</span></h3><p><span lang="en">Paste a link from Hugging Face, Ollama or a git repository, or point to a folder on disk. You review licence, size and exact revision before anything is written.</span><span lang="it">Incolla un link di Hugging Face, Ollama o un repository git, oppure indica una cartella sul disco. Controlli licenza, dimensione e revisione esatta prima che venga scritto qualcosa.</span></p></li>
+<li><h3><span lang="en">Download</span><span lang="it">Scarica</span></h3><p><span lang="en">The built-in engine queues, pauses and resumes downloads. An interrupted transfer picks up from the bytes already on disk.</span><span lang="it">Il motore integrato mette in coda, sospende e riprende i download. Un trasferimento interrotto riparte dai byte già sul disco.</span></p></li>
+<li><h3><span lang="en">Verify and seal</span><span lang="it">Verifica e sigilla</span></h3><p><span lang="en">Model and dataset files are checked with <span class="nb">SHA-256</span>. Only then does Arca write the lock, the record that says an item is complete.</span><span lang="it">I file di modelli e dataset sono controllati con <span class="nb">SHA-256</span>. Solo dopo Arca scrive il lock, il registro che dichiara completo un elemento.</span></p></li>
+<li><h3><span lang="en">Serve</span><span lang="it">Distribuisci</span></h3><p><span lang="en">Computers on your network copy what they need over HTTP and run it from their own disk. The public side can only be read.</span><span lang="it">I computer della rete copiano via HTTP ciò che serve e lo eseguono dal proprio disco. Il lato pubblico è in sola lettura.</span></p></li></ol>
+<div class="calc"><div><h3><span lang="en">How much would you stop downloading?</span><span lang="it">Quanto smetteresti di scaricare?</span></h3>
+<label for="gb"><span lang="en">Model size</span><span lang="it">Dimensione del modello</span><output id="gbo" for="gb"></output></label><input id="gb" type="range" min="2" max="400" value="40">
+<label for="pc"><span lang="en">Computers that use it</span><span lang="it">Computer che lo usano</span><output id="pco" for="pc"></output></label><input id="pc" type="range" min="2" max="200" value="25"></div>
+<div aria-live="polite"><div class="bar"><div><span><span lang="en">Everyone downloads from the internet</span><span lang="it">Ognuno scarica da internet</span></span><b id="n1"></b></div><i style="width:100%"></i></div>
+<div class="bar a"><div><span><span lang="en">Arca downloads, the network copies</span><span lang="it">Arca scarica, la rete copia</span></span><b id="n2"></b></div><i id="b2"></i></div>
+<small><span lang="en">Internet traffic only. Copies inside your network still take local bandwidth and disk space.</span><span lang="it">Solo traffico internet. Le copie nella rete interna usano comunque banda locale e spazio su disco.</span></small></div></div>
+</div></section>
+<style>
+.cargo{display:grid;grid-template-columns:1fr 1fr;gap:0 64px;margin-top:44px}.cargo>div{padding:26px 0;border-top:2px solid var(--ink)}.cargo p{margin:0}
+.cargo h3{font-size:30px;font-weight:800;font-stretch:75%}
+figure{margin:72px 0 0}figure img{display:block;width:100%;height:auto;border-radius:6px;box-shadow:0 0 0 8px var(--ink)}figcaption{margin-top:20px;font-size:15px}
+@media(max-width:760px){.cargo{grid-template-columns:1fr}}
+</style>
+<section id="cargo"><div class="w">
+<h2><span lang="en">One tidy place for everything AI</span><span lang="it">Un posto ordinato per tutto ciò che è AI</span></h2>
+<div class="cargo">
+<div><h3><span lang="en">Models</span><span lang="it">Modelli</span></h3><p><span lang="en">Weights with their model card and licence. For Ollama, the whole bundle: weights, template, parameters, system prompt, licence and original manifest.</span><span lang="it">I pesi insieme a scheda e licenza. Per Ollama, il bundle intero: pesi, template, parametri, prompt di sistema, licenza e manifest originale.</span></p></div>
+<div><h3>Dataset<span lang="en">s</span></h3><p><span lang="en">Downloaded from Hugging Face or imported from a disk you already have, by copying, moving, linking or adopting the folder in place.</span><span lang="it">Scaricati da Hugging Face o importati da un disco che hai già: copiando, spostando, collegando o adottando la cartella dove si trova.</span></p></div>
+<div><h3><span lang="en">Inference engines and repositories</span><span lang="it">Motori di inferenza e repository</span></h3><p><span lang="en">Clone the tools your team relies on. Colleagues get a complete repository as a single ZIP, without needing git.</span><span lang="it">Clona gli strumenti che servono al tuo gruppo. I colleghi ricevono il repository completo in un solo ZIP, senza bisogno di git.</span></p></div>
+<div><h3><span lang="en">Scientific papers</span><span lang="it">Paper scientifici</span></h3><p><span lang="en">Import PDFs and read them in the browser, next to the models they describe. A dedicated catalogue with paper metadata is planned.</span><span lang="it">Importa i PDF e leggili nel browser, accanto ai modelli che descrivono. È previsto un catalogo dedicato con i metadati dei paper.</span></p></div></div>
+<figure><img lang="en" src="interfaccia-en.jpg" width="2024" height="1345" alt="Arca catalogue with filters and cards for models, a dataset and software" loading="lazy"><img lang="it" src="interfaccia-it.jpg" width="2024" height="1345" alt="Catalogo di Arca con filtri e schede di modelli, un dataset e software" loading="lazy">
+<figcaption><span lang="en">The real Arca 0.6.0 interface, filled with demonstration data. It is available in English and Italian.</span><span lang="it">La vera interfaccia di Arca 0.6.0, con dati dimostrativi. È disponibile in italiano e in inglese.</span></figcaption></figure>
+</div></section>
+<style>
+.why{background:var(--red);color:#fff}.why .w{display:grid;grid-template-columns:1fr 1.5fr;gap:40px 72px}.why :focus-visible{outline-color:#fff}
+.why dl{margin:0}.why dt{font-size:28px;font-weight:800;font-stretch:75%;line-height:1.1}.why dd{margin:8px 0 30px;max-width:62ch}
+@media(max-width:860px){.why .w{grid-template-columns:1fr}}
+</style>
+<section class="why"><div class="w"><h2><span lang="en">The rules on board</span><span lang="it">Le regole di bordo</span></h2><dl>
+<dt><span lang="en">Nothing comes aboard by itself</span><span lang="it">Nulla sale a bordo da solo</span></dt><dd><span lang="en">Arca starts empty. It ships no catalogue and scans no disk on its own. A company, an office or a lab decides which models are available, and only those are served.</span><span lang="it">Arca parte vuota. Non include un catalogo e non esplora i dischi da sola. Azienda, ufficio o laboratorio decidono quali modelli sono disponibili, e solo quelli vengono distribuiti.</span></dd>
+<dt><span lang="en">Your data stays yours</span><span lang="it">I tuoi dati restano tuoi</span></dt><dd><span lang="en">No account, no telemetry, no external assets in the interface. An ordinary disk with readable folders holds the archive, and it can move to another machine.</span><span lang="it">Nessun account, nessuna telemetria, nessuna risorsa esterna nell’interfaccia. L’archivio sta in cartelle leggibili su un disco normale e può passare a un’altra macchina.</span></dd>
+<dt><span lang="en">AI proposes, people decide</span><span lang="it">L’AI propone, le persone decidono</span></dt><dd><span lang="en">A language model of your choice can draft item cards in English and Italian. Code validates them and a person approves them. It can never touch the archive.</span><span lang="it">Un modello linguistico scelto da te può preparare le schede in italiano e in inglese. Il codice le controlla e una persona le approva. Non può mai toccare l’archivio.</span></dd>
+<dt><span lang="en">One executable</span><span lang="it">Un solo eseguibile</span></dt><dd><span lang="en">Server, interface and download engine are a single Rust program. No Python, Node.js or database to install.</span><span lang="it">Server, interfaccia e motore di download sono un unico programma in Rust. Non servono Python, Node.js o un database.</span></dd>
+</dl></div></section>
+<style>
+.two2{display:grid;grid-template-columns:1fr 1fr;gap:40px 64px;margin-top:44px;align-items:start}
+.code{background:var(--deep);color:var(--foam);border-radius:6px;overflow:hidden}
+.codes{display:grid;gap:18px}.cap{display:flex;justify-content:space-between;align-items:center;padding-left:20px;font-weight:700;font-size:15px}.cap button,#install .code button{min-height:44px;border:0;background:none;color:var(--teal);font:700 15px "Arca Sans",sans-serif;cursor:pointer;padding:0 20px}.code pre{padding:4px 20px 20px}.code :focus-visible{outline-color:var(--teal);outline-offset:-4px}
+@media(max-width:860px){.two2{grid-template-columns:1fr}}
+</style>
+<section id="clients"><div class="w"><h2><span lang="en">Your usual tools, pointed at your own server</span><span lang="it">I tuoi strumenti di sempre, puntati sul tuo server</span></h2>
+<div class="two2"><div><h3>Hugging Face</h3><p><span lang="en">Set one address and <code>hf</code> or <code>huggingface_hub</code> download from Arca. Model info, file trees, single files and full snapshots are supported, for models and datasets.</span><span lang="it">Imposti un indirizzo e <code>hf</code> o <code>huggingface_hub</code> scaricano da Arca. Sono supportati informazioni sul modello, elenco dei file, file singoli e snapshot completi, per modelli e dataset.</span></p>
+<p><span lang="en">Reading from Arca needs no Hugging Face account. You can require your own access token.</span><span lang="it">Per leggere da Arca non serve un account Hugging Face. Puoi richiedere un tuo token di accesso.</span></p>
+<h3 style="margin-top:32px">Ollama</h3><p><span lang="en">Arca already downloads and archives complete Ollama models. Computers cannot yet pull them with <code>ollama pull</code>: a client that places them in the local Ollama store is planned.</span><span lang="it">Arca scarica e archivia già i modelli Ollama completi. I computer non possono ancora prelevarli con <code>ollama pull</code>: un client che li inserisca nell’archivio locale di Ollama è in programma.</span></p>
+<h3 style="margin-top:32px">HTTP</h3><p><span lang="en">Every file also has a plain address with resumable downloads and its <span class="nb">SHA-256</span> in the response, so any script can use it.</span><span lang="it">Ogni file ha anche un indirizzo semplice, con download riprendibile e <span class="nb">SHA-256</span> nella risposta: qualsiasi script può usarlo.</span></p></div>
+<div class="codes"><div class="code"><div class="cap">Windows PowerShell<button type="button" data-copy="c0"><span lang="en">Copy</span><span lang="it">Copia</span></button></div><pre id="c0" tabindex="0">$env:HF_ENDPOINT = "http://127.0.0.1:8080"
+hf download org/model-name --local-dir C:\models\model-name</pre></div>
+<div class="code"><div class="cap">Linux<button type="button" data-copy="c1"><span lang="en">Copy</span><span lang="it">Copia</span></button></div><pre id="c1" tabindex="0">export HF_ENDPOINT=http://127.0.0.1:8080
+hf download org/model-name --local-dir ./model-name</pre></div>
+<div class="code"><div class="cap">Python<button type="button" data-copy="c2"><span lang="en">Copy</span><span lang="it">Copia</span></button></div><pre id="c2" tabindex="0">from huggingface_hub import snapshot_download
+
+snapshot_download(
+    "org/model-name",
+    endpoint="http://127.0.0.1:8080",
+    local_dir="model-name",
+)</pre></div></div></div></div></section>
+<style>
+#sharing table{width:100%;border-collapse:collapse;margin-top:40px}#sharing th,#sharing td{text-align:left;vertical-align:top;padding:16px 16px 16px 0;border-top:1px solid #2a7078}#sharing thead th{border:0;font-size:15px}#sharing td b{color:var(--teal)}#sharing .no{color:#ffb3a6;font-weight:700}
+.note{margin-top:32px;font-size:16px}@media(max-width:600px){#sharing table{font-size:14.5px;line-height:1.4}#sharing th,#sharing td{padding-right:10px}}
+</style>
+<section class="dark" id="sharing"><div class="w"><h2><span lang="en">Sharing that checks the licence first</span><span lang="it">Una condivisione che guarda prima la licenza</span></h2>
+<p class="lead"><span lang="en">Arca instances can also pass files directly to each other, so an office with a model can hand it to another. This peer-to-peer mode is experimental, off by default and still being tested. Please leave it off outside a test setup.</span><span lang="it">Le istanze di Arca possono anche passarsi i file direttamente: un ufficio che ha già un modello può darlo a un altro. Questa modalità peer-to-peer è sperimentale, spenta di default e ancora in fase di test. Lasciala spenta fuori da un ambiente di prova.</span></p>
+<table><thead><tr><th><span lang="en">The item</span><span lang="it">L’elemento</span></th><th><span lang="en">On the local network</span><span lang="it">Sulla rete locale</span></th><th><span lang="en">On a wider network</span><span lang="it">Su una rete più ampia</span></th></tr></thead><tbody>
+<tr><td><span lang="en">Licence declared, redistribution allowed, licence documents archived</span><span lang="it">Licenza dichiarata, ridistribuzione permessa, documenti di licenza archiviati</span></td><td><b><span lang="en">Allowed</span><span lang="it">Permesso</span></b></td><td><b><span lang="en">Allowed</span><span lang="it">Permesso</span></b></td></tr>
+<tr><td><span lang="en">Licence unknown or conditional, or gated access</span><span lang="it">Licenza sconosciuta o condizionata, o accesso controllato</span></td><td><span lang="en">Only after an operator accepts responsibility for that item</span><span lang="it">Solo se un operatore se ne assume la responsabilità per quell’elemento</span></td><td class="no"><span lang="en">Blocked</span><span lang="it">Bloccato</span></td></tr>
+<tr><td><span lang="en">Redistribution forbidden</span><span lang="it">Ridistribuzione vietata</span></td><td class="no"><span lang="en">Blocked</span><span lang="it">Bloccato</span></td><td class="no"><span lang="en">Blocked</span><span lang="it">Bloccato</span></td></tr></tbody></table>
+<p class="note"><span lang="en">These checks apply to peer-to-peer sharing and rely on the declared licence, so they are a safeguard, not legal advice. Licence terms also apply when Arca serves files over HTTP inside your organisation. Signed records and protection from untrusted peers are not built yet.</span><span lang="it">Questi controlli valgono per la condivisione peer-to-peer e si basano sulla licenza dichiarata: sono una protezione, non un parere legale. I termini di licenza valgono anche quando Arca serve i file via HTTP dentro la tua organizzazione. Registri firmati e protezione da peer non fidati non sono ancora stati realizzati.</span></p></div></section>
+<style>
+.st{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:40px;margin-top:44px}.st>div{border-top:8px solid var(--teal);padding-top:18px}.st>div:nth-child(2){border-color:var(--red)}.st>div:nth-child(3){border-color:var(--ink)}
+.st ul{margin:0;padding:0;list-style:none}.st li{padding:9px 0;border-bottom:1px solid #c6dcd8;font-size:16px;line-height:1.45}.st h3{font-size:28px;font-weight:800;font-stretch:75%}
+@media(max-width:860px){.st{grid-template-columns:1fr}}
+</style>
+<section id="status"><div class="w"><h2><span lang="en">Where the project stands</span><span lang="it">A che punto è il progetto</span></h2><p class="lead"><span lang="en">This is the state of version 0.6.0, December 2026.</span><span lang="it">Questo è lo stato della versione 0.6.0, dicembre 2026.</span></p>
+<div class="st"><div><h3><span lang="en">Working today</span><span lang="it">Funziona oggi</span></h3><ul>
+<li><span lang="en">Downloads from Hugging Face, Ollama and git</span><span lang="it">Download da Hugging Face, Ollama e git</span></li><li><span lang="en">Import and adoption of existing archives</span><span lang="it">Importazione e adozione di archivi esistenti</span></li><li><span lang="en">Searchable catalogue and Hugging Face compatible API</span><span lang="it">Catalogo con ricerca e API compatibile con Hugging Face</span></li><li><span lang="en">Admin console with separate access, several disks, job queue</span><span lang="it">Console di amministrazione con accesso separato, più dischi, coda dei lavori</span></li><li><span lang="en">Windows 10 and 11, Debian 12 and Ubuntu 22.04 or later, on 64-bit PCs</span><span lang="it">Windows 10 e 11, Debian 12 e Ubuntu 22.04 o successivi, su PC a 64 bit</span></li></ul></div>
+<div><h3><span lang="en">Being tested</span><span lang="it">In prova</span></h3><ul><li><span lang="en">Peer-to-peer sharing</span><span lang="it">Condivisione peer-to-peer</span></li><li><span lang="en">Raspberry Pi 4 or newer: packages exist, tests on the real hardware are pending</span><span lang="it">Raspberry Pi 4 o successivi: i pacchetti ci sono, mancano le prove sull’hardware reale</span></li><li><span lang="en">Long runs, power loss and restore from backup</span><span lang="it">Uso prolungato, interruzioni di corrente e ripristino da backup</span></li></ul></div>
+<div><h3><span lang="en">Planned</span><span lang="it">In programma</span></h3><ul><li><span lang="en">Client for the local Ollama store</span><span lang="it">Client per l’archivio locale di Ollama</span></li><li><span lang="en">Mirroring between disks and state backup</span><span lang="it">Copia speculare tra dischi e backup dello stato</span></li><li><span lang="en">Full git history and paper metadata</span><span lang="it">Cronologia git completa e metadati dei paper</span></li><li><span lang="en">Signed records and trust rules</span><span lang="it">Registri firmati e regole di fiducia</span></li><li><span lang="en">Docker images and a Windows service</span><span lang="it">Immagini Docker e servizio Windows</span></li></ul></div></div></div></section>
+<style>
+#install{background:var(--sky)}#install ol{margin:0 0 22px;padding-left:22px}#install li{margin-bottom:8px}#install .code button{display:block;margin-left:auto}#install .code pre{padding:0 20px 20px}
+footer{background:var(--deep);color:var(--foam);padding:clamp(56px,7vw,96px) 0 40px}footer .w{display:grid;grid-template-columns:1.4fr 1fr;gap:36px 72px}footer ul{list-style:none;margin:0;padding:0;columns:2;gap:24px}footer li a{display:block;padding:9px 0}.by{grid-column:1/-1;margin:20px 0 0;max-width:none;font-size:28px;line-height:1.2;font-weight:800;font-stretch:75%}.by a{color:var(--teal);text-decoration-thickness:2px;text-underline-offset:5px}.by a:hover{color:#fff}
+.end{grid-column:1/-1;border-top:1px solid #1d5a61;padding-top:22px;font-size:15px;margin:0;max-width:none}footer :focus-visible{outline-color:var(--teal)}footer .btn.two:hover{background:var(--foam);color:var(--ink)}
+@media(max-width:760px){footer .w{grid-template-columns:1fr}}
+</style>
+<section id="install"><div class="w"><h2><span lang="en">Try it on your computer</span><span lang="it">Provala sul tuo computer</span></h2><div class="two2"><div><h3>Windows</h3><ol><li><span lang="en">Download the Windows zip and check it against the published <span class="nb">SHA-256</span> file.</span><span lang="it">Scarica lo zip per Windows e confrontalo con il file <span class="nb">SHA-256</span> pubblicato.</span></li><li><span lang="en">Extract <code>arcad.exe</code> into its own folder and double-click it.</span><span lang="it">Estrai <code>arcad.exe</code> in una cartella dedicata e fai doppio clic.</span></li><li><span lang="en">Open the address shown in the window. Keep the window open while you use Arca.</span><span lang="it">Apri l’indirizzo mostrato nella finestra. Tieni la finestra aperta mentre usi Arca.</span></li></ol><a class="btn" href="https://github.com/BitMakerMan/ARCA/releases/latest"><span lang="en">Get the latest release</span><span lang="it">Vai all’ultima versione</span></a>
+<p style="margin-top:28px"><span lang="en">Arca starts on this computer only. Before opening it to the network, set access tokens and put it behind HTTPS: Arca itself speaks plain HTTP and should not face the internet directly.</span><span lang="it">Arca parte visibile solo da questo computer. Prima di aprirla alla rete, imposta i token di accesso e mettila dietro HTTPS: Arca usa HTTP semplice e non va esposta direttamente a internet.</span></p></div>
+<div><h3><span lang="en">Build from source</span><span lang="it">Compila dai sorgenti</span></h3><p><span lang="en">With Rust and git installed, on Linux:</span><span lang="it">Con Rust e git installati, su Linux:</span></p><div class="code"><button type="button" data-copy="bs"><span lang="en">Copy</span><span lang="it">Copia</span></button><pre id="bs" tabindex="0">git clone https://github.com/BitMakerMan/ARCA.git
+cd ARCA
+./build.sh
+./target/release/arcad init --config ./config/arca.toml
+./target/release/arcad --config ./config/arca.toml serve</pre></div><p style="margin-top:20px"><span lang="en">For a permanent server, follow the <a href="https://github.com/BitMakerMan/ARCA/blob/main/docs/INSTALL-LINUX.md">Linux installation guide</a>.</span><span lang="it">Per un server permanente, segui la <a href="https://github.com/BitMakerMan/ARCA/blob/main/docs/INSTALL-LINUX.md">guida all’installazione su Linux</a>.</span></p></div></div></div></section>
+</main>
+<footer><div class="w"><div><h2><span lang="en">Help build the ark</span><span lang="it">Aiuta a costruire l’arca</span></h2><p class="lead"><span lang="en">Try it, report what breaks, suggest what is missing. Code, documentation and tests on real hardware are all useful.</span><span lang="it">Provala, segnala cosa non va, proponi cosa manca. Servono codice, documentazione e prove su hardware reale.</span></p><a class="btn two" href="https://github.com/BitMakerMan/ARCA/issues"><span lang="en">Open an issue</span><span lang="it">Apri una segnalazione</span></a></div>
+<ul><li><a href="https://github.com/BitMakerMan/ARCA#readme">README</a></li><li><a href="https://github.com/BitMakerMan/ARCA/blob/main/docs/API.md">API</a></li><li><a href="https://github.com/BitMakerMan/ARCA/blob/main/docs/CLI.md">CLI</a></li><li><a href="https://github.com/BitMakerMan/ARCA/blob/main/docs/CONFIGURATION.md"><span lang="en">Configuration</span><span lang="it">Configurazione</span></a></li><li><a href="https://github.com/BitMakerMan/ARCA/blob/main/SECURITY.md"><span lang="en">Security</span><span lang="it">Sicurezza</span></a></li><li><a href="https://github.com/BitMakerMan/ARCA/blob/main/CONTRIBUTING.md"><span lang="en">Contributing</span><span lang="it">Contribuire</span></a></li></ul>
+<p class="by"><span lang="en">Arca is a project by <a href="https://github.com/BitMakerMan" rel="author">Craicek</a></span><span lang="it">Arca è un progetto di <a href="https://github.com/BitMakerMan" rel="author">Craicek</a></span></p>
+<p class="end"><span lang="en">Arca is released under the MIT licence. Models, datasets and software kept in an archive retain their own licences. Not affiliated with Hugging Face or Ollama.</span><span lang="it">Arca è distribuita con licenza MIT. Modelli, dataset e software conservati in un archivio mantengono le proprie licenze. Non affiliata a Hugging Face o Ollama.</span></p></div></footer>
+<script>
+{
+const $=i=>document.getElementById(i),root=document.documentElement;
+const size=g=>{const f=(n,d)=>n.toLocaleString(root.lang,{maximumFractionDigits:d});return g>=1000?f(g/1000,2)+' TB':f(g,0)+' GB'};
+const calc=()=>{const g=+$('gb').value,p=+$('pc').value;$('gbo').textContent=g+' GB';$('pco').textContent=p;$('n1').textContent=size(g*p);$('n2').textContent=size(g);$('b2').style.width=100/p+'%'};
+$('gb').oninput=$('pc').oninput=calc;
+const lang=l=>{root.lang=l;document.querySelectorAll('[data-set]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.set===l));document.title=l==='it'?'Arca, l’hub AI locale':'Arca, the local AI hub';calc()};
+document.querySelectorAll('[data-set]').forEach(b=>b.onclick=()=>{lang(b.dataset.set);try{localStorage.setItem('arca-lang',b.dataset.set)}catch{}});lang(root.lang==='it'?'it':'en');
+document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{const old=b.innerHTML;let ok=true;try{await navigator.clipboard.writeText($(b.dataset.copy).textContent)}catch{ok=false}b.textContent=root.lang==='it'?(ok?'Copiato':'Seleziona il testo'):(ok?'Copied':'Select the text');setTimeout(()=>b.innerHTML=old,1600)});
+}
+</script>
+</body>
+</html>
